@@ -1,0 +1,127 @@
+"""The turn loop: stream the DM's narration, roll what it asks for, and let it continue."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import AsyncIterator
+
+from . import db, ollama, prompts, rolls
+from .character import Character
+
+# How many times the DM may chain "request a roll, read the result, keep narrating" in one turn.
+MAX_DM_STEPS = 4
+
+_locks: dict[int, asyncio.Lock] = {}
+
+
+def lock_for(campaign_id: int) -> asyncio.Lock:
+    return _locks.setdefault(campaign_id, asyncio.Lock())
+
+
+class TurnError(ValueError):
+    pass
+
+
+def _cut_after_tags(text: str) -> tuple[str, bool]:
+    """If the DM kept narrating after a roll tag, cut the text there.
+
+    Returns (text, cut). Tags may be followed by more tags or whitespace, but prose after a
+    tag means the model is about to narrate an outcome it hasn't seen yet.
+    """
+    matches = list(rolls.TAG_RE.finditer(text))
+    if not matches:
+        return text, False
+    end = matches[-1].end()
+    tail = text[end:].lstrip()
+    if tail and not "[[".startswith(tail[:2]):
+        return text[:end], True
+    return text, False
+
+
+def _pending_requests(text: str) -> list[dict]:
+    return [r.to_dict() for r in rolls.parse_tags(text) if r.kind in rolls.PLAYER_KINDS]
+
+
+def resolve_pending(campaign: dict, message_id: int, index: int) -> dict:
+    """Roll a player request from a DM message and record the result. Returns the roll message."""
+    msg = db.get_message(message_id)
+    if not msg or msg["campaign_id"] != campaign["id"] or msg["role"] != "dm":
+        raise TurnError("That roll request no longer exists.")
+    requests = msg["data"].get("requests", [])
+    if not 0 <= index < len(requests):
+        raise TurnError("That roll request no longer exists.")
+    req = requests[index]
+    if req.get("resolved"):
+        raise TurnError("That roll has already been made.")
+
+    character = Character.model_validate(campaign["character"])
+    result = rolls.resolve_player(rolls.RollRequest(**{k: req[k] for k in rolls.RollRequest.__dataclass_fields__}), character)
+    roll_msg = db.add_message(campaign["id"], "roll", result["summary"], result)
+    req["resolved"] = roll_msg["id"]
+    db.update_message_data(message_id, msg["data"])
+    return roll_msg
+
+
+async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
+    """Let the DM respond to the current history, chaining through its own dice rolls."""
+    for _ in range(MAX_DM_STEPS):
+        campaign = db.get_campaign(campaign_id)
+        if campaign is None:
+            raise TurnError("Campaign not found.")
+        settings = db.get_settings()
+        messages = prompts.build_messages(campaign, db.list_messages(campaign_id), int(settings["num_ctx"]))
+
+        yield {"type": "dm_start"}
+        text = ""
+        saved = False
+        try:
+            async for chunk in ollama.chat_stream(settings, messages):
+                text += chunk
+                yield {"type": "token", "text": chunk}
+                text, cut = _cut_after_tags(text)
+                if cut:
+                    break
+            text = text.strip()
+            if not text:
+                yield {"type": "error", "error": "The model returned an empty response. Try regenerating."}
+                return
+            dm_msg = db.add_message(campaign_id, "dm", text, {"requests": _pending_requests(text)})
+            saved = True
+        finally:
+            # Keep partial narration if the player hit Stop mid-stream.
+            if not saved and text.strip():
+                db.add_message(campaign_id, "dm", text.strip(), {"requests": _pending_requests(text), "partial": True})
+        yield {"type": "message", "message": dm_msg}
+
+        dm_rolls = [r for r in rolls.parse_tags(text) if r.kind == "roll"]
+        if not dm_rolls:
+            return
+        for req in dm_rolls:
+            result = rolls.resolve_dm(req)
+            yield {"type": "message", "message": db.add_message(campaign_id, "roll", result["summary"], result)}
+        if dm_msg["data"]["requests"]:
+            return  # the player has a roll to make before the story continues
+
+
+async def player_turn(campaign_id: int, text: str | None = None, resolve: dict | None = None) -> AsyncIterator[dict]:
+    campaign = db.get_campaign(campaign_id)
+    if campaign is None:
+        raise TurnError("Campaign not found.")
+    if text:
+        yield {"type": "message", "message": db.add_message(campaign_id, "player", text)}
+    if resolve:
+        yield {"type": "message", "message": resolve_pending(campaign, int(resolve["message_id"]), int(resolve["index"]))}
+    async for event in run_dm(campaign_id):
+        yield event
+
+
+def rewind_for_regenerate(campaign_id: int) -> None:
+    """Delete the DM's latest turn (narration and its own rolls) so it can be generated again."""
+    messages = db.list_messages(campaign_id)
+    cut = None
+    for m in reversed(messages):
+        if m["role"] == "player" or (m["role"] == "roll" and m["data"].get("by") == "player"):
+            break
+        cut = m["id"]
+    if cut is not None:
+        db.delete_messages_from(campaign_id, cut)

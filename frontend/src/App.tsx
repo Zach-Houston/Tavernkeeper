@@ -1,0 +1,176 @@
+import { useCallback, useEffect, useState } from "react";
+import { api } from "./api";
+import { CampaignPanel } from "./components/CampaignPanel";
+import { CharacterPanel } from "./components/CharacterPanel";
+import { ChatView } from "./components/ChatView";
+import { NewCampaignDialog, SettingsDialog } from "./components/Dialogs";
+import type { Campaign, CampaignSummary, Character, Status } from "./types";
+
+const LAST_KEY = "aidnd.lastCampaign";
+
+function readLast(): number | null {
+  try {
+    const v = localStorage.getItem(LAST_KEY);
+    return v ? Number(v) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLast(id: number | null) {
+  try {
+    if (id == null) localStorage.removeItem(LAST_KEY);
+    else localStorage.setItem(LAST_KEY, String(id));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+export default function App() {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
+  const [current, setCurrent] = useState<Campaign | null>(null);
+  const [tab, setTab] = useState<"character" | "campaign">("character");
+  const [dialog, setDialog] = useState<"new" | "settings" | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+
+  const refreshStatus = useCallback(() => {
+    api.status().then(setStatus).catch(() => setStatus(null));
+  }, []);
+
+  const refreshList = useCallback(async () => {
+    const list = await api.campaigns();
+    setCampaigns(list);
+    return list;
+  }, []);
+
+  const open = useCallback(async (id: number) => {
+    const c = await api.campaign(id);
+    setCurrent(c);
+    writeLast(id);
+    setNavOpen(false);
+  }, []);
+
+  useEffect(() => {
+    refreshStatus();
+    const t = setInterval(refreshStatus, 15000);
+    refreshList().then((list) => {
+      const last = readLast();
+      const pick = list.find((c) => c.id === last) ?? list[0];
+      if (pick) open(pick.id);
+    });
+    return () => clearInterval(t);
+  }, [refreshStatus, refreshList, open]);
+
+  const saveCharacter = async (character: Character) => {
+    if (!current) return;
+    setCurrent(await api.updateCampaign(current.id, { character }));
+    refreshList();
+  };
+
+  const ready = !!status?.ollama && !!status?.model_available;
+
+  return (
+    <div className={`app ${panelOpen ? "panel-open" : ""} ${navOpen ? "nav-open" : ""}`}>
+      <aside className="nav">
+        <div className="brand">
+          <span className="brand-die">🎲</span> AI Dungeon Master
+        </div>
+        <button className="primary wide" onClick={() => setDialog("new")}>+ New campaign</button>
+        <ul className="campaign-list">
+          {campaigns.map((c) => (
+            <li key={c.id}>
+              <button className={current?.id === c.id ? "active" : ""} onClick={() => open(c.id)}>
+                <strong>{c.name}</strong>
+                <span>{c.character_summary}</span>
+              </button>
+            </li>
+          ))}
+          {campaigns.length === 0 && <li className="muted small pad">No campaigns yet.</li>}
+        </ul>
+        <div className="nav-foot">
+          <div className={`status ${ready ? "ok" : "bad"}`}>
+            <span className="dot" />
+            {!status
+              ? "Backend offline"
+              : !status.ollama
+                ? "Ollama not reachable"
+                : !status.model_available
+                  ? `${status.settings.model} not installed`
+                  : status.settings.model}
+          </div>
+          <button className="link" onClick={() => setDialog("settings")} disabled={!status}>Settings</button>
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <button className="link only-narrow" onClick={() => setNavOpen(!navOpen)}>☰</button>
+          <h1>{current?.name ?? "No campaign selected"}</h1>
+          {current && (
+            <button className="link only-narrow" onClick={() => setPanelOpen(!panelOpen)}>
+              {current.character.name} · {current.character.hp}/{current.character.max_hp} HP
+            </button>
+          )}
+        </header>
+        {current ? (
+          <ChatView key={current.id} campaign={current} ready={ready} onActivity={refreshList} />
+        ) : (
+          <div className="chat-empty">
+            <h2>Welcome, Dungeon Delver</h2>
+            <p>Create a campaign to begin. The sample adventure comes with a ready-to-play hero.</p>
+            <button className="primary big" onClick={() => setDialog("new")}>Create a campaign</button>
+          </div>
+        )}
+      </main>
+
+      {current && (
+        <aside className="panel">
+          <div className="tabs">
+            <button className={tab === "character" ? "active" : ""} onClick={() => setTab("character")}>Character</button>
+            <button className={tab === "campaign" ? "active" : ""} onClick={() => setTab("campaign")}>Campaign</button>
+            <button className="link only-narrow close" onClick={() => setPanelOpen(false)}>✕</button>
+          </div>
+          <div className="panel-body">
+            {tab === "character" ? (
+              <CharacterPanel character={current.character} onSave={saveCharacter} />
+            ) : (
+              <CampaignPanel
+                campaign={current}
+                onSave={async (fields) => {
+                  setCurrent(await api.updateCampaign(current.id, fields));
+                  refreshList();
+                }}
+                onDelete={async () => {
+                  if (!confirm(`Delete "${current.name}" and its entire history? This can't be undone.`)) return;
+                  await api.deleteCampaign(current.id);
+                  setCurrent(null);
+                  writeLast(null);
+                  const list = await refreshList();
+                  if (list[0]) open(list[0].id);
+                }}
+              />
+            )}
+          </div>
+        </aside>
+      )}
+
+      {dialog === "new" && (
+        <NewCampaignDialog
+          onClose={() => setDialog(null)}
+          onCreate={async (templateId, name) => {
+            const c = await api.createCampaign(templateId, name || undefined);
+            await refreshList();
+            setCurrent(c);
+            writeLast(c.id);
+            setDialog(null);
+          }}
+        />
+      )}
+      {dialog === "settings" && (
+        <SettingsDialog status={status} onClose={() => setDialog(null)} onSaved={refreshStatus} />
+      )}
+    </div>
+  );
+}

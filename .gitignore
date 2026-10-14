@@ -1,0 +1,36 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+build/
+*.log
+
+# Local app data (campaign saves, databases). Anchored to the repo root so
+# bundled content under backend/app/content is still tracked.
+/data/
+*.db
+*.sqlite
+*.sqlite3
+
+# TypeScript incremental build info
+*.tsbuildinfo

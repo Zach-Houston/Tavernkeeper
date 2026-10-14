@@ -1,0 +1,168 @@
+export type Ability =
+  | "strength"
+  | "dexterity"
+  | "constitution"
+  | "intelligence"
+  | "wisdom"
+  | "charisma";
+
+export const ABILITIES: Ability[] = [
+  "strength",
+  "dexterity",
+  "constitution",
+  "intelligence",
+  "wisdom",
+  "charisma",
+];
+
+export const SKILLS: Record<string, Ability> = {
+  acrobatics: "dexterity",
+  "animal handling": "wisdom",
+  arcana: "intelligence",
+  athletics: "strength",
+  deception: "charisma",
+  history: "intelligence",
+  insight: "wisdom",
+  intimidation: "charisma",
+  investigation: "intelligence",
+  medicine: "wisdom",
+  nature: "intelligence",
+  perception: "wisdom",
+  performance: "charisma",
+  persuasion: "charisma",
+  religion: "intelligence",
+  "sleight of hand": "dexterity",
+  stealth: "dexterity",
+  survival: "wisdom",
+};
+
+export interface Attack {
+  name: string;
+  to_hit: number;
+  damage: string;
+  damage_type: string;
+  notes: string;
+}
+
+export interface Character {
+  name: string;
+  race: string;
+  class: string;
+  level: number;
+  background: string;
+  alignment: string;
+  abilities: Record<Ability, number>;
+  max_hp: number;
+  hp: number;
+  temp_hp: number;
+  ac: number;
+  speed: number;
+  hit_dice: string;
+  skill_proficiencies: string[];
+  skill_expertise: string[];
+  save_proficiencies: string[];
+  attacks: Attack[];
+  features: string[];
+  spells: string[];
+  inventory: string[];
+  gold: number;
+  languages: string[];
+  conditions: string[];
+  backstory: string;
+}
+
+export interface CampaignSummary {
+  id: number;
+  name: string;
+  description: string;
+  character_summary: string;
+  message_count: number;
+  updated_at: string;
+}
+
+export interface Campaign {
+  id: number;
+  name: string;
+  description: string;
+  setting: string;
+  dm_notes: string;
+  journal: string;
+  opening: string;
+  monsters: string[];
+  character: Character;
+  template_id: string | null;
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface RollRequest {
+  kind: "check" | "save" | "attack" | "roll";
+  raw: string;
+  target: string;
+  dc: number | null;
+  ac: number | null;
+  mode: "normal" | "advantage" | "disadvantage";
+  resolved?: number;
+  button?: string;
+}
+
+export interface DiceRoll {
+  expression: string;
+  total: number;
+  natural: number | null;
+  breakdown: string;
+  terms: { label: string; sign: number; rolls: number[]; kept: number[] }[];
+}
+
+export interface RollData {
+  by: "player" | "dm";
+  kind: "check" | "save" | "attack" | "roll" | "free";
+  label: string;
+  roll: DiceRoll;
+  total: number;
+  natural: number | null;
+  dc?: number | null;
+  ac?: number | null;
+  success?: boolean;
+  crit?: boolean;
+  fumble?: boolean;
+  mode?: string;
+  note?: string;
+  damage?: { roll: DiceRoll; total: number; type: string };
+  summary: string;
+}
+
+export interface Message {
+  id: number;
+  campaign_id: number;
+  role: "player" | "dm" | "roll";
+  content: string;
+  data: { requests?: RollRequest[]; partial?: boolean } & Partial<RollData>;
+  created_at: string;
+}
+
+export interface Settings {
+  ollama_url: string;
+  model: string;
+  temperature: number;
+  num_ctx: number;
+  think: boolean;
+}
+
+export interface Status {
+  ollama: boolean;
+  models: string[];
+  model_available: boolean;
+  settings: Settings;
+}
+
+export type TurnEvent =
+  | { type: "dm_start" }
+  | { type: "token"; text: string }
+  | { type: "message"; message: Message }
+  | { type: "error"; error: string }
+  | { type: "done" };

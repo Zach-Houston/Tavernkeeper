@@ -1,0 +1,47 @@
+{
+  "name": "Shadows over Briarhollow",
+  "description": "A solo starter adventure for one level 1 hero. Villagers are vanishing from a frontier village three days before Lantern Night, the festival that keeps the old barrow-dead asleep. Goblins, a haunted forest, and a buried king.",
+  "monsters": [
+    "commoner", "guard", "scout", "goblin", "bugbear", "wolf", "giant-spider", "owlbear",
+    "cultist", "cult-fanatic", "skeleton", "zombie", "ghoul", "shadow", "wight"
+  ],
+  "character": {
+    "name": "Rowan Hale",
+    "race": "Human",
+    "class": "Fighter",
+    "level": 1,
+    "background": "Soldier",
+    "alignment": "Neutral Good",
+    "abilities": {
+      "strength": 16, "dexterity": 13, "constitution": 15,
+      "intelligence": 10, "wisdom": 13, "charisma": 11
+    },
+    "max_hp": 12,
+    "hp": 12,
+    "temp_hp": 0,
+    "ac": 18,
+    "speed": 30,
+    "hit_dice": "1d10",
+    "skill_proficiencies": ["athletics", "intimidation", "perception", "survival"],
+    "save_proficiencies": ["strength", "constitution"],
+    "attacks": [
+      {"name": "Longsword", "to_hit": 5, "damage": "1d8+5", "damage_type": "slashing", "notes": "Dueling style included"},
+      {"name": "Handaxe", "to_hit": 5, "damage": "1d6+3", "damage_type": "slashing", "notes": "light, thrown 20/60 ft., carries two"}
+    ],
+    "features": [
+      "Fighting Style (Dueling): +2 damage with a one-handed melee weapon and no other weapon",
+      "Second Wind: bonus action, regain 1d10+1 HP; once per short or long rest",
+      "Military Rank: soldiers loyal to your old company still defer to you"
+    ],
+    "spells": [],
+    "inventory": [
+      "Chain mail", "Shield", "Longsword", "Handaxe (2)", "Backpack", "Bedroll", "Mess kit",
+      "Tinderbox", "Torches (10)", "Rations (10 days)", "Waterskin", "Hempen rope (50 ft.)",
+      "Insignia of rank (Ashmere Border Watch)", "Set of bone dice", "Bram's letter"
+    ],
+    "gold": 10,
+    "languages": ["Common", "Elvish"],
+    "conditions": [],
+    "backstory": "A veteran of the Ashmere Border Watch. Bram Holt, the shield-brother who carried Rowan off a battlefield years ago, retired to Briarhollow as a woodcutter. A month ago his letter arrived: strange things in the Greywood, livestock gone, and a request to come. Rowan set out at once."
+  }
+}

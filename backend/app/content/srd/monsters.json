@@ -1,0 +1,267 @@
+[
+  {
+    "id": "commoner", "name": "Commoner", "size": "Medium", "type": "humanoid (any race)", "alignment": "any alignment",
+    "ac": 10, "hp": 4, "hit_dice": "1d8", "speed": "30 ft.",
+    "abilities": {"str": 10, "dex": 10, "con": 10, "int": 10, "wis": 10, "cha": 10},
+    "senses": "passive Perception 10", "languages": "any one language (usually Common)", "cr": "0", "xp": 10,
+    "actions": [{"name": "Club", "text": "Melee +2, reach 5 ft. Hit: 2 (1d4) bludgeoning."}]
+  },
+  {
+    "id": "guard", "name": "Guard", "size": "Medium", "type": "humanoid (any race)", "alignment": "any alignment",
+    "ac": 16, "ac_note": "chain shirt, shield", "hp": 11, "hit_dice": "2d8+2", "speed": "30 ft.",
+    "abilities": {"str": 13, "dex": 12, "con": 12, "int": 10, "wis": 11, "cha": 10},
+    "skills": "Perception +2", "senses": "passive Perception 12", "languages": "any one language (usually Common)", "cr": "1/8", "xp": 25,
+    "actions": [{"name": "Spear", "text": "Melee or ranged +3, reach 5 ft. or range 20/60 ft. Hit: 4 (1d6+1) piercing, or 5 (1d8+1) two-handed."}]
+  },
+  {
+    "id": "bandit", "name": "Bandit", "size": "Medium", "type": "humanoid (any race)", "alignment": "any non-lawful alignment",
+    "ac": 12, "ac_note": "leather armor", "hp": 11, "hit_dice": "2d8+2", "speed": "30 ft.",
+    "abilities": {"str": 11, "dex": 12, "con": 12, "int": 10, "wis": 10, "cha": 10},
+    "senses": "passive Perception 10", "languages": "any one language (usually Common)", "cr": "1/8", "xp": 25,
+    "actions": [
+      {"name": "Scimitar", "text": "Melee +3, reach 5 ft. Hit: 4 (1d6+1) slashing."},
+      {"name": "Light Crossbow", "text": "Ranged +3, range 80/320 ft. Hit: 5 (1d8+1) piercing."}
+    ]
+  },
+  {
+    "id": "bandit-captain", "name": "Bandit Captain", "size": "Medium", "type": "humanoid (any race)", "alignment": "any non-lawful alignment",
+    "ac": 15, "ac_note": "studded leather", "hp": 65, "hit_dice": "10d8+20", "speed": "30 ft.",
+    "abilities": {"str": 15, "dex": 16, "con": 14, "int": 14, "wis": 11, "cha": 14},
+    "saves": "Str +4, Dex +5, Wis +2", "skills": "Athletics +4, Deception +4", "senses": "passive Perception 10",
+    "languages": "any two languages", "cr": "2", "xp": 450,
+    "actions": [
+      {"name": "Multiattack", "text": "Three melee attacks (two scimitar, one dagger), or two ranged dagger attacks."},
+      {"name": "Scimitar", "text": "Melee +5, reach 5 ft. Hit: 6 (1d6+3) slashing."},
+      {"name": "Dagger", "text": "Melee or ranged +5, reach 5 ft. or range 20/60 ft. Hit: 5 (1d4+3) piercing."}
+    ],
+    "reactions": [{"name": "Parry", "text": "Adds 2 to its AC against one melee attack that would hit it, if it can see the attacker and wields a melee weapon."}]
+  },
+  {
+    "id": "scout", "name": "Scout", "size": "Medium", "type": "humanoid (any race)", "alignment": "any alignment",
+    "ac": 13, "ac_note": "leather armor", "hp": 16, "hit_dice": "3d8+3", "speed": "30 ft.",
+    "abilities": {"str": 11, "dex": 14, "con": 12, "int": 11, "wis": 13, "cha": 11},
+    "skills": "Nature +4, Perception +5, Stealth +6, Survival +5", "senses": "passive Perception 15",
+    "languages": "any one language (usually Common)", "cr": "1/2", "xp": 100,
+    "traits": [{"name": "Keen Hearing and Sight", "text": "Advantage on Wisdom (Perception) checks that rely on hearing or sight."}],
+    "actions": [
+      {"name": "Multiattack", "text": "Two melee attacks or two ranged attacks."},
+      {"name": "Shortsword", "text": "Melee +4, reach 5 ft. Hit: 5 (1d6+2) piercing."},
+      {"name": "Longbow", "text": "Ranged +4, range 150/600 ft. Hit: 6 (1d8+2) piercing."}
+    ]
+  },
+  {
+    "id": "cultist", "name": "Cultist", "size": "Medium", "type": "humanoid (any race)", "alignment": "any non-good alignment",
+    "ac": 12, "ac_note": "leather armor", "hp": 9, "hit_dice": "2d8", "speed": "30 ft.",
+    "abilities": {"str": 11, "dex": 12, "con": 10, "int": 10, "wis": 11, "cha": 10},
+    "skills": "Deception +2, Religion +2", "senses": "passive Perception 10", "languages": "any one language (usually Common)", "cr": "1/8", "xp": 25,
+    "traits": [{"name": "Dark Devotion", "text": "Advantage on saving throws against being charmed or frightened."}],
+    "actions": [{"name": "Scimitar", "text": "Melee +3, reach 5 ft. Hit: 4 (1d6+1) slashing."}]
+  },
+  {
+    "id": "cult-fanatic", "name": "Cult Fanatic", "size": "Medium", "type": "humanoid (any race)", "alignment": "any non-good alignment",
+    "ac": 13, "ac_note": "leather armor", "hp": 33, "hit_dice": "6d8+6", "speed": "30 ft.",
+    "abilities": {"str": 11, "dex": 14, "con": 12, "int": 10, "wis": 13, "cha": 14},
+    "skills": "Deception +4, Persuasion +4, Religion +2", "senses": "passive Perception 11", "languages": "any one language (usually Common)", "cr": "2", "xp": 450,
+    "traits": [
+      {"name": "Dark Devotion", "text": "Advantage on saving throws against being charmed or frightened."},
+      {"name": "Spellcasting", "text": "4th-level caster, Wisdom, spell save DC 11, +3 to hit with spell attacks. Cantrips: light, sacred flame, thaumaturgy. 1st level (4 slots): command, inflict wounds, shield of faith. 2nd level (3 slots): hold person, spiritual weapon."}
+    ],
+    "actions": [
+      {"name": "Multiattack", "text": "Two melee attacks."},
+      {"name": "Dagger", "text": "Melee or ranged +4, reach 5 ft. or range 20/60 ft. Hit: 4 (1d4+2) piercing."}
+    ]
+  },
+  {
+    "id": "goblin", "name": "Goblin", "size": "Small", "type": "humanoid (goblinoid)", "alignment": "neutral evil",
+    "ac": 15, "ac_note": "leather armor, shield", "hp": 7, "hit_dice": "2d6", "speed": "30 ft.",
+    "abilities": {"str": 8, "dex": 14, "con": 10, "int": 10, "wis": 8, "cha": 8},
+    "skills": "Stealth +6", "senses": "darkvision 60 ft., passive Perception 9", "languages": "Common, Goblin", "cr": "1/4", "xp": 50,
+    "traits": [{"name": "Nimble Escape", "text": "Can take the Disengage or Hide action as a bonus action on each of its turns."}],
+    "actions": [
+      {"name": "Scimitar", "text": "Melee +4, reach 5 ft. Hit: 5 (1d6+2) slashing."},
+      {"name": "Shortbow", "text": "Ranged +4, range 80/320 ft. Hit: 5 (1d6+2) piercing."}
+    ]
+  },
+  {
+    "id": "hobgoblin", "name": "Hobgoblin", "size": "Medium", "type": "humanoid (goblinoid)", "alignment": "lawful evil",
+    "ac": 18, "ac_note": "chain mail, shield", "hp": 11, "hit_dice": "2d8+2", "speed": "30 ft.",
+    "abilities": {"str": 13, "dex": 12, "con": 12, "int": 10, "wis": 10, "cha": 9},
+    "senses": "darkvision 60 ft., passive Perception 10", "languages": "Common, Goblin", "cr": "1/2", "xp": 100,
+    "traits": [{"name": "Martial Advantage", "text": "Once per turn, deals an extra 7 (2d6) damage to a creature it hits with a weapon attack if an ally of the hobgoblin is within 5 ft. of that creature and isn't incapacitated."}],
+    "actions": [
+      {"name": "Longsword", "text": "Melee +3, reach 5 ft. Hit: 5 (1d8+1) slashing, or 6 (1d10+1) two-handed."},
+      {"name": "Longbow", "text": "Ranged +3, range 150/600 ft. Hit: 5 (1d8+1) piercing."}
+    ]
+  },
+  {
+    "id": "bugbear", "name": "Bugbear", "size": "Medium", "type": "humanoid (goblinoid)", "alignment": "chaotic evil",
+    "ac": 16, "ac_note": "hide armor, shield", "hp": 27, "hit_dice": "5d8+5", "speed": "30 ft.",
+    "abilities": {"str": 15, "dex": 14, "con": 13, "int": 8, "wis": 11, "cha": 9},
+    "skills": "Stealth +6, Survival +2", "senses": "darkvision 60 ft., passive Perception 10", "languages": "Common, Goblin", "cr": "1", "xp": 200,
+    "traits": [
+      {"name": "Brute", "text": "A melee weapon deals one extra die of its damage when the bugbear hits with it (included below)."},
+      {"name": "Surprise Attack", "text": "If it surprises a creature and hits it with an attack during the first round of combat, the target takes an extra 7 (2d6) damage."}
+    ],
+    "actions": [
+      {"name": "Morningstar", "text": "Melee +4, reach 5 ft. Hit: 11 (2d8+2) piercing."},
+      {"name": "Javelin", "text": "Melee or ranged +4, reach 5 ft. or range 30/120 ft. Hit: 9 (2d6+2) piercing in melee or 5 (1d6+2) at range."}
+    ]
+  },
+  {
+    "id": "kobold", "name": "Kobold", "size": "Small", "type": "humanoid (kobold)", "alignment": "lawful evil",
+    "ac": 12, "hp": 5, "hit_dice": "2d6-2", "speed": "30 ft.",
+    "abilities": {"str": 7, "dex": 15, "con": 9, "int": 8, "wis": 7, "cha": 8},
+    "senses": "darkvision 60 ft., passive Perception 8", "languages": "Common, Draconic", "cr": "1/8", "xp": 25,
+    "traits": [
+      {"name": "Sunlight Sensitivity", "text": "Disadvantage on attack rolls and on Wisdom (Perception) checks that rely on sight while in sunlight."},
+      {"name": "Pack Tactics", "text": "Advantage on attack rolls against a creature if at least one of its allies is within 5 ft. of the creature and isn't incapacitated."}
+    ],
+    "actions": [
+      {"name": "Dagger", "text": "Melee +4, reach 5 ft. Hit: 4 (1d4+2) piercing."},
+      {"name": "Sling", "text": "Ranged +4, range 30/120 ft. Hit: 4 (1d4+2) bludgeoning."}
+    ]
+  },
+  {
+    "id": "orc", "name": "Orc", "size": "Medium", "type": "humanoid (orc)", "alignment": "chaotic evil",
+    "ac": 13, "ac_note": "hide armor", "hp": 15, "hit_dice": "2d8+6", "speed": "30 ft.",
+    "abilities": {"str": 16, "dex": 12, "con": 16, "int": 7, "wis": 11, "cha": 10},
+    "skills": "Intimidation +2", "senses": "darkvision 60 ft., passive Perception 10", "languages": "Common, Orc", "cr": "1/2", "xp": 100,
+    "traits": [{"name": "Aggressive", "text": "As a bonus action, can move up to its speed toward a hostile creature it can see."}],
+    "actions": [
+      {"name": "Greataxe", "text": "Melee +5, reach 5 ft. Hit: 9 (1d12+3) slashing."},
+      {"name": "Javelin", "text": "Melee or ranged +5, reach 5 ft. or range 30/120 ft. Hit: 6 (1d6+3) piercing."}
+    ]
+  },
+  {
+    "id": "wolf", "name": "Wolf", "size": "Medium", "type": "beast", "alignment": "unaligned",
+    "ac": 13, "ac_note": "natural armor", "hp": 11, "hit_dice": "2d8+2", "speed": "40 ft.",
+    "abilities": {"str": 12, "dex": 15, "con": 12, "int": 3, "wis": 12, "cha": 6},
+    "skills": "Perception +3, Stealth +4", "senses": "passive Perception 13", "cr": "1/4", "xp": 50,
+    "traits": [
+      {"name": "Keen Hearing and Smell", "text": "Advantage on Wisdom (Perception) checks that rely on hearing or smell."},
+      {"name": "Pack Tactics", "text": "Advantage on attack rolls against a creature if at least one of its allies is within 5 ft. of the creature and isn't incapacitated."}
+    ],
+    "actions": [{"name": "Bite", "text": "Melee +4, reach 5 ft. Hit: 7 (2d4+2) piercing. If the target is a creature, it must succeed on a DC 11 Strength save or be knocked prone."}]
+  },
+  {
+    "id": "dire-wolf", "name": "Dire Wolf", "size": "Large", "type": "beast", "alignment": "unaligned",
+    "ac": 14, "ac_note": "natural armor", "hp": 37, "hit_dice": "5d10+10", "speed": "50 ft.",
+    "abilities": {"str": 17, "dex": 15, "con": 15, "int": 3, "wis": 12, "cha": 7},
+    "skills": "Perception +3, Stealth +4", "senses": "passive Perception 13", "cr": "1", "xp": 200,
+    "traits": [
+      {"name": "Keen Hearing and Smell", "text": "Advantage on Wisdom (Perception) checks that rely on hearing or smell."},
+      {"name": "Pack Tactics", "text": "Advantage on attack rolls against a creature if at least one of its allies is within 5 ft. of the creature and isn't incapacitated."}
+    ],
+    "actions": [{"name": "Bite", "text": "Melee +5, reach 5 ft. Hit: 10 (2d6+3) piercing. If the target is a creature, it must succeed on a DC 13 Strength save or be knocked prone."}]
+  },
+  {
+    "id": "giant-rat", "name": "Giant Rat", "size": "Small", "type": "beast", "alignment": "unaligned",
+    "ac": 12, "hp": 7, "hit_dice": "2d6", "speed": "30 ft.",
+    "abilities": {"str": 7, "dex": 15, "con": 11, "int": 2, "wis": 10, "cha": 4},
+    "senses": "darkvision 60 ft., passive Perception 10", "cr": "1/8", "xp": 25,
+    "traits": [
+      {"name": "Keen Smell", "text": "Advantage on Wisdom (Perception) checks that rely on smell."},
+      {"name": "Pack Tactics", "text": "Advantage on attack rolls against a creature if at least one of its allies is within 5 ft. of the creature and isn't incapacitated."}
+    ],
+    "actions": [{"name": "Bite", "text": "Melee +4, reach 5 ft. Hit: 4 (1d4+2) piercing."}]
+  },
+  {
+    "id": "giant-spider", "name": "Giant Spider", "size": "Large", "type": "beast", "alignment": "unaligned",
+    "ac": 14, "ac_note": "natural armor", "hp": 26, "hit_dice": "4d10+4", "speed": "30 ft., climb 30 ft.",
+    "abilities": {"str": 14, "dex": 16, "con": 12, "int": 2, "wis": 11, "cha": 4},
+    "skills": "Stealth +7", "senses": "blindsight 10 ft., darkvision 60 ft., passive Perception 10", "cr": "1", "xp": 200,
+    "traits": [
+      {"name": "Spider Climb", "text": "Can climb difficult surfaces, including upside down on ceilings, without an ability check."},
+      {"name": "Web Sense", "text": "While in contact with a web, knows the exact location of any other creature touching the same web."},
+      {"name": "Web Walker", "text": "Ignores movement restrictions caused by webbing."}
+    ],
+    "actions": [
+      {"name": "Bite", "text": "Melee +5, reach 5 ft. Hit: 7 (1d8+3) piercing, and the target must make a DC 11 Constitution save, taking 9 (2d8) poison damage on a failure or half on a success. If the poison reduces the target to 0 HP, it is stable but poisoned and paralyzed for 1 hour, even after regaining hit points."},
+      {"name": "Web (Recharge 5-6)", "text": "Ranged +5, range 30/60 ft. Hit: the target is restrained by webbing. As an action it can make a DC 12 Strength check to burst free. The webbing has AC 10, 5 HP, vulnerability to fire, and immunity to bludgeoning, poison and psychic damage."}
+    ]
+  },
+  {
+    "id": "owlbear", "name": "Owlbear", "size": "Large", "type": "monstrosity", "alignment": "unaligned",
+    "ac": 13, "ac_note": "natural armor", "hp": 59, "hit_dice": "7d10+21", "speed": "40 ft.",
+    "abilities": {"str": 20, "dex": 12, "con": 17, "int": 3, "wis": 12, "cha": 7},
+    "skills": "Perception +3", "senses": "darkvision 60 ft., passive Perception 13", "cr": "3", "xp": 700,
+    "traits": [{"name": "Keen Sight and Smell", "text": "Advantage on Wisdom (Perception) checks that rely on sight or smell."}],
+    "actions": [
+      {"name": "Multiattack", "text": "Two attacks: one with its beak and one with its claws."},
+      {"name": "Beak", "text": "Melee +7, reach 5 ft. Hit: 10 (1d10+5) piercing."},
+      {"name": "Claws", "text": "Melee +7, reach 5 ft. Hit: 14 (2d8+5) slashing."}
+    ]
+  },
+  {
+    "id": "ogre", "name": "Ogre", "size": "Large", "type": "giant", "alignment": "chaotic evil",
+    "ac": 11, "ac_note": "hide armor", "hp": 59, "hit_dice": "7d10+21", "speed": "40 ft.",
+    "abilities": {"str": 19, "dex": 8, "con": 16, "int": 5, "wis": 7, "cha": 7},
+    "senses": "darkvision 60 ft., passive Perception 8", "languages": "Common, Giant", "cr": "2", "xp": 450,
+    "actions": [
+      {"name": "Greatclub", "text": "Melee +6, reach 5 ft. Hit: 13 (2d8+4) bludgeoning."},
+      {"name": "Javelin", "text": "Melee or ranged +6, reach 5 ft. or range 30/120 ft. Hit: 11 (2d6+4) piercing."}
+    ]
+  },
+  {
+    "id": "skeleton", "name": "Skeleton", "size": "Medium", "type": "undead", "alignment": "lawful evil",
+    "ac": 13, "ac_note": "armor scraps", "hp": 13, "hit_dice": "2d8+4", "speed": "30 ft.",
+    "abilities": {"str": 10, "dex": 14, "con": 15, "int": 6, "wis": 8, "cha": 5},
+    "vulnerabilities": "bludgeoning", "immunities": "poison", "condition_immunities": "exhaustion, poisoned",
+    "senses": "darkvision 60 ft., passive Perception 9", "languages": "understands the languages it knew in life but can't speak", "cr": "1/4", "xp": 50,
+    "actions": [
+      {"name": "Shortsword", "text": "Melee +4, reach 5 ft. Hit: 5 (1d6+2) piercing."},
+      {"name": "Shortbow", "text": "Ranged +4, range 80/320 ft. Hit: 5 (1d6+2) piercing."}
+    ]
+  },
+  {
+    "id": "zombie", "name": "Zombie", "size": "Medium", "type": "undead", "alignment": "neutral evil",
+    "ac": 8, "hp": 22, "hit_dice": "3d8+9", "speed": "20 ft.",
+    "abilities": {"str": 13, "dex": 6, "con": 16, "int": 3, "wis": 6, "cha": 5},
+    "saves": "Wis +0", "immunities": "poison", "condition_immunities": "poisoned",
+    "senses": "darkvision 60 ft., passive Perception 8", "languages": "understands the languages it knew in life but can't speak", "cr": "1/4", "xp": 50,
+    "traits": [{"name": "Undead Fortitude", "text": "If damage reduces it to 0 HP, it makes a Constitution save with DC 5 + the damage taken, unless the damage is radiant or from a critical hit. On a success it drops to 1 HP instead."}],
+    "actions": [{"name": "Slam", "text": "Melee +3, reach 5 ft. Hit: 4 (1d6+1) bludgeoning."}]
+  },
+  {
+    "id": "ghoul", "name": "Ghoul", "size": "Medium", "type": "undead", "alignment": "chaotic evil",
+    "ac": 12, "hp": 22, "hit_dice": "5d8", "speed": "30 ft.",
+    "abilities": {"str": 13, "dex": 15, "con": 10, "int": 7, "wis": 10, "cha": 6},
+    "immunities": "poison", "condition_immunities": "charmed, exhaustion, poisoned",
+    "senses": "darkvision 60 ft., passive Perception 10", "languages": "Common", "cr": "1", "xp": 200,
+    "actions": [
+      {"name": "Bite", "text": "Melee +2, reach 5 ft. Hit: 9 (2d6+2) piercing."},
+      {"name": "Claws", "text": "Melee +4, reach 5 ft. Hit: 7 (2d4+2) slashing. If the target is a creature other than an elf or undead, it must succeed on a DC 10 Constitution save or be paralyzed for 1 minute, repeating the save at the end of each of its turns."}
+    ]
+  },
+  {
+    "id": "shadow", "name": "Shadow", "size": "Medium", "type": "undead", "alignment": "chaotic evil",
+    "ac": 12, "hp": 16, "hit_dice": "3d8+3", "speed": "40 ft.",
+    "abilities": {"str": 6, "dex": 14, "con": 13, "int": 6, "wis": 10, "cha": 8},
+    "skills": "Stealth +4 (+6 in dim light or darkness)", "vulnerabilities": "radiant",
+    "resistances": "acid, cold, fire, lightning, thunder; bludgeoning, piercing and slashing from nonmagical attacks",
+    "immunities": "necrotic, poison", "condition_immunities": "exhaustion, frightened, grappled, paralyzed, petrified, poisoned, prone, restrained",
+    "senses": "darkvision 60 ft., passive Perception 10", "cr": "1/2", "xp": 100,
+    "traits": [
+      {"name": "Amorphous", "text": "Can move through a space as narrow as 1 inch without squeezing."},
+      {"name": "Shadow Stealth", "text": "While in dim light or darkness, can take the Hide action as a bonus action."},
+      {"name": "Sunlight Weakness", "text": "While in sunlight, has disadvantage on attack rolls, ability checks and saving throws."}
+    ],
+    "actions": [{"name": "Strength Drain", "text": "Melee +4, reach 5 ft. Hit: 9 (2d6+2) necrotic, and the target's Strength score is reduced by 1d4. The target dies if this reduces its Strength to 0. The reduction lasts until a short or long rest. A non-evil humanoid killed this way rises as a new shadow 1d4 hours later."}]
+  },
+  {
+    "id": "wight", "name": "Wight", "size": "Medium", "type": "undead", "alignment": "neutral evil",
+    "ac": 14, "ac_note": "studded leather", "hp": 45, "hit_dice": "6d8+18", "speed": "30 ft.",
+    "abilities": {"str": 15, "dex": 14, "con": 16, "int": 10, "wis": 13, "cha": 15},
+    "skills": "Perception +3, Stealth +4",
+    "resistances": "necrotic; bludgeoning, piercing and slashing from nonmagical attacks that aren't silvered",
+    "immunities": "poison", "condition_immunities": "exhaustion, poisoned",
+    "senses": "darkvision 60 ft., passive Perception 13", "languages": "the languages it knew in life", "cr": "3", "xp": 700,
+    "traits": [{"name": "Sunlight Sensitivity", "text": "Disadvantage on attack rolls and on Wisdom (Perception) checks that rely on sight while in sunlight."}],
+    "actions": [
+      {"name": "Multiattack", "text": "Two longsword attacks or two longbow attacks. It can use Life Drain in place of one longsword attack."},
+      {"name": "Life Drain", "text": "Melee +4, reach 5 ft. Hit: 5 (1d6+2) necrotic. The target must succeed on a DC 13 Constitution save or its hit point maximum is reduced by the damage taken until it finishes a long rest; it dies if this reduces its maximum to 0. A humanoid slain this way rises 24 hours later as a zombie under the wight's control."},
+      {"name": "Longsword", "text": "Melee +4, reach 5 ft. Hit: 6 (1d8+2) slashing, or 7 (1d10+2) two-handed."},
+      {"name": "Longbow", "text": "Ranged +4, range 150/600 ft. Hit: 6 (1d8+2) piercing."}
+    ]
+  }
+]

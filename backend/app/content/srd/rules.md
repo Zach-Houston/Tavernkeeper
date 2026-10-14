@@ -1,0 +1,16 @@
+- Ability checks: d20 + ability modifier (+ proficiency bonus if proficient in the skill) vs a DC. Typical DCs: very easy 5, easy 10, medium 15, hard 20, very hard 25, nearly impossible 30.
+- Skills by ability: Strength (Athletics); Dexterity (Acrobatics, Sleight of Hand, Stealth); Intelligence (Arcana, History, Investigation, Nature, Religion); Wisdom (Animal Handling, Insight, Medicine, Perception, Survival); Charisma (Deception, Intimidation, Performance, Persuasion).
+- Passive checks: 10 + modifier. Use passive Perception to notice hidden threats without asking for a roll.
+- Advantage: roll two d20s and use the higher. Disadvantage: use the lower. If both apply, they cancel out.
+- Contests: both sides roll the relevant check and the higher total wins (e.g. grapple: Athletics vs Athletics or Acrobatics).
+- Saving throws: d20 + ability modifier (+ proficiency if proficient) vs the DC of the effect.
+- Attack rolls: d20 + attack bonus vs the target's AC. A natural 20 is a critical hit: roll all damage dice twice. A natural 1 always misses.
+- Combat: everyone rolls initiative (Dexterity check) and acts in order. On a turn a creature can move up to its speed and take one action: Attack, Cast a Spell, Dash, Disengage, Dodge, Help, Hide, Ready, Search, or Use an Object. Some features grant a bonus action. Each creature gets one reaction per round, such as an opportunity attack when an enemy leaves its reach without Disengaging.
+- Cover: half cover +2 AC and Dex saves, three-quarters cover +5. Attacking an unseen target, or while unseen, gives disadvantage or advantage respectively.
+- Ranged attacks have disadvantage at long range or when a hostile creature is within 5 feet of the attacker.
+- Damage and dying: at 0 HP a character falls unconscious and makes a death saving throw at the start of each turn (d20, 10 or higher succeeds). Three successes: stable. Three failures: dead. A natural 20 regains 1 HP; a natural 1 counts as two failures. Taking damage at 0 HP causes a failed death save (a critical hit causes two). Damage that leaves remaining damage equal to or greater than the hit point maximum kills outright. Any healing brings the character back to consciousness.
+- Resting: a short rest (at least 1 hour) lets a character spend Hit Dice to heal (roll the die + Constitution modifier per die). A long rest (8 hours) restores all hit points and half of the character's total Hit Dice.
+- Experience: award XP for defeated or outwitted foes (see each creature's XP) or use milestone leveling at major story beats. Level 2 at 300 XP, level 3 at 900 XP, level 4 at 2,700 XP, level 5 at 6,500 XP.
+- Proficiency bonus: +2 at levels 1-4, +3 at 5-8, +4 at 9-12, +5 at 13-16, +6 at 17-20.
+- Coins: 1 platinum = 10 gold; 1 gold = 10 silver; 1 silver = 10 copper. A night at a modest inn costs about 5 sp; a potion of healing (2d4+2 HP) costs about 50 gp.
+- Light and vision: darkness is heavily obscured (effectively blinded) unless a creature has darkvision. Torches give bright light in a 20-foot radius and dim light 20 feet beyond.

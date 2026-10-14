@@ -1,0 +1,170 @@
+"""5e player character model and modifier math."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+ABILITIES = ["strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"]
+
+SKILLS = {
+    "acrobatics": "dexterity",
+    "animal handling": "wisdom",
+    "arcana": "intelligence",
+    "athletics": "strength",
+    "deception": "charisma",
+    "history": "intelligence",
+    "insight": "wisdom",
+    "intimidation": "charisma",
+    "investigation": "intelligence",
+    "medicine": "wisdom",
+    "nature": "intelligence",
+    "perception": "wisdom",
+    "performance": "charisma",
+    "persuasion": "charisma",
+    "religion": "intelligence",
+    "sleight of hand": "dexterity",
+    "stealth": "dexterity",
+    "survival": "wisdom",
+}
+
+
+class Attack(BaseModel):
+    name: str
+    to_hit: int = 0
+    damage: str = "1d4"
+    damage_type: str = ""
+    notes: str = ""
+
+
+class Character(BaseModel):
+    name: str = "Adventurer"
+    race: str = "Human"
+    char_class: str = Field("Fighter", alias="class")
+    level: int = Field(1, ge=1, le=20)
+    background: str = ""
+    alignment: str = ""
+    abilities: dict[str, int] = Field(
+        default_factory=lambda: {
+            "strength": 15, "dexterity": 14, "constitution": 13,
+            "intelligence": 10, "wisdom": 12, "charisma": 8,
+        }
+    )
+    max_hp: int = 10
+    hp: int = 10
+    temp_hp: int = 0
+    ac: int = 10
+    speed: int = 30
+    hit_dice: str = "1d10"
+    skill_proficiencies: list[str] = Field(default_factory=list)
+    skill_expertise: list[str] = Field(default_factory=list)
+    save_proficiencies: list[str] = Field(default_factory=list)
+    attacks: list[Attack] = Field(default_factory=list)
+    features: list[str] = Field(default_factory=list)
+    spells: list[str] = Field(default_factory=list)
+    inventory: list[str] = Field(default_factory=list)
+    gold: int = 0
+    languages: list[str] = Field(default_factory=lambda: ["Common"])
+    conditions: list[str] = Field(default_factory=list)
+    backstory: str = ""
+
+    model_config = {"populate_by_name": True}
+
+    def dump(self) -> dict:
+        return self.model_dump(by_alias=True)
+
+
+def ability_mod(score: int) -> int:
+    return (score - 10) // 2
+
+
+def proficiency_bonus(level: int) -> int:
+    return 2 + (max(1, level) - 1) // 4
+
+
+def resolve_ability(name: str) -> str | None:
+    key = name.strip().lower()
+    if len(key) < 3:
+        return None
+    return next((a for a in ABILITIES if a.startswith(key)), None)
+
+
+def resolve_skill(name: str) -> str | None:
+    key = " ".join(name.strip().lower().split())
+    if key in SKILLS:
+        return key
+    matches = [s for s in SKILLS if s.startswith(key)] if len(key) >= 3 else []
+    return matches[0] if len(matches) == 1 else None
+
+
+def score(c: Character, ability: str) -> int:
+    return int(c.abilities.get(ability, 10))
+
+
+def skill_modifier(c: Character, skill: str) -> int:
+    mod = ability_mod(score(c, SKILLS[skill]))
+    prof = proficiency_bonus(c.level)
+    if skill in c.skill_expertise:
+        return mod + 2 * prof
+    if skill in c.skill_proficiencies:
+        return mod + prof
+    return mod
+
+
+def save_modifier(c: Character, ability: str) -> int:
+    mod = ability_mod(score(c, ability))
+    return mod + (proficiency_bonus(c.level) if ability in c.save_proficiencies else 0)
+
+
+def find_attack(c: Character, name: str) -> Attack | None:
+    key = name.strip().lower()
+    for a in c.attacks:
+        if a.name.lower() == key:
+            return a
+    for a in c.attacks:
+        if key and (key in a.name.lower() or a.name.lower() in key):
+            return a
+    return c.attacks[0] if c.attacks else None
+
+
+def fmt_mod(n: int) -> str:
+    return f"{n:+d}"
+
+
+def sheet_summary(c: Character) -> str:
+    """Compact plain-text sheet for the DM prompt."""
+    abil = " ".join(
+        f"{a[:3].upper()} {score(c, a)} ({fmt_mod(ability_mod(score(c, a)))})" for a in ABILITIES
+    )
+    skills = ", ".join(
+        f"{s.title()} {fmt_mod(skill_modifier(c, s))}"
+        for s in SKILLS
+        if s in c.skill_proficiencies or s in c.skill_expertise
+    ) or "none"
+    saves = ", ".join(f"{a.title()} {fmt_mod(save_modifier(c, a))}" for a in c.save_proficiencies) or "none"
+    attacks = "; ".join(
+        f"{a.name} {fmt_mod(a.to_hit)} to hit, {a.damage} {a.damage_type}".strip()
+        + (f" ({a.notes})" if a.notes else "")
+        for a in c.attacks
+    ) or "none"
+    lines = [
+        f"{c.name}: level {c.level} {c.race} {c.char_class}"
+        + (f", {c.background} background" if c.background else ""),
+        f"HP {c.hp}/{c.max_hp}" + (f" (+{c.temp_hp} temp)" if c.temp_hp else "")
+        + f" | AC {c.ac} | Speed {c.speed} ft. | Proficiency bonus {fmt_mod(proficiency_bonus(c.level))}",
+        abil,
+        f"Passive Perception {10 + skill_modifier(c, 'perception')}",
+        f"Proficient skills: {skills}",
+        f"Proficient saves: {saves}",
+        f"Attacks: {attacks}",
+    ]
+    if c.features:
+        lines.append("Features: " + "; ".join(c.features))
+    if c.spells:
+        lines.append("Spells: " + "; ".join(c.spells))
+    if c.inventory:
+        lines.append("Inventory: " + ", ".join(c.inventory) + f" | {c.gold} gp")
+    if c.conditions:
+        lines.append("Current conditions: " + ", ".join(c.conditions))
+    if c.backstory:
+        lines.append("Backstory: " + c.backstory)
+    return "\n".join(lines)

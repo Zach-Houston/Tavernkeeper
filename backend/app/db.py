@@ -1,0 +1,232 @@
+"""SQLite storage for campaigns, messages and settings."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = Path(os.environ.get("AIDND_DATA_DIR", REPO_ROOT / "data"))
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "ollama_url": "http://localhost:11434",
+    "model": "gemma4:31b",
+    "temperature": 0.8,
+    "num_ctx": 32768,
+    "think": False,
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS campaigns (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    setting     TEXT NOT NULL DEFAULT '',  -- world and lore the DM narrates from
+    dm_notes    TEXT NOT NULL DEFAULT '',  -- plot and secrets only the DM knows
+    journal     TEXT NOT NULL DEFAULT '',  -- story so far
+    opening     TEXT NOT NULL DEFAULT '',  -- direction for the first scene
+    monsters    TEXT NOT NULL DEFAULT '[]',-- JSON list of bestiary ids
+    character   TEXT NOT NULL,             -- JSON player character
+    template_id TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    role        TEXT NOT NULL CHECK (role IN ('player', 'dm', 'roll')),
+    content     TEXT NOT NULL DEFAULT '',
+    data        TEXT NOT NULL DEFAULT '{}',
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_campaign ON messages(campaign_id, id);
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+CAMPAIGN_TEXT_FIELDS = ("name", "description", "setting", "dm_notes", "journal", "opening")
+CAMPAIGN_JSON_FIELDS = ("monsters", "character")
+
+_db_path: Path | None = None
+
+
+def init(path: Path | str | None = None) -> None:
+    global _db_path
+    _db_path = Path(path) if path else DATA_DIR / "aidnd.sqlite3"
+    _db_path.parent.mkdir(parents=True, exist_ok=True)
+    with connect() as conn:
+        conn.executescript(SCHEMA)
+
+
+@contextmanager
+def connect() -> Iterator[sqlite3.Connection]:
+    if _db_path is None:
+        init()
+    conn = sqlite3.connect(_db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _campaign(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    for f in CAMPAIGN_JSON_FIELDS:
+        d[f] = json.loads(d[f])
+    return d
+
+
+def _message(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    d["data"] = json.loads(d["data"])
+    return d
+
+
+# --- campaigns ---------------------------------------------------------------
+
+def list_campaigns() -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT c.id, c.name, c.description, c.character, c.created_at, c.updated_at,
+                   (SELECT COUNT(*) FROM messages m WHERE m.campaign_id = c.id) AS message_count
+            FROM campaigns c ORDER BY c.updated_at DESC
+            """
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        ch = json.loads(d.pop("character"))
+        d["character_summary"] = f"{ch.get('name', '?')}, level {ch.get('level', 1)} {ch.get('race', '')} {ch.get('class', '')}".strip()
+        out.append(d)
+    return out
+
+
+def get_campaign(campaign_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+    return _campaign(row) if row else None
+
+
+def create_campaign(fields: dict) -> dict:
+    now = _now()
+    values = {f: fields.get(f, "") for f in CAMPAIGN_TEXT_FIELDS}
+    values["monsters"] = json.dumps(fields.get("monsters", []))
+    values["character"] = json.dumps(fields["character"])
+    values["template_id"] = fields.get("template_id")
+    cols = list(values) + ["created_at", "updated_at"]
+    with connect() as conn:
+        cur = conn.execute(
+            f"INSERT INTO campaigns ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+            [*values.values(), now, now],
+        )
+        campaign_id = cur.lastrowid
+    return get_campaign(campaign_id)  # type: ignore[return-value]
+
+
+def update_campaign(campaign_id: int, fields: dict) -> dict | None:
+    sets: dict[str, Any] = {}
+    for f in CAMPAIGN_TEXT_FIELDS:
+        if f in fields and fields[f] is not None:
+            sets[f] = fields[f]
+    for f in CAMPAIGN_JSON_FIELDS:
+        if f in fields and fields[f] is not None:
+            sets[f] = json.dumps(fields[f])
+    sets["updated_at"] = _now()
+    with connect() as conn:
+        conn.execute(
+            f"UPDATE campaigns SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?",
+            [*sets.values(), campaign_id],
+        )
+    return get_campaign(campaign_id)
+
+
+def touch_campaign(campaign_id: int) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE campaigns SET updated_at = ? WHERE id = ?", (_now(), campaign_id))
+
+
+def delete_campaign(campaign_id: int) -> bool:
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM campaigns WHERE id = ?", (campaign_id,))
+    return cur.rowcount > 0
+
+
+# --- messages ----------------------------------------------------------------
+
+def list_messages(campaign_id: int) -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM messages WHERE campaign_id = ? ORDER BY id", (campaign_id,)
+        ).fetchall()
+    return [_message(r) for r in rows]
+
+
+def get_message(message_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+    return _message(row) if row else None
+
+
+def add_message(campaign_id: int, role: str, content: str, data: dict | None = None) -> dict:
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO messages (campaign_id, role, content, data, created_at) VALUES (?, ?, ?, ?, ?)",
+            (campaign_id, role, content, json.dumps(data or {}), _now()),
+        )
+        message_id = cur.lastrowid
+    touch_campaign(campaign_id)
+    return get_message(message_id)  # type: ignore[return-value]
+
+
+def update_message_data(message_id: int, data: dict) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE messages SET data = ? WHERE id = ?", (json.dumps(data), message_id))
+
+
+def delete_messages_from(campaign_id: int, message_id: int) -> int:
+    """Delete a message and everything after it (rewind the campaign to before it)."""
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM messages WHERE campaign_id = ? AND id >= ?", (campaign_id, message_id)
+        )
+    return cur.rowcount
+
+
+# --- settings ----------------------------------------------------------------
+
+def get_settings() -> dict:
+    with connect() as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    settings = dict(DEFAULT_SETTINGS)
+    settings.update({r["key"]: json.loads(r["value"]) for r in rows if r["key"] in DEFAULT_SETTINGS})
+    return settings
+
+
+def update_settings(values: dict) -> dict:
+    with connect() as conn:
+        for k, v in values.items():
+            if k in DEFAULT_SETTINGS and v is not None:
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (k, json.dumps(v)),
+                )
+    return get_settings()

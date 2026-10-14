@@ -1,0 +1,17 @@
+[
+  {"name": "Blinded", "text": "Can't see and fails checks that rely on sight. Attacks against it have advantage; its attacks have disadvantage."},
+  {"name": "Charmed", "text": "Can't attack or target the charmer with harmful effects. The charmer has advantage on social checks against it."},
+  {"name": "Deafened", "text": "Can't hear and fails checks that rely on hearing."},
+  {"name": "Exhaustion", "text": "Six cumulative levels: 1 disadvantage on ability checks; 2 speed halved; 3 disadvantage on attacks and saves; 4 hit point maximum halved; 5 speed 0; 6 death. A long rest with food and water removes one level."},
+  {"name": "Frightened", "text": "Disadvantage on ability checks and attacks while the source of fear is in sight; can't willingly move closer to it."},
+  {"name": "Grappled", "text": "Speed becomes 0. Ends if the grappler is incapacitated or the creature is moved out of reach."},
+  {"name": "Incapacitated", "text": "Can't take actions or reactions."},
+  {"name": "Invisible", "text": "Can't be seen without magic or special senses; counts as heavily obscured for hiding. Attacks against it have disadvantage; its attacks have advantage."},
+  {"name": "Paralyzed", "text": "Incapacitated, can't move or speak, automatically fails Strength and Dexterity saves. Attacks against it have advantage, and any hit from within 5 feet is a critical hit."},
+  {"name": "Petrified", "text": "Turned to stone: incapacitated, unaware, resistant to all damage, immune to poison and disease. Attacks against it have advantage; it fails Strength and Dexterity saves."},
+  {"name": "Poisoned", "text": "Disadvantage on attack rolls and ability checks."},
+  {"name": "Prone", "text": "Can only crawl unless it uses half its movement to stand. Its attacks have disadvantage. Attacks against it have advantage within 5 feet and disadvantage from farther away."},
+  {"name": "Restrained", "text": "Speed 0. Attacks against it have advantage; its attacks have disadvantage; disadvantage on Dexterity saves."},
+  {"name": "Stunned", "text": "Incapacitated, can't move, can speak only falteringly. Automatically fails Strength and Dexterity saves; attacks against it have advantage."},
+  {"name": "Unconscious", "text": "Incapacitated, can't move or speak, unaware, drops what it holds and falls prone. Automatically fails Strength and Dexterity saves. Attacks against it have advantage, and any hit from within 5 feet is a critical hit."}
+]

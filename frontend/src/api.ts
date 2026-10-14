@@ -1,0 +1,98 @@
+import type {
+  Campaign,
+  CampaignSummary,
+  Character,
+  Message,
+  Settings,
+  Status,
+  Template,
+  TurnEvent,
+} from "./types";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(`/api${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+  });
+  if (!resp.ok) {
+    let detail = resp.statusText;
+    try {
+      detail = (await resp.json()).detail ?? detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(detail);
+  }
+  return resp.status === 204 ? (undefined as T) : resp.json();
+}
+
+export const api = {
+  status: () => request<Status>("/status"),
+  saveSettings: (s: Partial<Settings>) =>
+    request<Settings>("/settings", { method: "PUT", body: JSON.stringify(s) }),
+  templates: () => request<Template[]>("/templates"),
+  campaigns: () => request<CampaignSummary[]>("/campaigns"),
+  campaign: (id: number) => request<Campaign>(`/campaigns/${id}`),
+  createCampaign: (template_id: string, name?: string) =>
+    request<Campaign>("/campaigns", {
+      method: "POST",
+      body: JSON.stringify({ template_id, name }),
+    }),
+  updateCampaign: (
+    id: number,
+    patch: Partial<Omit<Campaign, "id" | "character">> & { character?: Character },
+  ) =>
+    request<Campaign>(`/campaigns/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteCampaign: (id: number) => request<void>(`/campaigns/${id}`, { method: "DELETE" }),
+  messages: (id: number) => request<Message[]>(`/campaigns/${id}/messages`),
+  rewind: (id: number, messageId: number) =>
+    request<{ deleted: number }>(`/campaigns/${id}/messages/${messageId}`, {
+      method: "DELETE",
+    }),
+  roll: (id: number, expression: string) =>
+    request<Message>(`/campaigns/${id}/roll`, {
+      method: "POST",
+      body: JSON.stringify({ expression }),
+    }),
+};
+
+/** POST and read the NDJSON event stream from a DM turn. */
+export async function streamTurn(
+  path: string,
+  body: unknown,
+  onEvent: (e: TurnEvent) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const resp = await fetch(`/api${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body ?? {}),
+    signal,
+  });
+  if (!resp.ok || !resp.body) {
+    let detail = resp.statusText;
+    try {
+      detail = (await resp.json()).detail ?? detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(detail);
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (line) onEvent(JSON.parse(line) as TurnEvent);
+    }
+  }
+}
