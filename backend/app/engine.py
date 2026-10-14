@@ -3,19 +3,54 @@
 from __future__ import annotations
 
 import asyncio
-from typing import AsyncIterator
+import logging
+from typing import AsyncIterator, Awaitable
 
 from . import db, ollama, prompts, rolls, state
 from .character import Character
+
+log = logging.getLogger(__name__)
 
 # How many times the DM may chain "request a roll, read the result, keep narrating" in one turn.
 MAX_DM_STEPS = 4
 
 _locks: dict[int, asyncio.Lock] = {}
+_background: dict[int, asyncio.Task] = {}
 
 
 def lock_for(campaign_id: int) -> asyncio.Lock:
     return _locks.setdefault(campaign_id, asyncio.Lock())
+
+
+def run_in_background(campaign_id: int, work: Awaitable) -> None:
+    """Run post-turn work (like the notebook update) while the player reads and types.
+
+    Work for one campaign runs in order. Anything that reads or rewrites campaign history
+    calls wait_background first, so it never races with it.
+    """
+    previous = _background.get(campaign_id)
+
+    async def runner() -> None:
+        if previous is not None and not previous.done():
+            await asyncio.gather(previous, return_exceptions=True)
+        try:
+            await work
+        except Exception:
+            log.exception("Background work failed for campaign %s", campaign_id)
+
+    _background[campaign_id] = asyncio.create_task(runner())
+
+
+async def wait_background(campaign_id: int) -> None:
+    task = _background.get(campaign_id)
+    if task is not None and not task.done():
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def wait_all_background() -> None:
+    pending = [t for t in _background.values() if not t.done()]
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 class TurnError(ValueError):
@@ -139,7 +174,7 @@ def rewind(campaign_id: int, message_id: int) -> int:
     snapshot = next((m["data"]["state_before"] for m in removed if m["data"].get("state_before")), None)
     if snapshot is not None:
         db.update_campaign(campaign_id, {"character": snapshot})
-    db.delete_chronicles_from(campaign_id, message_id)
+    db.delete_snapshots_from(campaign_id, message_id)
     return db.delete_messages_from(campaign_id, message_id)
 
 

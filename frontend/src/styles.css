@@ -273,3 +273,16 @@ textarea { resize: vertical; }
 .chronicle-divider::before, .chronicle-divider::after { content: ""; flex: 1; border-top: 1px dashed var(--border); }
 .memory-status { font-size: 13px; color: var(--dm-roll); font-style: italic; animation: pulse 1.6s ease-in-out infinite; }
 .align-start { align-self: flex-start; }
+
+/* ---------- campaign generator ---------- */
+.template.generate { border-style: dashed; }
+.template.generate.selected { border-style: solid; }
+.gen-progress {
+  list-style: none; margin: 0; padding: 10px 12px; background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 4px; font-size: 13px;
+}
+.gen-progress li.done { color: var(--text-dim); }
+.gen-progress li.done::before { content: "✓ "; color: var(--good); }
+.gen-progress li.current { color: var(--accent-strong); animation: pulse 1.6s ease-in-out infinite; }
+.gen-progress li.current::before { content: "… "; }
+.gen-progress li.count { color: var(--text-dim); font-size: 12px; margin-top: 4px; }

@@ -139,7 +139,17 @@ export default function App() {
         <aside className="panel">
           <div className="tabs">
             <button className={tab === "character" ? "active" : ""} onClick={() => setTab("character")}>Character</button>
-            <button className={tab === "campaign" ? "active" : ""} onClick={() => setTab("campaign")}>Campaign</button>
+            <button
+              className={tab === "campaign" ? "active" : ""}
+              onClick={async () => {
+                setTab("campaign");
+                // The notebook updates in the background after turns; fetch the latest.
+                const fresh = await api.campaign(current.id);
+                setCurrent((c) => (c?.id === fresh.id ? fresh : c));
+              }}
+            >
+              Campaign
+            </button>
             <button className="link only-narrow close" onClick={() => setPanelOpen(false)}>✕</button>
           </div>
           <div className="panel-body">
@@ -147,7 +157,7 @@ export default function App() {
               <CharacterPanel character={current.character} onSave={saveCharacter} />
             ) : (
               <CampaignPanel
-                key={`${current.id}:${current.chronicle_through}`}
+                key={current.id}
                 campaign={current}
                 onCondense={async () => {
                   const fresh = await api.condense(current.id);
@@ -175,8 +185,7 @@ export default function App() {
       {dialog === "new" && (
         <NewCampaignDialog
           onClose={() => setDialog(null)}
-          onCreate={async (templateId, name) => {
-            const c = await api.createCampaign(templateId, name || undefined);
+          onCreated={async (c) => {
             await refreshList();
             setCurrent(c);
             writeLast(c.id);

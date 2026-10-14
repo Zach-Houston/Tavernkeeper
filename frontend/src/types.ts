@@ -94,6 +94,8 @@ export interface Campaign {
   template_id: string | null;
   chronicle: string;
   chronicle_through: number;
+  notebook: string;
+  notebook_through: number;
 }
 
 export interface Template {
@@ -161,6 +163,7 @@ export interface Settings {
   num_ctx: number;
   think: boolean;
   bookkeeper: boolean;
+  notebook: boolean;
 }
 
 export interface Status {
@@ -176,5 +179,11 @@ export type TurnEvent =
   | { type: "message"; message: Message }
   | { type: "character"; character: Character }
   | { type: "memory"; status: "working" | "done" | "error"; error?: string }
+  | { type: "error"; error: string }
+  | { type: "done" };
+
+export type GenerateEvent =
+  | { type: "progress"; stage: string; label: string; step: number; of: number }
+  | { type: "campaign"; campaign: Campaign }
   | { type: "error"; error: string }
   | { type: "done" };

@@ -104,7 +104,7 @@ async def fold(campaign_id: int, force: bool = False) -> bool:
     content = content.strip()
     if not content:
         raise ollama.OllamaError("The model returned an empty chronicle.")
-    db.add_chronicle(campaign_id, batch[-1]["id"], content)
+    db.add_snapshot("chronicles", campaign_id, batch[-1]["id"], content)
     return True
 
 

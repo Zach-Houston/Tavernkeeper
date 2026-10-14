@@ -74,10 +74,14 @@ async def chat(
         raise OllamaError(f"Ollama request failed: {e}") from e
 
 
-async def chat_stream(settings: dict, messages: list[dict]) -> AsyncIterator[str]:
-    """Stream assistant content chunks from /api/chat."""
+async def chat_stream(
+    settings: dict, messages: list[dict], temperature: float | None = None, schema: dict | None = None
+) -> AsyncIterator[str]:
+    """Stream assistant content chunks from /api/chat. `schema` forces JSON output matching it."""
     base_url = settings["ollama_url"].rstrip("/")
-    payload = await _payload(settings, messages, True, None, None)
+    payload = await _payload(settings, messages, True, temperature, None if schema is None else False)
+    if schema is not None:
+        payload["format"] = schema
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             async with client.stream("POST", f"{base_url}/api/chat", json=payload) as resp:

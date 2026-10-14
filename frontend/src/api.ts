@@ -2,6 +2,7 @@ import type {
   Campaign,
   CampaignSummary,
   Character,
+  GenerateEvent,
   Message,
   Settings,
   Status,
@@ -40,7 +41,9 @@ export const api = {
     }),
   updateCampaign: (
     id: number,
-    patch: Partial<Omit<Campaign, "id" | "character" | "chronicle_through">> & { character?: Character },
+    patch: Partial<Omit<Campaign, "id" | "character" | "chronicle_through" | "notebook_through">> & {
+      character?: Character;
+    },
   ) =>
     request<Campaign>(`/campaigns/${id}`, {
       method: "PATCH",
@@ -61,10 +64,28 @@ export const api = {
 };
 
 /** POST and read the NDJSON event stream from a DM turn. */
-export async function streamTurn(
+export function streamTurn(
   path: string,
   body: unknown,
   onEvent: (e: TurnEvent) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  return streamEvents<TurnEvent>(path, body, onEvent, signal);
+}
+
+/** Design a new campaign from a premise, reporting progress as the model writes it. */
+export function streamGenerate(
+  body: { premise: string; level: number; name?: string },
+  onEvent: (e: GenerateEvent) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  return streamEvents<GenerateEvent>("/campaigns/generate", body, onEvent, signal);
+}
+
+async function streamEvents<T>(
+  path: string,
+  body: unknown,
+  onEvent: (e: T) => void,
   signal: AbortSignal,
 ): Promise<void> {
   const resp = await fetch(`/api${path}`, {
@@ -93,7 +114,7 @@ export async function streamTurn(
     while ((nl = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, nl).trim();
       buffer = buffer.slice(nl + 1);
-      if (line) onEvent(JSON.parse(line) as TurnEvent);
+      if (line) onEvent(JSON.parse(line) as T);
     }
   }
 }

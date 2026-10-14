@@ -6,8 +6,10 @@ A local web app where a local LLM runs as your **Dungeon Master** for D&D 5th Ed
 - **The app rolls the dice.** The DM asks for a check, save or attack, and you click to roll it using your character sheet's modifiers. Monster attacks and damage are rolled by the app too, and the DM narrates from the real results. The model never invents a roll.
 - **The character sheet keeps itself up to date.** The DM tags damage, healing, items, gold, conditions, XP and level-ups as they happen, and a quick bookkeeping check after each turn catches item and gold changes the DM forgot to tag.
 - **Long-term memory**: older play is automatically condensed into a chronicle the DM reads every turn, so long campaigns stay coherent past the context window.
+- **A DM with a plan**: a hidden notebook records the truth behind every thread and hint the DM introduces, what villains are doing off-screen, countdown clocks and the in-game time, so reveals match what was foreshadowed.
+- **Campaign generator**: describe a premise and the model designs an original setting, two to four interlocking plot threads with clues, NPCs with secrets, a bestiary and the DM's starting notebook in about 30 seconds.
 - **5e rules built in**: a rules summary, all 15 conditions and a 23-creature bestiary from the SRD 5.1 go into the DM's prompt, so it runs monsters with real stat blocks.
-- **Multiple campaigns**: each campaign has its own history, character sheet, setting, DM secrets, chronicle and pinned notes.
+- **Multiple campaigns**: each campaign has its own history, character sheet, setting, DM secrets, notebook, chronicle and pinned notes.
 - **Sample campaign**: *Shadows over Briarhollow*, a solo starter adventure with a ready-to-play level 1 fighter.
 
 ## Requirements
@@ -44,6 +46,8 @@ cd backend; .\.venv\Scripts\python -m pytest
 - Changes to your sheet appear as chips under the DM's message (for example "−5 HP slashing" or "Lost Bram's letter") and apply to the Character tab immediately. You can still edit the sheet by hand at any time.
 - **Regenerate** discards the DM's latest response and generates a new one. **Rewind here** deletes a message and everything after it. Both also undo any sheet changes and chronicle updates from the deleted messages.
 - The **Chronicle** on the Campaign tab fills in automatically as the campaign grows. You can correct it, or click **Condense now** to summarize immediately. A divider in the chat marks where the chronicle takes over.
+- **New campaign → Generate from a premise** designs a campaign for you. It starts with a default character, so fill in the Character tab before you begin.
+- The **DM notebook** is on the Campaign tab behind the spoiler toggle. You can read or edit it, but it's more fun not to.
 - Use **Pinned notes** on the Campaign tab for anything the DM must never forget, such as house rules or your character's goals.
 
 ### The dice protocol
@@ -78,6 +82,18 @@ After each turn, the **bookkeeper** sends the exchange and your sheet to the mod
 
 The DM always sees the campaign setting, its secrets, your pinned notes, the chronicle, your current sheet, and the most recent messages word for word. When those recent messages fill about 60% of the room left in the context window, the oldest ones are summarized into the chronicle, leaving about 30% as verbatim history. The chronicle keeps sections for the story so far, people, places, quests and leads, and promises, debts and items. Each summary is saved as a snapshot, so rewinding past one restores the previous chronicle.
 
+### The DM notebook
+
+The model has no memory between turns, so anything the DM improvises (a stranger watching you, a strange noise, a rumor) has no truth behind it until someone writes one down. After each DM turn, a short structured call (the "keeper") reads the exchange and records a small diff in the notebook:
+
+- **Threads**: every open thread, its hidden truth, how it links to others, and its next beat
+- **Foreshadowing**: the decided truth behind anything unexplained the hero noticed, and its intended payoff
+- **Off-screen**: what villains and key NPCs are doing right now
+- **Clocks**: countdowns to what happens if the hero does nothing, advanced as in-game time passes
+- **Time**: the in-game day and time of day
+
+The DM reads the notebook every turn and treats it as newer than the original secrets. The keeper takes 2 to 3 seconds and runs in the background while you read, and your next turn waits for it if needed. Notebook versions roll back with Rewind and Regenerate like the chronicle. The sample campaign ships with a starting notebook; generated campaigns get one from the generator. Turn the notebook off in Settings if you prefer.
+
 ## Layout
 
 ```
@@ -89,6 +105,8 @@ backend/app/
   state.py        Character sheet tags (damage, items, gold, conditions, XP, stats)
   bookkeeper.py   Post-turn check for sheet changes the DM forgot to tag
   memory.py       Chronicle: summarizes older messages into long-term memory
+  notebook.py     DM notebook: format, and the post-turn keeper that updates it
+  generator.py    Campaign generator: premise to setting, plot, notebook and opening
   dice.py         Dice expression parser (2d6+3, 2d20kh1, ...)
   character.py    5e character model and modifier math
   db.py           SQLite storage

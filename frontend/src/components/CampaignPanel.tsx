@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Campaign } from "../types";
 
 type Fields = Pick<
   Campaign,
-  "name" | "description" | "setting" | "dm_notes" | "journal" | "opening" | "chronicle"
+  "name" | "description" | "setting" | "dm_notes" | "notebook" | "journal" | "opening" | "chronicle"
 >;
+type Key = keyof Fields;
 
-const FIELDS: { key: keyof Fields; label: string; hint: string; rows: number; spoiler?: boolean }[] = [
+const FIELDS: { key: Key; label: string; hint: string; rows: number; spoiler?: boolean }[] = [
   { key: "name", label: "Name", hint: "", rows: 1 },
   { key: "description", label: "Description", hint: "Shown in the campaign list.", rows: 3 },
   {
@@ -23,8 +24,26 @@ const FIELDS: { key: keyof Fields; label: string; hint: string; rows: number; sp
   },
   { key: "setting", label: "Setting & lore", hint: "World, places, gods and common knowledge the DM narrates from.", rows: 10 },
   { key: "dm_notes", label: "DM secrets", hint: "Plot, villains and twists only the DM knows. Spoilers!", rows: 10, spoiler: true },
+  {
+    key: "notebook",
+    label: "DM notebook",
+    hint: "The DM's private, evolving plan: the truth behind each thread and hint, what villains are doing off-screen, countdown clocks and the in-game time. Updated after every turn. Spoilers!",
+    rows: 12,
+    spoiler: true,
+  },
   { key: "opening", label: "Opening scene", hint: "Direction for the DM's very first narration.", rows: 4 },
 ];
+
+const pick = (c: Campaign): Fields => ({
+  name: c.name,
+  description: c.description,
+  setting: c.setting,
+  dm_notes: c.dm_notes,
+  notebook: c.notebook,
+  journal: c.journal,
+  opening: c.opening,
+  chronicle: c.chronicle,
+});
 
 interface Props {
   campaign: Campaign;
@@ -34,24 +53,30 @@ interface Props {
   onDelete: () => void;
 }
 
-/** Remount (via key) to reset the draft when the campaign or its chronicle changes. */
 export function CampaignPanel({ campaign, onSave, onCondense, onDelete }: Props) {
-  const [draft, setDraft] = useState<Fields>({
-    name: campaign.name,
-    description: campaign.description,
-    setting: campaign.setting,
-    dm_notes: campaign.dm_notes,
-    journal: campaign.journal,
-    opening: campaign.opening,
-    chronicle: campaign.chronicle,
-  });
+  const [draft, setDraft] = useState<Fields>(pick(campaign));
+  const base = useRef<Fields>(pick(campaign));
   const [showSpoilers, setShowSpoilers] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [condensing, setCondensing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const dirty = (Object.keys(draft) as (keyof Fields)[]).some((k) => draft[k] !== campaign[k]);
+  // The chronicle and notebook update in the background. Take new values for fields the
+  // player hasn't touched, and keep their unsaved edits for the rest.
+  useEffect(() => {
+    const next = pick(campaign);
+    setDraft((d) => {
+      const merged = { ...d };
+      for (const k of Object.keys(next) as Key[]) {
+        if (d[k] === base.current[k]) merged[k] = next[k];
+      }
+      return merged;
+    });
+    base.current = next;
+  }, [campaign]);
+
+  const dirty = (Object.keys(draft) as Key[]).some((k) => draft[k] !== campaign[k]);
 
   return (
     <form
@@ -74,7 +99,7 @@ export function CampaignPanel({ campaign, onSave, onCondense, onDelete }: Props)
           {f.hint && <small className="muted">{f.hint}</small>}
           {f.spoiler && !showSpoilers ? (
             <button type="button" className="spoiler" onClick={() => setShowSpoilers(true)}>
-              Reveal DM secrets
+              Reveal DM secrets and notebook
             </button>
           ) : f.rows === 1 ? (
             <input value={draft[f.key]} onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })} />
@@ -82,7 +107,13 @@ export function CampaignPanel({ campaign, onSave, onCondense, onDelete }: Props)
             <textarea
               rows={f.rows}
               value={draft[f.key]}
-              placeholder={f.key === "chronicle" ? "Nothing condensed yet. This fills in automatically as the campaign grows." : undefined}
+              placeholder={
+                f.key === "chronicle"
+                  ? "Nothing condensed yet. This fills in automatically as the campaign grows."
+                  : f.key === "notebook"
+                    ? "Empty. The DM starts filling this in after its first turn."
+                    : undefined
+              }
               onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
             />
           )}

@@ -104,6 +104,13 @@ def system_prompt(campaign: dict) -> str:
         )
     if campaign.get("dm_notes"):
         parts.append("## DM secrets and plot (never reveal directly)\n" + campaign["dm_notes"])
+    if campaign.get("notebook"):
+        parts.append(
+            "## Your private notebook (your evolving plan; never reveal directly)\n"
+            "Honor every truth recorded here, advance its clocks as time passes, and pay off its "
+            "foreshadowing. Where the notebook and the DM secrets disagree, the notebook is newer.\n"
+            + campaign["notebook"]
+        )
     if campaign.get("chronicle"):
         parts.append(
             "## Chronicle (what has happened earlier in this campaign; the conversation below continues from here)\n"

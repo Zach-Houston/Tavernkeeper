@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { api } from "../api";
-import type { Settings, Status, Template } from "../types";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api, streamGenerate } from "../api";
+import type { Campaign, Settings, Status, Template } from "../types";
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   useEffect(() => {
@@ -21,58 +21,147 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
+const GENERATE = "__generate";
+const GENERATE_STEPS = 6;
+
 export function NewCampaignDialog({
   onClose,
-  onCreate,
+  onCreated,
 }: {
   onClose: () => void;
-  onCreate: (templateId: string, name: string) => Promise<void>;
+  onCreated: (c: Campaign) => void;
 }) {
   const [templates, setTemplates] = useState<Template[]>([]);
   const [selected, setSelected] = useState<string>("");
   const [name, setName] = useState("");
+  const [premise, setPremise] = useState("");
+  const [level, setLevel] = useState(1);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<{ label: string; step: number }[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     api.templates().then((ts) => {
       setTemplates(ts);
       setSelected(ts.find((t) => t.id !== "blank")?.id ?? ts[0]?.id ?? "blank");
     });
+    return () => abortRef.current?.abort();
   }, []);
+
+  const generating = selected === GENERATE;
+
+  const create = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      if (!generating) {
+        onCreated(await api.createCampaign(selected, name || undefined));
+        return;
+      }
+      setProgress([]);
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      let created: Campaign | null = null;
+      await streamGenerate(
+        { premise, level, name: name || undefined },
+        (e) => {
+          if (e.type === "progress") setProgress((p) => [...p, { label: e.label, step: e.step }]);
+          else if (e.type === "campaign") created = e.campaign;
+          else if (e.type === "error") setError(e.error);
+        },
+        ctrl.signal,
+      );
+      if (created) onCreated(created);
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") setError(String((e as Error).message));
+    } finally {
+      setBusy(false);
+      abortRef.current = null;
+    }
+  };
 
   return (
     <Modal title="New campaign" onClose={onClose}>
       <div className="templates">
+        <button
+          className={`template generate ${generating ? "selected" : ""}`}
+          onClick={() => setSelected(GENERATE)}
+          disabled={busy}
+        >
+          <strong>✨ Generate from a premise</strong>
+          <span>
+            Describe the adventure you want. The model designs the setting, two to four interlocking
+            plot threads with clues, NPCs with secrets, and the DM's starting notebook. Takes about 30 seconds.
+          </span>
+        </button>
         {templates.map((t) => (
           <button
             key={t.id}
             className={`template ${selected === t.id ? "selected" : ""}`}
             onClick={() => setSelected(t.id)}
+            disabled={busy}
           >
             <strong>{t.name}</strong>
             <span>{t.description}</span>
           </button>
         ))}
       </div>
+      {generating && (
+        <>
+          <label>
+            Premise
+            <textarea
+              rows={4}
+              value={premise}
+              disabled={busy}
+              onChange={(e) => setPremise(e.target.value)}
+              placeholder="e.g. A smuggler's port where the tide brings in drowned sailors who walk ashore at night. Gritty, a little cosmic horror."
+            />
+          </label>
+          <label>
+            Hero level
+            <input
+              type="number"
+              min={1}
+              max={20}
+              value={level}
+              disabled={busy}
+              onChange={(e) => setLevel(Math.min(20, Math.max(1, parseInt(e.target.value, 10) || 1)))}
+            />
+            <small className="muted">
+              The new campaign starts with a default character. Edit it on the Character tab before you begin.
+            </small>
+          </label>
+        </>
+      )}
       <label>
         Campaign name <small className="muted">(optional)</small>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder={templates.find((t) => t.id === selected)?.name} />
+        <input
+          value={name}
+          disabled={busy}
+          onChange={(e) => setName(e.target.value)}
+          placeholder={generating ? "Let the model name it" : templates.find((t) => t.id === selected)?.name}
+        />
       </label>
+      {generating && busy && (
+        <ol className="gen-progress">
+          {progress.map((p, i) => (
+            <li key={p.step} className={i === progress.length - 1 ? "current" : "done"}>{p.label}</li>
+          ))}
+          {progress.length === 0 && <li className="current">Waking up the model…</li>}
+          <li className="count">{Math.max(0, progress.length - 1)} of {GENERATE_STEPS} done</li>
+        </ol>
+      )}
+      {error && <div className="error-banner">{error}</div>}
       <div className="form-actions">
         <button onClick={onClose}>Cancel</button>
         <button
           className="primary"
-          disabled={!selected || busy}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              await onCreate(selected, name);
-            } finally {
-              setBusy(false);
-            }
-          }}
+          disabled={!selected || busy || (generating && premise.trim().length < 3)}
+          onClick={create}
         >
-          Create
+          {generating ? (busy ? "Generating…" : "Generate") : "Create"}
         </button>
       </div>
     </Modal>
@@ -129,6 +218,10 @@ export function SettingsDialog({
       <label className="check">
         <input type="checkbox" checked={s.bookkeeper} onChange={(e) => setS({ ...s, bookkeeper: e.target.checked })} />
         Bookkeeper: after each turn, catch item and gold changes the DM forgot to tag (a few seconds)
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={s.notebook} onChange={(e) => setS({ ...s, notebook: e.target.checked })} />
+        DM notebook: after each turn, record the truth behind new story threads, off-screen moves and clocks (runs while you read)
       </label>
       {error && <div className="error-banner">{error}</div>}
       <div className="form-actions">

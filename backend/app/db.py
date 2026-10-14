@@ -20,6 +20,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "num_ctx": 32768,
     "think": False,
     "bookkeeper": True,
+    "notebook": True,
 }
 
 SCHEMA = """
@@ -56,6 +57,15 @@ CREATE TABLE IF NOT EXISTS chronicles (
     created_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_chronicles_campaign ON chronicles(campaign_id, id);
+-- The DM's private, evolving plan (threads, off-screen moves, clocks). Snapshotted like chronicles.
+CREATE TABLE IF NOT EXISTS notebooks (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id        INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    through_message_id INTEGER NOT NULL,
+    content            TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notebooks_campaign ON notebooks(campaign_id, id);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -136,9 +146,10 @@ def get_campaign(campaign_id: int) -> dict | None:
     if not row:
         return None
     campaign = _campaign(row)
-    chron = latest_chronicle(campaign_id)
-    campaign["chronicle"] = chron["content"] if chron else ""
-    campaign["chronicle_through"] = chron["through_message_id"] if chron else 0
+    for table, key in SNAPSHOT_TABLES.items():
+        snap = latest_snapshot(table, campaign_id)
+        campaign[key] = snap["content"] if snap else ""
+        campaign[f"{key}_through"] = snap["through_message_id"] if snap else 0
     return campaign
 
 
@@ -155,6 +166,9 @@ def create_campaign(fields: dict) -> dict:
             [*values.values(), now, now],
         )
         campaign_id = cur.lastrowid
+    for table, key in SNAPSHOT_TABLES.items():
+        if fields.get(key):
+            add_snapshot(table, campaign_id, 0, fields[key])
     return get_campaign(campaign_id)  # type: ignore[return-value]
 
 
@@ -227,41 +241,53 @@ def delete_messages_from(campaign_id: int, message_id: int) -> int:
     return cur.rowcount
 
 
-# --- chronicles ----------------------------------------------------------------
+# --- snapshots: chronicle and DM notebook ------------------------------------------
+# Both are versioned per campaign. Each row covers play up to through_message_id, so
+# rewinding before that message drops the row and falls back to the previous version.
 
-def latest_chronicle(campaign_id: int) -> dict | None:
+SNAPSHOT_TABLES = {"chronicles": "chronicle", "notebooks": "notebook"}
+
+
+def _table(table: str) -> str:
+    if table not in SNAPSHOT_TABLES:
+        raise ValueError(f"Unknown snapshot table {table!r}")
+    return table
+
+
+def latest_snapshot(table: str, campaign_id: int) -> dict | None:
     with connect() as conn:
         row = conn.execute(
-            "SELECT * FROM chronicles WHERE campaign_id = ? ORDER BY id DESC LIMIT 1", (campaign_id,)
+            f"SELECT * FROM {_table(table)} WHERE campaign_id = ? ORDER BY id DESC LIMIT 1", (campaign_id,)
         ).fetchone()
     return dict(row) if row else None
 
 
-def add_chronicle(campaign_id: int, through_message_id: int, content: str) -> None:
+def add_snapshot(table: str, campaign_id: int, through_message_id: int, content: str) -> None:
     with connect() as conn:
         conn.execute(
-            "INSERT INTO chronicles (campaign_id, through_message_id, content, created_at) VALUES (?, ?, ?, ?)",
+            f"INSERT INTO {_table(table)} (campaign_id, through_message_id, content, created_at) VALUES (?, ?, ?, ?)",
             (campaign_id, through_message_id, content, _now()),
         )
 
 
-def set_chronicle_text(campaign_id: int, content: str) -> None:
-    """Edit the current chronicle in place (or start one if none exists yet)."""
-    chron = latest_chronicle(campaign_id)
-    if chron is None:
-        add_chronicle(campaign_id, 0, content)
+def set_snapshot_text(table: str, campaign_id: int, content: str) -> None:
+    """Edit the current version in place (or start one if none exists yet)."""
+    snap = latest_snapshot(table, campaign_id)
+    if snap is None:
+        add_snapshot(table, campaign_id, 0, content)
         return
     with connect() as conn:
-        conn.execute("UPDATE chronicles SET content = ? WHERE id = ?", (content, chron["id"]))
+        conn.execute(f"UPDATE {_table(table)} SET content = ? WHERE id = ?", (content, snap["id"]))
 
 
-def delete_chronicles_from(campaign_id: int, message_id: int) -> None:
-    """Drop snapshots that summarize messages being deleted (rewinding before them)."""
+def delete_snapshots_from(campaign_id: int, message_id: int) -> None:
+    """Drop every snapshot that covers messages being deleted (rewinding before them)."""
     with connect() as conn:
-        conn.execute(
-            "DELETE FROM chronicles WHERE campaign_id = ? AND through_message_id >= ?",
-            (campaign_id, message_id),
-        )
+        for table in SNAPSHOT_TABLES:
+            conn.execute(
+                f"DELETE FROM {table} WHERE campaign_id = ? AND through_message_id >= ?",
+                (campaign_id, message_id),
+            )
 
 
 # --- settings ----------------------------------------------------------------

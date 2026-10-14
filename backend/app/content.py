@@ -78,6 +78,7 @@ def load_template(template_id: str) -> dict:
         "dm_notes": _read(d / "dm_notes.md"),
         "journal": "",
         "opening": _read(d / "opening.md"),
+        "notebook": _read(d / "notebook.md"),
         "monsters": meta.get("monsters", []),
         "character": Character.model_validate(meta["character"]).dump(),
         "template_id": template_id,

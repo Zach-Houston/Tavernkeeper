@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import bookkeeper, content, db, engine, memory, ollama, rolls
+from . import bookkeeper, content, db, engine, generator, memory, notebook, ollama, rolls
 from .character import Character
 from .dice import DiceError
 
@@ -22,6 +22,7 @@ from .dice import DiceError
 async def lifespan(_: FastAPI):
     db.init()
     yield
+    await engine.wait_all_background()
 
 
 app = FastAPI(title="AI-DnD", lifespan=lifespan)
@@ -68,6 +69,7 @@ class SettingsIn(BaseModel):
     num_ctx: int | None = Field(None, ge=2048, le=262144)
     think: bool | None = None
     bookkeeper: bool | None = None
+    notebook: bool | None = None
 
 
 @app.get("/api/settings")
@@ -108,6 +110,27 @@ def create_campaign(body: CampaignCreate) -> dict:
     return db.create_campaign(fields)
 
 
+class GenerateIn(BaseModel):
+    premise: str = Field(min_length=3, max_length=4000)
+    level: int = Field(1, ge=1, le=20)
+    name: str | None = None
+
+
+@app.post("/api/campaigns/generate")
+def generate_campaign(body: GenerateIn) -> StreamingResponse:
+    """Design a new campaign from a premise. Streams progress, then the created campaign."""
+
+    async def stream() -> AsyncIterator[str]:
+        try:
+            async for event in generator.generate(body.premise, body.level, body.name):
+                yield json.dumps(event) + "\n"
+        except ollama.OllamaError as e:
+            yield json.dumps({"type": "error", "error": str(e)}) + "\n"
+        yield json.dumps({"type": "done"}) + "\n"
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
 @app.get("/api/campaigns/{campaign_id}")
 def get_campaign(campaign_id: int) -> dict:
     return _campaign_or_404(campaign_id)
@@ -121,19 +144,24 @@ class CampaignPatch(BaseModel):
     journal: str | None = None
     opening: str | None = None
     chronicle: str | None = None
+    notebook: str | None = None
     monsters: list[str] | None = None
     character: Character | None = None
 
 
 @app.patch("/api/campaigns/{campaign_id}")
-def patch_campaign(campaign_id: int, body: CampaignPatch) -> dict:
-    campaign = _campaign_or_404(campaign_id)
+async def patch_campaign(campaign_id: int, body: CampaignPatch) -> dict:
+    _campaign_or_404(campaign_id)
     fields = body.model_dump(exclude_none=True)
     if body.character is not None:
         fields["character"] = body.character.dump()
-    chronicle = fields.pop("chronicle", None)
-    if chronicle is not None and chronicle != campaign["chronicle"]:
-        db.set_chronicle_text(campaign_id, chronicle)
+    if "chronicle" in fields or "notebook" in fields:
+        await engine.wait_background(campaign_id)  # don't let a pending update overwrite the edit
+    campaign = db.get_campaign(campaign_id)
+    for table, key in db.SNAPSHOT_TABLES.items():
+        text = fields.pop(key, None)
+        if text is not None and text != campaign[key]:
+            db.set_snapshot_text(table, campaign_id, text)
     return db.update_campaign(campaign_id, fields)  # type: ignore[return-value]
 
 
@@ -145,6 +173,7 @@ async def condense(campaign_id: int) -> dict:
     if lock.locked():
         raise HTTPException(409, "The DM is still responding")
     async with lock:
+        await engine.wait_background(campaign_id)
         try:
             await memory.fold(campaign_id, force=True)
         except ollama.OllamaError as e:
@@ -167,10 +196,11 @@ def messages(campaign_id: int) -> list[dict]:
 
 
 @app.delete("/api/campaigns/{campaign_id}/messages/{message_id}")
-def rewind(campaign_id: int, message_id: int) -> dict:
+async def rewind(campaign_id: int, message_id: int) -> dict:
     _campaign_or_404(campaign_id)
     if engine.lock_for(campaign_id).locked():
         raise HTTPException(409, "The DM is still responding")
+    await engine.wait_background(campaign_id)
     return {"deleted": engine.rewind(campaign_id, message_id)}
 
 
@@ -186,6 +216,7 @@ def _stream(campaign_id: int, events: AsyncIterator[dict]) -> StreamingResponse:
 
     async def body() -> AsyncIterator[str]:
         async with lock:
+            await engine.wait_background(campaign_id)  # finish the last turn's notebook update
             campaign = db.get_campaign(campaign_id)
             start_id = max((m["id"] for m in db.list_messages(campaign_id)), default=0)
 
@@ -204,6 +235,11 @@ def _stream(campaign_id: int, events: AsyncIterator[dict]) -> StreamingResponse:
                 yield line(event)
             async for event in memory.maybe_fold(campaign_id):
                 yield line(event)
+            # The notebook is hidden from the player, so update it after replying instead of
+            # making them wait. It runs every turn: improvised hints need a decided truth before
+            # the player can follow them up, which is often the very next turn.
+            if db.get_settings().get("notebook", True):
+                engine.run_in_background(campaign_id, notebook.update(campaign_id, start_id))
             yield line({"type": "done"})
 
     return StreamingResponse(body(), media_type="application/x-ndjson")
@@ -217,10 +253,11 @@ def turn(campaign_id: int, body: TurnIn) -> StreamingResponse:
 
 
 @app.post("/api/campaigns/{campaign_id}/regenerate")
-def regenerate(campaign_id: int) -> StreamingResponse:
+async def regenerate(campaign_id: int) -> StreamingResponse:
     _campaign_or_404(campaign_id)
     if engine.lock_for(campaign_id).locked():
         raise HTTPException(409, "The DM is still responding")
+    await engine.wait_background(campaign_id)
     engine.rewind_for_regenerate(campaign_id)
     return _stream(campaign_id, engine.run_dm(campaign_id))
 
