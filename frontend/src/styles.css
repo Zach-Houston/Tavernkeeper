@@ -335,3 +335,5 @@ textarea { resize: vertical; }
 .audit-issues li.skipped { opacity: 0.6; }
 
 .panel-error { margin: 16px; display: flex; flex-direction: column; gap: 4px; }
+
+.warn { color: #f0b46a; }

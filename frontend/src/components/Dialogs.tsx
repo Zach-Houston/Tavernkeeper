@@ -168,6 +168,17 @@ export function NewCampaignDialog({
   );
 }
 
+/** Ollama marks hosted models with a "cloud" tag, e.g. "glm-5:cloud" or "gpt-oss:120b-cloud". */
+const isCloudModel = (m: string) => /(^|[:-])cloud$/i.test(m);
+
+const isLocalUrl = (url: string) => {
+  try {
+    return ["localhost", "127.0.0.1", "[::1]", "::1"].includes(new URL(url).hostname);
+  } catch {
+    return true; // still being typed
+  }
+};
+
 export function SettingsDialog({
   status,
   onClose,
@@ -193,10 +204,27 @@ export function SettingsDialog({
         {models.length ? (
           <select value={s.model} onChange={(e) => setS({ ...s, model: e.target.value })}>
             {!models.includes(s.model) && <option value={s.model}>{s.model} (not installed)</option>}
-            {models.map((m) => <option key={m} value={m}>{m}</option>)}
+            <optgroup label="Local (runs on this computer)">
+              {models.filter((m) => !isCloudModel(m)).map((m) => <option key={m} value={m}>{m}</option>)}
+            </optgroup>
+            {models.some(isCloudModel) && (
+              <optgroup label="Cloud (sends your game to Ollama's servers)">
+                {models.filter(isCloudModel).map((m) => <option key={m} value={m}>{m} (cloud)</option>)}
+              </optgroup>
+            )}
           </select>
         ) : (
           <input value={s.model} onChange={(e) => setS({ ...s, model: e.target.value })} />
+        )}
+        {isCloudModel(s.model) && (
+          <small className="warn">
+            This is an Ollama cloud model: your campaign is sent to Ollama's servers and it won't work offline.
+          </small>
+        )}
+        {!isLocalUrl(s.ollama_url) && (
+          <small className="warn">
+            The Ollama URL isn't on this computer, so your campaign is sent over the network.
+          </small>
         )}
       </label>
       <label>

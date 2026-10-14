@@ -19,6 +19,16 @@ A local web app where a local LLM runs as your **Dungeon Master** for D&D 5th Ed
 - The model pulled: `ollama pull gemma4:31b`
 - Python 3.11+ and Node.js 18+
 
+## Offline and private
+
+Everything runs on your computer, and once set up the app works with no internet connection:
+
+- The model runs in Ollama on `localhost:11434`. The backend only listens on `127.0.0.1`, so other devices can't reach it.
+- Campaigns are saved in `data\aidnd.sqlite3`. Rules, monsters and the sample campaign are bundled files, and fonts are bundled into the frontend build.
+- The page makes no requests anywhere except the local backend.
+
+Internet is only needed to set things up: `ollama pull`, and the first run of `run.ps1` (which installs Python and npm packages). Two settings can send your game elsewhere, and the Settings dialog warns about both: choosing an Ollama **cloud** model (names ending in `cloud`), or pointing the Ollama URL at another machine.
+
 ## Run it
 
 ```powershell
