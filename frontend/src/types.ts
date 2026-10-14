@@ -100,6 +100,25 @@ export interface Campaign {
   codex_through: number;
   audit: string;
   audit_through: number;
+  atlas: string;
+  atlas_through: number;
+  combat: CombatState | null;
+}
+
+export interface Combatant {
+  name: string;
+  base: string;
+  monster: string | null;
+  hp: number;
+  max_hp: number;
+  ac: number;
+  init: number;
+}
+
+export interface CombatState {
+  active: boolean;
+  combatants: Combatant[];
+  hero_init: number | null;
 }
 
 export interface Template {
@@ -109,7 +128,7 @@ export interface Template {
 }
 
 export interface RollRequest {
-  kind: "check" | "save" | "attack" | "roll";
+  kind: "check" | "save" | "attack" | "contest" | "roll";
   raw: string;
   target: string;
   dc: number | null;
@@ -128,8 +147,11 @@ export interface DiceRoll {
 }
 
 export interface RollData {
+  opponent?: string;
+  opponent_total?: number;
+  opponent_roll?: DiceRoll;
   by: "player" | "dm";
-  kind: "check" | "save" | "attack" | "roll" | "free";
+  kind: "check" | "save" | "attack" | "contest" | "roll" | "free";
   label: string;
   roll: DiceRoll;
   total: number;
@@ -156,7 +178,15 @@ export interface Message {
   campaign_id: number;
   role: "player" | "dm" | "roll";
   content: string;
-  data: { requests?: RollRequest[]; changes?: SheetChange[]; partial?: boolean } & Partial<RollData>;
+  data: {
+    requests?: RollRequest[];
+    changes?: SheetChange[];
+    partial?: boolean;
+    referee?: { kind?: "check" | "contest" | "attack"; skill?: string; dc?: number; reason: string; opponent?: string; weapon?: string };
+    agency?: { revised: boolean; quotes: string[]; original?: string };
+    combat_notes?: string[];
+    combat_note?: string;
+  } & Partial<RollData>;
   created_at: string;
 }
 
@@ -169,6 +199,9 @@ export interface Settings {
   bookkeeper: boolean;
   notebook: boolean;
   audit: boolean;
+  auto_checks: boolean;
+  agency_check: boolean;
+  embed_model: string;
 }
 
 export interface Status {
@@ -176,6 +209,7 @@ export interface Status {
   models: string[];
   model_available: boolean;
   settings: Settings;
+  embed_available?: boolean;
 }
 
 export interface ContextReport {
@@ -198,6 +232,8 @@ export type TurnEvent =
   | { type: "token"; text: string }
   | { type: "message"; message: Message }
   | { type: "character"; character: Character }
+  | { type: "combat"; combat: CombatState }
+  | { type: "status"; text: string }
   | { type: "memory"; status: "working" | "done" | "error"; error?: string }
   | { type: "error"; error: string }
   | { type: "done" };
@@ -207,3 +243,53 @@ export type GenerateEvent =
   | { type: "campaign"; campaign: Campaign }
   | { type: "error"; error: string }
   | { type: "done" };
+
+export interface SrdRace {
+  id: string;
+  name: string;
+  race: string;
+  bonuses: Record<string, number>;
+  choose_bonuses?: number;
+  speed: number;
+  size: string;
+  languages: string[];
+  extra_languages?: number;
+  skills?: string[];
+  extra_skills?: number;
+  traits: string[];
+  ancestry?: boolean;
+  bonus_cantrip?: { from: string; ability: string };
+}
+
+export interface SrdClass {
+  id: string;
+  name: string;
+  hit_die: number;
+  saves: string[];
+  skill_count: number;
+  skills: string[] | "any";
+  features: string[];
+  fighting_styles?: Record<string, string>;
+  expertise?: number;
+  spellcasting?: { ability: string; cantrips: number; known?: number; prepared?: boolean; spellbook?: number; slots: number; list: string; always?: string[] };
+  primary: string[];
+}
+
+export interface SrdSpell {
+  id: string;
+  name: string;
+  level: number;
+  classes: string[];
+  summary: string;
+}
+
+export interface CreationData {
+  races: SrdRace[];
+  classes: SrdClass[];
+  spells: SrdSpell[];
+  skills: Record<string, string>;
+  abilities: string[];
+  standard_array: number[];
+  point_buy: { costs: Record<string, number>; budget: number };
+  ancestries: Record<string, string>;
+}

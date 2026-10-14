@@ -3,11 +3,15 @@
 A local web app where a local LLM runs as your **Dungeon Master** for D&D 5th Edition campaigns. It's in the spirit of SillyTavern, but built for one job: the model is always the DM, and the app handles the game mechanics.
 
 - **Local models via Ollama**: the default model is `gemma4:31b`. Any installed Ollama model can be picked in Settings.
-- **The app rolls the dice.** The DM asks for a check, save or attack, and you click to roll it using your character sheet's modifiers. Monster attacks and damage are rolled by the app too, and the DM narrates from the real results. The model never invents a roll.
+- **The app rolls the dice.** Before the DM answers, a referee decides whether your action needs an ability check (searching, sneaking, persuading...); if it does, you roll first and the DM narrates from the result. The DM also asks for checks, saves and attacks itself, and monster rolls are made by the app. The model never invents a roll.
+- **Combat tracker**: enemies go on an on-screen tracker with initiative order, HP and AC. Your attacks on a tracked foe use its AC and apply the damage automatically.
+- **Your choices stay yours**: every DM reply is checked for decisions made on your character's behalf ("you nod and follow him"), and rewritten if it crossed the line.
+- **The world stays put**: a scene card shows where you are, what's around you and the exits, and every place you visit keeps its established layout. People and creatures are described when they first appear, and you can select any text in the story to **look closer**.
+- **Character creation wizard**: build a level 1 hero from the SRD's 9 races and 12 classes, with standard array, point buy or rolled scores, skills, fighting styles, cantrips and spells, and the right HP, AC and attacks worked out for you.
 - **The character sheet keeps itself up to date.** The DM tags damage, healing, items, gold, conditions, XP and level-ups as they happen, and a quick bookkeeping check after each turn catches item and gold changes the DM forgot to tag.
 - **Long-term memory**: older play is condensed into a chronicle, old moments are recalled word for word when you refer back to them, and a periodic consistency check keeps the DM's notes in line with what happened. The prompt is built so Ollama reuses most of it between turns.
 - **A DM with a plan**: a hidden notebook records the truth behind every thread and hint the DM introduces, what villains are doing off-screen, countdown clocks and the in-game time, so reveals match what was foreshadowed.
-- **The hero's codex**: a player-facing encyclopedia of what your character knows or believes about people, places, creatures and lore. The DM keeps your character's perceptions honest to it, and NPCs only know what they witnessed.
+- **The hero's codex**: a player-facing encyclopedia of what your character knows or believes about people, places, creatures and lore. Names in the story that have an entry are underlined; click one to see it. The DM keeps your character's perceptions honest to it, and NPCs only know what they witnessed.
 - **Campaign generator**: describe a premise and the model designs an original setting, two to four interlocking plot threads with clues, NPCs with secrets, a bestiary and the DM's starting notebook in about 30 seconds.
 - **5e rules built in**: a rules summary, all 15 conditions and a 23-creature bestiary from the SRD 5.1 go into the DM's prompt, so it runs monsters with real stat blocks.
 - **Multiple campaigns**: each campaign has its own history, character sheet, setting, DM secrets, notebook, chronicle and pinned notes.
@@ -16,7 +20,7 @@ A local web app where a local LLM runs as your **Dungeon Master** for D&D 5th Ed
 ## Requirements
 
 - [Ollama](https://ollama.com) running locally (default `http://localhost:11434`)
-- The model pulled: `ollama pull gemma4:31b`
+- The models: double-click **install-models.cmd**, or run `ollama pull gemma4:31b` (and optionally `ollama pull nomic-embed-text`)
 - Python 3.11+ and Node.js 18+
 
 ## Offline and private
@@ -27,32 +31,35 @@ Everything runs on your computer, and once set up the app works with no internet
 - Campaigns are saved in `data\aidnd.sqlite3`. Rules, monsters and the sample campaign are bundled files, and fonts are bundled into the frontend build.
 - The page makes no requests anywhere except the local backend.
 
-Internet is only needed to set things up: `ollama pull`, and the first run of `run.ps1` (which installs Python and npm packages). Two settings can send your game elsewhere, and the Settings dialog warns about both: choosing an Ollama **cloud** model (names ending in `cloud`), or pointing the Ollama URL at another machine.
+Internet is only needed to set things up: downloading the models, and the first run of **start.cmd** (which installs Python and npm packages). Two settings can send your game elsewhere, and the Settings dialog warns about both: choosing an Ollama **cloud** model (names ending in `cloud`), or pointing the Ollama URL at another machine.
 
 ## Run it
 
-```powershell
-.\run.ps1
-```
+Double-click a script in the project folder. No typing needed:
 
-Then open http://localhost:8000. The first run creates `backend\.venv` and builds the frontend. Run `.\run.ps1 -Build` after changing frontend code.
+| Script | What it does |
+| --- | --- |
+| **start.cmd** | Starts the app and opens it in your browser. Close the window (or press Ctrl+C) to stop. If it's already running, it just opens the browser. |
+| **stop.cmd** | Stops the app, whichever window it was started from. |
+| **backup.cmd** | Saves a dated copy of all your campaigns to `data\backups\`. Safe while the app is running. |
+| **install-models.cmd** | Downloads `gemma4:31b` and the optional `nomic-embed-text` into Ollama. |
+| **test.cmd** | Runs the backend tests and checks the frontend builds. |
+| **dev.cmd** | For editing the code: backend and frontend with live reload in two windows, opened at http://localhost:5173. |
 
-Campaign data is saved in `data\aidnd.sqlite3`. Set the `AIDND_DATA_DIR` environment variable to store it somewhere else.
+**start.cmd** takes care of everything else. The first run creates the Python environment and builds the frontend. Later runs reinstall packages only when `requirements.txt` or `package.json` change, and rebuild the frontend only when its source is newer than the last build, so you never need a rebuild flag after pulling changes.
 
-### Development
+Under the hood it runs `run.ps1`, which also accepts `-Build` (force a rebuild), `-NoBrowser` and `-Port 8001`.
 
-The backend auto-reloads and Vite gives live reload, proxying `/api` to the backend:
-
-```powershell
-cd backend; .\.venv\Scripts\python -m uvicorn app.main:app --reload --port 8000
-cd frontend; npm run dev        # http://localhost:5173
-cd backend; .\.venv\Scripts\python -m pytest
-```
+Campaign data is saved in `data\aidnd.sqlite3`. Set the `AIDND_DATA_DIR` environment variable to store it somewhere else. To restore a backup, stop the app and copy a file from `data\backups\` over `data\aidnd.sqlite3`.
 
 ## How it plays
 
 - Type what your character does and press Enter. Text in parentheses or starting with `OOC` is treated as an out-of-character question.
-- When the DM calls for a roll, a **Roll** button appears with your modifier. The DC is hidden until you roll.
+- If your action needs a roll, a **Roll for it** card appears before any narration, with a **Roll** button showing your modifier. The DM can also call for rolls itself. The DC is hidden until you roll.
+- Select any words in the story (a person, an object, a doorway) and click **🔍 Look closer** to have your character examine it. The DM describes only what you can see and doesn't move the story on.
+- Click an underlined name to open its codex entry.
+- The **📍 scene card** above the story shows where you are; open it for the surroundings, who's there, the exits, and every place you've been. During a fight, the **combat tracker** shows initiative order and everyone's HP.
+- **Character tab → New…** opens the character creation wizard. It replaces the current character when you finish (it asks first).
 - Roll freely with the dice tray or `/roll 2d6+3`.
 - Changes to your sheet appear as chips under the DM's message (for example "−5 HP slashing" or "Lost Bram's letter") and apply to the Character tab immediately. You can still edit the sheet by hand at any time.
 - **Regenerate** discards the DM's latest response and generates a new one. **Rewind here** deletes a message and everything after it. Both also undo any sheet changes and chronicle updates from the deleted messages.
@@ -71,8 +78,25 @@ The DM writes tags that the app turns into real rolls:
 | `[[save Dexterity DC 13]]`, `[[save Death]]` | Player (button) |
 | `[[attack Longsword AC 13]]` | Player (button); damage is rolled on a hit and doubled on a crit |
 | `[[roll 1d20+4 \| Goblin attack vs AC 18]]` | The app, automatically; the DM then continues from the result |
+| `[[contest Athletics/Acrobatics vs Guard Athletics +1]]` | Opposed roll: you roll your better listed skill, the app rolls the creature's; higher total wins |
 
 If the model starts narrating the outcome after a tag, the app cuts it off so the DM can't decide a result before the dice do.
+
+**The referee**: the DM alone tended to resolve attempts in prose ("you trace the smell to the cellar") without asking for a roll. So before the DM sees your action, a short structured call decides, by the 5e rule of "uncertain outcome and failure matters", whether it needs a check, which skill, and the DC. It rules one of three kinds: an ability **check** against a DC, a **contest** against a specific creature (grabbing, shoving, tripping, sneaking past a watcher), or an **attack**, which puts the target on the combat tracker with its bestiary stats so the app knows its AC and HP. The app posts the request with a Roll button and the DM narrates only after you roll. Conversation, simple actions and out-of-character questions are left alone. It takes about a second and reuses the DM's cached prompt; turn it off with **Ask for rolls** in Settings.
+
+### Combat tracker
+
+| Tag | Effect |
+| --- | --- |
+| `[[spawn goblin x3]]`, `[[spawn bandit as Varga]]`, `[[spawn Cult Leader hp 30 ac 14]]` | Adds enemies (numbered Goblin 1, 2, 3) with HP and AC from the bestiary, and rolls their initiative |
+| `[[attack Longsword vs Goblin 2]]` | Your attack: uses that foe's AC and applies the damage on a hit |
+| `[[hurt Goblin 2 5]]`, `[[remove Goblin 3]]`, `[[end combat]]` | Damage from other sources, a foe that flees, the end of the fight |
+
+Your Initiative check sets your place in the order. The DM sees the tracker (order, HP, AC) every turn. If the DM repeats one of your hits as a `[[hurt]]` tag, the app ignores the duplicate. The tracker rolls back with Rewind.
+
+### Protecting your choices, and the dice
+
+After each reply, a short structured call checks two rules. First, it quotes any sentence where the DM made your character do, say, think, feel or decide something you didn't declare. Second, it finds results the DM decided without dice for something done *to* your character, like a guard shoving you back or a goblin's blade landing: the reply is cut back to the moment the creature acts and ends with the roll it needed (its attack roll, a contest or your save), and any sheet change from the cut outcome is undone. Describing what you perceive, restating your own action, and involuntary results (taking damage, being knocked prone) are allowed. If something crossed the line, a second call rewrites just those parts, and the rewrite is only accepted if it keeps every tag exactly, since the app has already acted on them. A note under the message says what was removed. Turn it off with **Protect your choices** in Settings.
 
 ### Character sheet tags
 
@@ -106,6 +130,8 @@ When recent messages fill about 60% of the room left in the context window, the 
 
 **Recall**: when your message mentions something distinctive from long ago (a name, a place), the app searches the messages the DM can no longer see word for word and adds up to three verbatim excerpts to the reference block. The search ranks words by how rare they are in the campaign, with names counting double, so everyday words don't trigger it.
 
+**Embedding search**: with an embedding model installed (`ollama pull nomic-embed-text`, about 270 MB; the model is set in Settings), every message and codex entry is embedded in the background, and recall also finds moments that match by meaning ("the plant seller" finds "the herbalist's cottage"). Once the codex is large, entries close in meaning to your action are sent to the DM in full too. Without the model, recall uses keywords only.
+
 **Consistency check**: every ten DM turns, and after the chronicle condenses, a background call compares the notebook and codex against the chronicle and recent messages, then fixes contradictions such as a slain NPC still plotting off-screen, a finished thread still open, or a codex entry the story has already disproved. Your character's mistaken beliefs are deliberately left alone. The last report and a **Check now** button are on the Campaign tab behind the spoiler toggle, and fixes roll back with Rewind like everything else.
 
 **Context meter**: the bar above the chat input shows how full the context window is. Hover it for the cost of each part (fixed instructions, snapshot, updates, conversation) and how much of the last reply's prompt Ollama reused.
@@ -122,6 +148,10 @@ The model has no memory between turns, so anything the DM improvises (a stranger
 - **Time**: the in-game day and time of day
 
 The DM reads the notebook every turn and treats it as newer than the original secrets. The keeper is one background call per turn that also handles the codex and the bookkeeper's sheet fixes. It takes about 4 to 6 seconds while you read, the screen refreshes when it finishes, and your next turn waits for it if needed. Notebook versions roll back with Rewind and Regenerate like the chronicle. The sample campaign ships with a starting notebook; generated campaigns get one from the generator. Turn the notebook off in Settings if you prefer.
+
+### Scenes and places
+
+The same keeper call records where your character is (location, a short description of its architecture, light and smells, who's present, the exits) and merges every physical fact the DM establishes about a place into that place's entry. The DM sees the current scene and the relevant places every turn and is told never to change a recorded layout. The scene card above the story shows it; the full record is editable on the Campaign tab as **Scene and places**.
 
 ### The hero's codex
 
@@ -142,22 +172,27 @@ backend/app/
   memory.py       Chronicle: summarizes older messages into long-term memory
   consistency.py  Periodic check that fixes contradictions in the notebook and codex
   notebook.py     DM notebook (incl. NPC minds) and hero codex: format, and the post-turn keeper
+  scene.py        Current scene and the established facts of every location
+  referee.py      Decides before the DM narrates whether an action needs a check
+  agency.py       Checks each reply for decisions made for the player, and rewrites it
+  combat.py       Combat tracker: spawn, initiative, HP, damage from the hero's attacks
+  embed.py        Embedding search for recall (optional embedding model)
+  builder.py      Character creation: SRD races, classes and spells to a level 1 sheet
   generator.py    Campaign generator: premise to setting, plot, notebook and opening
   dice.py         Dice expression parser (2d6+3, 2d20kh1, ...)
   character.py    5e character model and modifier math
   db.py           SQLite storage
-  content/srd/    5e SRD 5.1 rules, conditions and monsters
+  content/srd/    5e SRD 5.1 rules, conditions, monsters, races, classes, spells, equipment
   content/campaigns/briarhollow/   Sample campaign
 frontend/src/     React + TypeScript UI
 ```
 
 ## Roadmap
 
-- Embedding search to complement keyword recall and name-based filtering
-- Combat tracker: initiative order and monster HP on screen
-- A check on every reply that the DM hasn't spoken or acted for the player character
-- Character creation wizard (races, classes, spells from the SRD)
+- Level-up choices in the wizard (subclasses, new spells, ability score improvements)
+- Spell slot and limited-use feature tracking on the sheet
+- Maps or room sketches drawn from the scene record
 
 ## License notes
 
-Rules text, conditions and creature stat blocks are condensed from the System Reference Document 5.1 by Wizards of the Coast LLC, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode). See [backend/app/content/srd/LICENSE-SRD.md](backend/app/content/srd/LICENSE-SRD.md). The sample campaign and its setting are original.
+Rules text, conditions, creature stat blocks, races, classes, spells and equipment are condensed from the System Reference Document 5.1 by Wizards of the Coast LLC, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode). See [backend/app/content/srd/LICENSE-SRD.md](backend/app/content/srd/LICENSE-SRD.md). The sample campaign and its setting are original.

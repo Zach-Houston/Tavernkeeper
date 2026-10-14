@@ -25,7 +25,7 @@ import hashlib
 import math
 import re
 
-from . import content, notebook, rolls, state
+from . import combat, content, notebook, rolls, scene, state
 from .character import Character, sheet_summary
 
 # Rough token estimate; good enough for trimming history to the context window.
@@ -58,17 +58,24 @@ You never invent dice results. The app rolls every die. Request rolls with these
 - Player ability or skill check: [[check Perception DC 15]] (any skill or ability; add "adv" or "dis" for advantage or disadvantage)
 - Player initiative: [[check Initiative]]
 - Player saving throw: [[save Dexterity DC 13]] (death saves: [[save Death]])
+- Opposed roll between {name} and a creature (shove, grapple, trip, wrestling free, sneaking past a \
+watcher): [[contest Athletics/Acrobatics vs Guard Athletics +1]]. {name}'s skill comes first (with "/" \
+the app uses the better one); then the creature, its skill and its modifier. The app rolls both sides.
 - Player attack: [[attack Longsword AC 13]] (a weapon from their sheet and the target's AC; the app rolls damage on a hit)
 - Any roll for monsters, NPCs, or the world: [[roll 1d20+4 | Goblin scimitar attack vs AC 16]], [[roll 1d6+2 | Goblin scimitar damage]], [[roll 1d20+2 | Goblin initiative]]
 Rules for roll tags:
 - After writing a roll tag, STOP. Don't narrate the result; the app rolls and sends it back to you, then you continue.
 - You may put several [[roll ...]] tags together (for example a monster's multiattack), then stop.
 - Only call for a roll when the outcome is uncertain and failure is interesting.
+- When an NPC or creature acts against {name} in a way 5e settles with dice (an attack, a shove or \
+grab, a trip, a spell or poison that allows a save), stop at the moment it acts and call for the roll: \
+[[roll ...]] for its attack, [[contest ...]] for a shove or grab, [[save ...]] for a save. Never narrate \
+the outcome first.
 - When the player says they attack, use [[attack ...]] instead of narrating a hit or a miss.
 - Monster attacks take two steps. First roll to hit: [[roll 1d20+3 | Zombie slam vs AC 18]] and stop. If the \
 result hits, roll damage from the stat block: [[roll 1d6+1 | Zombie slam damage]] and stop. Then narrate \
 and apply exactly that total, e.g. [[damage 5 bludgeoning]]. Never make up a damage number.
-- Track monster and NPC hit points yourself using the stat blocks.
+- Track the hit points of NPCs that aren't on the combat tracker yourself, using the stat blocks.
 - Results marked [Dice] in the conversation are real rolls from the app. Respect them exactly.
 
 ## Character sheet tags (important)
@@ -87,6 +94,28 @@ Rules for sheet tags:
 - When removing an item, spell it the way it appears in the inventory on the sheet.
 - Also describe the change in words, e.g. "The goblin's blade cuts your arm. [[damage 5 slashing]]"
 
+## Describing the world
+- When a person, creature or notable object first comes into view, give a short visual description: \
+build, clothing or coat, and one distinguishing detail. Don't wait to be asked.
+- When {name} enters a new place, describe its size and shape, architecture, light and exits. The \
+campaign state records the current scene and the established facts of every location visited: keep \
+them consistent and never change a layout, a material or an exit once described.
+- A player message starting with [Look] means {name} takes a closer look at something. Describe only \
+what {name} can perceive of it right now, in one or two short paragraphs, then stop. Don't advance time \
+or move the story on. Ask for a Perception or Investigation check only for details that are hidden.
+
+## Combat tracker
+- When a fight starts, put the enemies on the tracker: [[spawn goblin x3]] (a bestiary id), \
+[[spawn bandit as Varga]] (a named one), or [[spawn Cult Leader hp 30 ac 14]] (a creature not in the \
+bestiary). The app numbers them (Goblin 1, Goblin 2...), rolls their initiative, and tracks their hit \
+points. Then ask for [[check Initiative]].
+- When {name} attacks a creature on the tracker, name it: [[attack Longsword vs Goblin 2]]. The app \
+uses its AC and applies the damage on a hit, so never add a [[hurt]] tag for {name}'s attacks.
+- Damage to a tracked creature from anything else (an ally, a trap, a spell's area): [[hurt Goblin 2 5]]. A creature that flees or \
+surrenders: [[remove Goblin 3]]. When the fight is over: [[end combat]].
+- The combat tracker in the campaign state lists the initiative order and current hit points: follow \
+its order and its numbers. A creature at 0 HP is down.
+
 ## Campaign state and updates
 The end of this system prompt holds the campaign state at one point in the story. After that, some \
 messages begin with a <dm-update> block from the app (not from the player) listing what has changed \
@@ -102,6 +131,7 @@ every roll and for monster hit points.
 - Earlier moments the app recalled from long ago, quoted word for word, when the player seems to refer \
 back to them. Treat them as things that really happened.
 - {name}'s current character sheet.
+- The current scene and the known locations, and the combat tracker during a fight.
 - What {name} knows (the hero's codex), with the rules for using it right beside it.
 """
 
@@ -270,17 +300,29 @@ def _notebook_view(text: str, words: set[str], phrase: str) -> str:
     return out
 
 
-def _codex_view(text: str, name: str, words: set[str], phrase: str) -> str:
+CODEX_SEMANTIC_MIN = 0.62  # cosine similarity at which a codex entry counts as related to the turn
+
+
+def related_codex(semantic: dict[str, float] | None) -> set[str]:
+    """Codex entry names whose embedding is close to the player's latest message."""
+    return {ref[len("codex:"):] for ref, sim in (semantic or {}).items()
+            if ref.startswith("codex:") and sim >= CODEX_SEMANTIC_MIN}
+
+
+def _codex_view(text: str, name: str, words: set[str], phrase: str, related: set[str] = frozenset()) -> str:
     if not text.strip():
         return f"(empty: {name} knows only common knowledge so far)"
     if tokens(text) <= FULL_CODEX_TOKENS:
         return text
-    # Large codex: full entries for what the scene touches, names only for the rest.
-    # (This is where embedding similarity could replace name matching later.)
+    # Large codex: full entries for what the scene touches (by name, or by meaning when an
+    # embedding model is installed), names only for the rest.
     doc = notebook.parse_codex(text)
     lines = []
     for key, title in notebook.CODEX_SECTIONS.items():
-        keep, rest = _filter_entries(doc.get(key) or {}, words, phrase)
+        entries = doc.get(key) or {}
+        keep, rest = _filter_entries(entries, words, phrase)
+        keep.update({n: t for n, t in entries.items() if n in related and n not in keep})
+        rest = [n for n in rest if n not in keep]
         if keep or rest:
             lines.append(f"## {title}")
             lines += [f"- {n}: {t}" if t else f"- {n}" for n, t in keep.items()]
@@ -315,10 +357,13 @@ def current_state(campaign: dict, recent: list[dict]) -> dict:
         "codex": campaign.get("codex") or "",
         "sheet": sheet_summary(c),
         "monsters": [m["id"] for m in _scene_monsters(campaign, words, phrase)],
+        "atlas": campaign.get("atlas") or "",
+        "combat": combat.render_for_dm(campaign.get("combat"), c.name),
     }
 
 
-def snapshot_sections(campaign: dict, state: dict, recent: list[dict], recalled: list[str]) -> list[tuple[str, str]]:
+def snapshot_sections(campaign: dict, state: dict, recent: list[dict], recalled: list[str],
+                      related: set[str] = frozenset()) -> list[tuple[str, str]]:
     name = campaign["character"].get("name", "the hero")
     text = _recent_text(recent)
     words, phrase = set(_words(text)), _phrase(text)
@@ -326,6 +371,10 @@ def snapshot_sections(campaign: dict, state: dict, recent: list[dict], recalled:
     parts = []
     if state["notebook"]:
         parts.append(("Notebook", "## Your private notebook\n" + _notebook_view(state["notebook"], words, phrase)))
+    if state.get("atlas"):
+        parts.append(("Scene", f"## Where {name} is now, and known locations\n" + scene.view(state["atlas"], lambda n: mentions(n, words, phrase))))
+    if state.get("combat"):
+        parts.append(("Combat tracker", state["combat"]))
     blocks = [_monster_block(known[mid]) for mid in state["monsters"] if mid in known]
     if blocks:
         parts.append(("Stat blocks", "## Stat blocks for creatures in the scene\n" + "\n\n".join(blocks)))
@@ -333,7 +382,7 @@ def snapshot_sections(campaign: dict, state: dict, recent: list[dict], recalled:
         parts.append(("Recalled moments", RECALL_HEADING + "\n" + "\n\n".join(recalled)))
     parts.append(("Character sheet", f"## {name}'s character sheet\n" + state["sheet"]))
     parts.append(("Codex", f"## What {name} knows (the hero's codex)\n" + CODEX_RULES.format(name=name)
-                           + "\n\n" + _codex_view(state["codex"], name, words, phrase)))
+                           + "\n\n" + _codex_view(state["codex"], name, words, phrase, related)))
     return parts
 
 
@@ -343,13 +392,13 @@ def _snapshot_text(snapshot: dict) -> str:
 
 
 def make_snapshot(campaign: dict, history: list[dict], recent: list[dict], recalled: list[str],
-                  base: int | None = None) -> dict:
+                  base: int | None = None, related: set[str] = frozenset()) -> dict:
     state = current_state(campaign, recent)
     return {
         "base": base if base is not None else (history[-1]["id"] if history else 0),
         "stable_hash": _hash(system_prompt(campaign)),
         "state": state,
-        "sections": [list(s) for s in snapshot_sections(campaign, state, recent, recalled)],
+        "sections": [list(s) for s in snapshot_sections(campaign, state, recent, recalled, related)],
     }
 
 
@@ -383,6 +432,18 @@ def state_delta(campaign: dict, old: dict, new: dict, recalled: list[str]) -> st
         parts.append(f"## Codex changes (what {name} knows)\n" + "\n".join(cx_lines))
     if new["sheet"] != old["sheet"]:
         parts.append(f"## {name}'s character sheet (current)\n" + new["sheet"])
+    if new.get("atlas", "") != old.get("atlas", ""):
+        old_at, new_at = scene.parse(old.get("atlas", "")), scene.parse(new.get("atlas", ""))
+        lines = []
+        if new_at["scene"] != old_at["scene"]:
+            lines.append(scene.render({"scene": new_at["scene"], "locations": {}}))
+        changed = {n: t for n, t in new_at["locations"].items() if old_at["locations"].get(n) != t}
+        if changed:
+            lines.append("Location facts:\n" + "\n".join(f"- {n}: {t}" for n, t in changed.items()))
+        if lines:
+            parts.append(f"## Scene changes (where {name} is now)\n" + "\n".join(lines))
+    if new.get("combat", "") != old.get("combat", ""):
+        parts.append(new.get("combat") or "## Combat tracker\nThe fight is over.")
     known = content.monsters()
     added = [known[mid] for mid in new["monsters"] if mid not in old["monsters"] and mid in known]
     if added:
@@ -412,13 +473,24 @@ RECALL_MIN_SCORE = 3.0
 RECALL_HEADING = "## Earlier moments that may be relevant (recalled word for word)"
 
 
-def recall(query: str, candidates: list[dict], corpus: list[dict], ignore: set[str] = frozenset()) -> list[str]:
-    """Find old messages that share distinctive words with the player's latest message.
+SEMANTIC_MIN = 0.68  # cosine similarity at which a message counts as recalled on meaning alone
+SEMANTIC_FLOOR = 0.5  # similarity below this adds nothing to a keyword score
+SEMANTIC_WEIGHT = 20.0
+
+
+def _semantic_bonus(similarity: float) -> float:
+    return SEMANTIC_WEIGHT * max(0.0, similarity - SEMANTIC_FLOOR)
+
+
+def recall(query: str, candidates: list[dict], corpus: list[dict], ignore: set[str] = frozenset(),
+           semantic: dict[str, float] | None = None) -> list[str]:
+    """Find old messages related to the player's latest message.
 
     A keyword search weighted by how rare each word is across the campaign (IDF), with capitalized
-    words (names) counting double. It only looks at messages outside the verbatim window, i.e.
-    ones the DM can no longer see word for word. `ignore` holds words like the hero's own name.
-    (Embedding similarity could replace or rerank this keyword search later.)
+    words (names) counting double, plus (when an embedding model is installed) cosine similarity
+    from embed.py, which catches paraphrases. It only looks at messages outside the verbatim
+    window, i.e. ones the DM can no longer see word for word. `ignore` holds words like the hero's
+    own name. `semantic` maps "message:<id>" to similarity.
     """
     raw_terms = re.findall(r"[A-Za-z][A-Za-z']+", query or "")
     weights: dict[str, float] = {}
@@ -427,7 +499,8 @@ def recall(query: str, candidates: list[dict], corpus: list[dict], ignore: set[s
         if len(n) < 4 or n in STOPWORDS or n in ignore:
             continue
         weights[n] = max(weights.get(n, 0.0), 2.0 if w[0].isupper() else 1.0)
-    if not weights or not candidates:
+    semantic = semantic or {}
+    if (not weights and not semantic) or not candidates:
         return []
     docs = [set(_words(m["content"])) for m in corpus]
     n_docs = len(docs) or 1
@@ -443,9 +516,10 @@ def recall(query: str, candidates: list[dict], corpus: list[dict], ignore: set[s
             continue
         present = set(_words(m["content"]))
         hits = [t for t in weights if t in present]
-        score = sum(weights[t] * idfs[t] for t in hits)
-        if score >= RECALL_MIN_SCORE:
-            scored.append((score, m, hits))
+        keyword = sum(weights[t] * idfs[t] for t in hits)
+        similarity = semantic.get(f"message:{m['id']}", 0.0)
+        if keyword >= RECALL_MIN_SCORE or similarity >= SEMANTIC_MIN:
+            scored.append((keyword + _semantic_bonus(similarity), m, hits))
     scored.sort(key=lambda s: -s[0])
     out = []
     for _, m, hits in sorted(scored[:RECALL_LIMIT], key=lambda s: s[1]["id"]):
@@ -521,7 +595,8 @@ def _ctx(m: dict) -> dict:
     return m.get("data", {}).get("ctx") or {}
 
 
-def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: dict | None = None) -> dict:
+def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: dict | None = None,
+                  semantic: dict[str, float] | None = None) -> dict:
     """Assemble the DM request so it extends the previous one wherever possible.
 
     Returns {"messages", "snapshot", "new_snapshot", "attach", "report"}. The caller stores a new
@@ -557,7 +632,7 @@ def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: d
         kept_ids = {m["id"] for m in kept}
         older = [m for m in history if m["id"] not in kept_ids]
         hero = set(_words(campaign["character"].get("name", "")))
-        return recall(latest_player, older, history, hero) if older else []
+        return recall(latest_player, older, history, hero, semantic) if older else []
 
     attach = None
     recalled: list[str] = []
@@ -566,7 +641,7 @@ def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: d
         # update (the codex reminder, any recalled moments) like on every other turn.
         user_side_last = last is not None and last["role"] != "dm"
         base = history[-2]["id"] if user_side_last and len(history) >= 2 else (last["id"] if last else 0)
-        snapshot = make_snapshot(campaign, history, recent, [], base)
+        snapshot = make_snapshot(campaign, history, recent, [], base, related_codex(semantic))
     kept = window(snapshot["base"], tokens(stable) + tokens(_snapshot_text(snapshot)))
     if last is not None and last["role"] != "dm" and last["id"] > snapshot["base"] and not _ctx(last):
         # The newest message gets its update now; stored, it renders the same on every later turn.

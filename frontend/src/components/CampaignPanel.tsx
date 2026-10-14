@@ -3,7 +3,7 @@ import type { Campaign } from "../types";
 
 type Fields = Pick<
   Campaign,
-  "name" | "description" | "setting" | "dm_notes" | "notebook" | "journal" | "opening" | "chronicle"
+  "name" | "description" | "setting" | "dm_notes" | "notebook" | "journal" | "opening" | "chronicle" | "atlas"
 >;
 type Key = keyof Fields;
 
@@ -21,6 +21,12 @@ const FIELDS: { key: Key; label: string; hint: string; rows: number; spoiler?: b
     label: "Pinned notes",
     hint: "Things the DM must never forget: house rules, your character's goals, tone preferences.",
     rows: 4,
+  },
+  {
+    key: "atlas",
+    label: "Scene and places",
+    hint: "Where your character is now, and the established layout of every place visited. Updated after every turn; the DM keeps these facts consistent.",
+    rows: 8,
   },
   { key: "setting", label: "Setting & lore", hint: "World, places, gods and common knowledge the DM narrates from.", rows: 10 },
   { key: "dm_notes", label: "DM secrets", hint: "Plot, villains and twists only the DM knows. Spoilers!", rows: 10, spoiler: true },
@@ -43,6 +49,7 @@ const pick = (c: Campaign): Fields => ({
   journal: c.journal,
   opening: c.opening,
   chronicle: c.chronicle,
+  atlas: c.atlas ?? "",
 });
 
 interface Props {

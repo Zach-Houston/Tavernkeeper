@@ -1,0 +1,139 @@
+[
+  {
+    "id": "barbarian", "name": "Barbarian", "hit_die": 12, "saves": ["strength", "constitution"],
+    "skill_count": 2, "skills": ["animal handling", "athletics", "intimidation", "nature", "perception", "survival"],
+    "unarmored": ["dexterity", "constitution"],
+    "kit": {"weapons": [["greataxe", 1], ["handaxe", 2], ["javelin", 4]], "armor": null, "shield": false, "pack": "explorer"},
+    "features": [
+      "Rage (2 per long rest): bonus action; advantage on Strength checks and saves, +2 melee damage, resistance to bludgeoning, piercing and slashing damage; lasts 1 minute",
+      "Unarmored Defense: without armor, AC is 10 + Dexterity modifier + Constitution modifier"
+    ],
+    "primary": ["strength", "constitution"]
+  },
+  {
+    "id": "bard", "name": "Bard", "hit_die": 8, "saves": ["dexterity", "charisma"],
+    "skill_count": 3, "skills": "any",
+    "kit": {"weapons": [["rapier", 1], ["dagger", 1]], "armor": "leather", "shield": false, "pack": "diplomat", "items": ["Lute"]},
+    "features": [
+      "Bardic Inspiration (d6, Charisma modifier uses per long rest): bonus action, give a creature a d6 to add to one ability check, attack roll or saving throw"
+    ],
+    "spellcasting": {"ability": "charisma", "cantrips": 2, "known": 4, "slots": 2, "list": "bard"},
+    "primary": ["charisma", "dexterity"]
+  },
+  {
+    "id": "cleric", "name": "Cleric", "hit_die": 8, "saves": ["wisdom", "charisma"],
+    "skill_count": 2, "skills": ["history", "insight", "medicine", "persuasion", "religion"],
+    "kit": {"weapons": [["mace", 1], ["light-crossbow", 1]], "armor": "scale-mail", "shield": true, "pack": "priest", "items": ["Holy symbol", "Crossbow bolts (20)"]},
+    "features": [
+      "Divine Domain (Life): proficiency with heavy armor; Bless and Cure Wounds are always prepared",
+      "Disciple of Life: healing spells of 1st level or higher restore an extra 2 + the spell's level hit points"
+    ],
+    "spellcasting": {"ability": "wisdom", "cantrips": 3, "prepared": true, "slots": 2, "list": "cleric", "always": ["bless", "cure-wounds"]},
+    "primary": ["wisdom", "constitution"]
+  },
+  {
+    "id": "druid", "name": "Druid", "hit_die": 8, "saves": ["intelligence", "wisdom"],
+    "skill_count": 2, "skills": ["arcana", "animal handling", "insight", "medicine", "nature", "perception", "religion", "survival"],
+    "kit": {"weapons": [["scimitar", 1]], "armor": "leather", "shield": true, "pack": "explorer", "items": ["Druidic focus (wooden staff)"]},
+    "features": [
+      "Druidic: you know the secret language of druids"
+    ],
+    "spellcasting": {"ability": "wisdom", "cantrips": 2, "prepared": true, "slots": 2, "list": "druid"},
+    "primary": ["wisdom", "constitution"]
+  },
+  {
+    "id": "fighter", "name": "Fighter", "hit_die": 10, "saves": ["strength", "constitution"],
+    "skill_count": 2, "skills": ["acrobatics", "animal handling", "athletics", "history", "insight", "intimidation", "perception", "survival"],
+    "kit": {"weapons": [["longsword", 1], ["handaxe", 2]], "armor": "chain-mail", "shield": true, "pack": "dungeoneer"},
+    "features": [
+      "Second Wind: bonus action, regain 1d10 + fighter level hit points; once per short or long rest"
+    ],
+    "fighting_styles": {
+      "archery": "Fighting Style (Archery): +2 to attack rolls with ranged weapons",
+      "defense": "Fighting Style (Defense): +1 AC while wearing armor",
+      "dueling": "Fighting Style (Dueling): +2 damage with a one-handed melee weapon and no other weapon",
+      "great-weapon": "Fighting Style (Great Weapon Fighting): reroll 1s and 2s on damage dice with two-handed melee weapons",
+      "protection": "Fighting Style (Protection): with a shield, use your reaction to impose disadvantage on an attack against an adjacent ally",
+      "two-weapon": "Fighting Style (Two-Weapon Fighting): add your ability modifier to the damage of your off-hand attack"
+    },
+    "primary": ["strength", "constitution"]
+  },
+  {
+    "id": "monk", "name": "Monk", "hit_die": 8, "saves": ["strength", "dexterity"],
+    "skill_count": 2, "skills": ["acrobatics", "athletics", "history", "insight", "religion", "stealth"],
+    "unarmored": ["dexterity", "wisdom"],
+    "kit": {"weapons": [["shortsword", 1], ["dart", 10]], "armor": null, "shield": false, "pack": "dungeoneer"},
+    "features": [
+      "Unarmored Defense: without armor or shield, AC is 10 + Dexterity modifier + Wisdom modifier",
+      "Martial Arts: use Dexterity for unarmed strikes and monk weapons, unarmed strikes deal 1d4, and you can make one unarmed strike as a bonus action after attacking"
+    ],
+    "martial_arts": true,
+    "primary": ["dexterity", "wisdom"]
+  },
+  {
+    "id": "paladin", "name": "Paladin", "hit_die": 10, "saves": ["wisdom", "charisma"],
+    "skill_count": 2, "skills": ["athletics", "insight", "intimidation", "medicine", "persuasion", "religion"],
+    "kit": {"weapons": [["longsword", 1], ["javelin", 5]], "armor": "chain-mail", "shield": true, "pack": "priest", "items": ["Holy symbol"]},
+    "features": [
+      "Divine Sense (1 + Charisma modifier per long rest): until the end of your next turn, sense celestials, fiends and undead within 60 ft.",
+      "Lay on Hands: a pool of 5 hit points per paladin level to heal by touch, or 5 points to cure a disease or poison"
+    ],
+    "primary": ["strength", "charisma"]
+  },
+  {
+    "id": "ranger", "name": "Ranger", "hit_die": 10, "saves": ["strength", "dexterity"],
+    "skill_count": 3, "skills": ["animal handling", "athletics", "insight", "investigation", "nature", "perception", "stealth", "survival"],
+    "kit": {"weapons": [["shortsword", 2], ["longbow", 1]], "armor": "scale-mail", "shield": false, "pack": "explorer", "items": ["Arrows (20)"]},
+    "features": [
+      "Favored Enemy: advantage on Survival checks to track your chosen enemy type and on Intelligence checks to recall information about it",
+      "Natural Explorer: in your favored terrain, difficult terrain doesn't slow your group's travel, you can't get lost by non-magical means, and you stay alert while foraging or navigating"
+    ],
+    "primary": ["dexterity", "wisdom"]
+  },
+  {
+    "id": "rogue", "name": "Rogue", "hit_die": 8, "saves": ["dexterity", "intelligence"],
+    "skill_count": 4, "skills": ["acrobatics", "athletics", "deception", "insight", "intimidation", "investigation", "perception", "performance", "persuasion", "sleight of hand", "stealth"],
+    "kit": {"weapons": [["rapier", 1], ["shortbow", 1], ["dagger", 2]], "armor": "leather", "shield": false, "pack": "burglar", "items": ["Arrows (20)", "Thieves' tools"]},
+    "features": [
+      "Expertise: double proficiency bonus for two of your proficient skills",
+      "Sneak Attack (1d6): once per turn, extra 1d6 damage with a finesse or ranged weapon when you have advantage or an ally is next to the target",
+      "Thieves' Cant: a secret mix of slang and signs known to rogues"
+    ],
+    "expertise": 2, "sneak_attack": "1d6",
+    "primary": ["dexterity", "intelligence"]
+  },
+  {
+    "id": "sorcerer", "name": "Sorcerer", "hit_die": 6, "saves": ["constitution", "charisma"],
+    "skill_count": 2, "skills": ["arcana", "deception", "insight", "intimidation", "persuasion", "religion"],
+    "unarmored_base": 13,
+    "kit": {"weapons": [["light-crossbow", 1], ["dagger", 2]], "armor": null, "shield": false, "pack": "dungeoneer", "items": ["Component pouch", "Crossbow bolts (20)"]},
+    "features": [
+      "Sorcerous Origin (Draconic Bloodline): you speak Draconic, and your hit point maximum increases by 1 per sorcerer level",
+      "Draconic Resilience: without armor, AC is 13 + Dexterity modifier"
+    ],
+    "hp_per_level": 1, "languages": ["Draconic"],
+    "spellcasting": {"ability": "charisma", "cantrips": 4, "known": 2, "slots": 2, "list": "sorcerer"},
+    "primary": ["charisma", "constitution"]
+  },
+  {
+    "id": "warlock", "name": "Warlock", "hit_die": 8, "saves": ["wisdom", "charisma"],
+    "skill_count": 2, "skills": ["arcana", "deception", "history", "intimidation", "investigation", "nature", "religion"],
+    "kit": {"weapons": [["light-crossbow", 1], ["dagger", 2]], "armor": "leather", "shield": false, "pack": "scholar", "items": ["Component pouch", "Crossbow bolts (20)"]},
+    "features": [
+      "Otherworldly Patron (the Fiend): when you reduce a hostile creature to 0 hit points, gain temporary hit points equal to your Charisma modifier + warlock level",
+      "Pact Magic: your spell slots recover on a short rest"
+    ],
+    "spellcasting": {"ability": "charisma", "cantrips": 2, "known": 2, "slots": 1, "list": "warlock", "pact": true},
+    "primary": ["charisma", "constitution"]
+  },
+  {
+    "id": "wizard", "name": "Wizard", "hit_die": 6, "saves": ["intelligence", "wisdom"],
+    "skill_count": 2, "skills": ["arcana", "history", "insight", "investigation", "medicine", "religion"],
+    "kit": {"weapons": [["quarterstaff", 1], ["dagger", 1]], "armor": null, "shield": false, "pack": "scholar", "items": ["Component pouch", "Spellbook"]},
+    "features": [
+      "Arcane Recovery: once per day after a short rest, recover spell slots with combined levels up to half your wizard level (rounded up)"
+    ],
+    "spellcasting": {"ability": "intelligence", "cantrips": 3, "spellbook": 6, "prepared": true, "slots": 2, "list": "wizard"},
+    "primary": ["intelligence", "constitution"]
+  }
+]

@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, streamTurn } from "../api";
-import type { Campaign, Character, ContextReport, Message, TurnEvent } from "../types";
+import { codexIndex, CODEX_SECTIONS, type CodexEntry } from "../codex";
+import type { Campaign, Character, CombatState, ContextReport, Message, TurnEvent } from "../types";
 import { ContextMeter } from "./ContextMeter";
-import { Narration } from "./Narration";
+import { Narration, type CodexLinks } from "./Narration";
 import { RollCard } from "./RollCard";
+import { CombatTracker, SceneCard } from "./WorldBar";
 
 const DICE = [4, 6, 8, 10, 12, 20, 100];
+const LOOK_PREFIX = "[Look] ";
+const MAX_LOOK_CHARS = 160;
 
 interface Props {
   campaign: Campaign;
@@ -14,18 +18,42 @@ interface Props {
   onCharacter: (c: Character) => void;
 }
 
+interface Popover {
+  entry: CodexEntry;
+  x: number;
+  y: number;
+}
+
 export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [streaming, setStreaming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [memoryBusy, setMemoryBusy] = useState(false);
+  const [status, setStatus] = useState("");
   const [context, setContext] = useState<ContextReport | null>(null);
+  const [combat, setCombat] = useState<CombatState | null>(campaign.combat);
   const [input, setInput] = useState("");
+  const [look, setLook] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [popover, setPopover] = useState<Popover | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => setCombat(campaign.combat), [campaign.combat]);
+
+  const codex = useMemo(() => codexIndex(campaign.codex || ""), [campaign.codex]);
+  const links: CodexLinks = useMemo(
+    () => ({
+      ...codex,
+      onOpen: (entry, rect) => {
+        setLook(null);
+        setPopover({ entry, x: rect.left, y: rect.bottom + 6 });
+      },
+    }),
+    [codex],
+  );
 
   const load = useCallback(async () => {
     try {
@@ -42,6 +70,8 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
     setStreaming(null);
     setError(null);
     setBusy(false);
+    setStatus("");
+    setPopover(null);
     stickRef.current = true;
     load();
   }, [load]);
@@ -49,11 +79,37 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && stickRef.current) el.scrollTop = el.scrollHeight;
-  }, [messages, streaming]);
+  }, [messages, streaming, status]);
+
+  useEffect(() => {
+    if (!popover) return;
+    const close = (e: KeyboardEvent) => e.key === "Escape" && setPopover(null);
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [popover]);
 
   const onScroll = () => {
     const el = scrollRef.current;
     if (el) stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    setLook(null);
+    setPopover(null);
+  };
+
+  /** Selecting text in the narration offers a "Look closer" button at the selection. */
+  const onSelect = () => {
+    const sel = window.getSelection();
+    const text = sel?.toString().replace(/\s+/g, " ").trim() ?? "";
+    if (!sel || sel.rangeCount === 0 || text.length < 2 || text.length > MAX_LOOK_CHARS) {
+      setLook(null);
+      return;
+    }
+    const node = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
+    if (!node?.closest(".narration")) {
+      setLook(null);
+      return;
+    }
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    setLook({ text, x: rect.left + rect.width / 2, y: rect.top });
   };
 
   const handleEvent = (e: TurnEvent) => {
@@ -61,8 +117,14 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
     else if (e.type === "token") setStreaming((s) => (s ?? "") + e.text);
     else if (e.type === "message") {
       if (e.message.role === "dm") setStreaming(null);
-      setMessages((ms) => [...ms.filter((m) => m.id !== e.message.id), e.message]);
+      setMessages((ms) =>
+        ms.some((m) => m.id === e.message.id)
+          ? ms.map((m) => (m.id === e.message.id ? e.message : m))
+          : [...ms, e.message],
+      );
     } else if (e.type === "character") onCharacter(e.character);
+    else if (e.type === "combat") setCombat(e.combat);
+    else if (e.type === "status") setStatus(e.text);
     else if (e.type === "memory") {
       setMemoryBusy(e.status === "working");
       if (e.status === "error" && e.error) setError(e.error);
@@ -74,6 +136,8 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
     abortRef.current = ctrl;
     setBusy(true);
     setError(null);
+    setLook(null);
+    setPopover(null);
     stickRef.current = true;
     try {
       await streamTurn(path, body, handleEvent, ctrl.signal);
@@ -82,12 +146,13 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
     } finally {
       setBusy(false);
       setMemoryBusy(false);
+      setStatus("");
       setStreaming(null);
       abortRef.current = null;
       await load();
       onActivity();
       inputRef.current?.focus();
-      // The notebook, codex and sheet fixes finish in the background a few seconds later.
+      // The notebook, codex, scene and sheet fixes finish in the background a few seconds later.
       api.settled(campaign.id).then(() => {
         load();
         onActivity();
@@ -115,20 +180,39 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
     else run(`/campaigns/${campaign.id}/turn`, { text });
   };
 
+  const lookCloser = (text: string) => {
+    window.getSelection()?.removeAllRanges();
+    setLook(null);
+    if (!busy) run(`/campaigns/${campaign.id}/turn`, { text: `${LOOK_PREFIX}${text}` });
+  };
+
   const rewind = async (m: Message) => {
     if (busy) return;
     if (!confirm("Rewind the story to before this message? It and everything after it will be deleted.")) return;
     await api.rewind(campaign.id, m.id);
-    if (m.role === "player") setInput(m.content);
+    if (m.role === "player") setInput(m.content.startsWith(LOOK_PREFIX) ? "" : m.content);
     await load();
+    onActivity();
   };
 
   const lastDmId = [...messages].reverse().find((m) => m.role === "dm")?.id;
   const lastId = messages[messages.length - 1]?.id;
+  const name = campaign.character.name;
+
+  const playerText = (m: Message) =>
+    m.content.startsWith(LOOK_PREFIX) ? (
+      <span className="look-line">🔍 Takes a closer look at “{m.content.slice(LOOK_PREFIX.length)}”</span>
+    ) : (
+      m.content
+    );
 
   return (
     <section className="chat">
-      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+      <div className="world-bar">
+        <SceneCard atlas={campaign.atlas || ""} />
+        <CombatTracker combat={combat} hero={name} heroHp={campaign.character.hp} heroMaxHp={campaign.character.max_hp} />
+      </div>
+      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll} onMouseUp={onSelect} onKeyUp={onSelect}>
         <div className="chat-inner">
           {messages.length === 0 && streaming === null && (
             <div className="chat-empty">
@@ -146,21 +230,52 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
           )}
 
           {messages.map((m) => (
-            <div key={m.id} className={`msg msg-${m.role}`}>
-              {m.role === "dm" && <Narration text={m.content} />}
-              {m.role === "dm" && !!m.data.changes?.length && (
+            <div key={m.id} className={`msg msg-${m.role}${m.data.referee ? " msg-referee" : ""}`}>
+              {m.role === "dm" && m.data.referee && (
+                <div className="referee-card">
+                  <span className="referee-die" aria-hidden>🎲</span>
+                  <div>
+                    <div className="referee-title">Roll for it</div>
+                    <div className="referee-reason">
+                      {m.data.referee.reason || "That calls for a roll"}:{" "}
+                      {m.data.referee.kind === "contest"
+                        ? `${m.data.referee.skill} contest vs ${m.data.referee.opponent}`
+                        : m.data.referee.kind === "attack"
+                          ? `${m.data.referee.weapon ?? "attack"} attack on ${m.data.referee.opponent}`
+                          : `${m.data.referee.skill} check`}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {m.role === "dm" && !m.data.referee && <Narration text={m.content} links={links} />}
+              {m.role === "dm" && m.data.agency && (
+                <div className={`agency-note ${m.data.agency.revised ? "" : "warn"}`}>
+                  {m.data.agency.revised ? (
+                    <details>
+                      <summary>Rewritten: the DM had decided something for {name}.</summary>
+                      <div className="small">Removed: {m.data.agency.quotes.map((q) => `“${q}”`).join(" ")}</div>
+                    </details>
+                  ) : (
+                    <>The DM may have decided something for {name}: {m.data.agency.quotes.map((q) => `“${q}”`).join(" ")} Regenerate if you disagree.</>
+                  )}
+                </div>
+              )}
+              {m.role === "dm" && (!!m.data.changes?.length || !!m.data.combat_notes?.length) && (
                 <div className="changes">
-                  {m.data.changes.map((c, i) => (
+                  {(m.data.changes ?? []).map((c, i) => (
                     <span key={i} className={`change change-${c.kind.replace(/\s+/g, "-")} ${c.ok ? "" : "failed"}`} title={c.ok ? "Applied to your sheet" : "Not applied"}>
                       {c.text}
                     </span>
+                  ))}
+                  {(m.data.combat_notes ?? []).map((n, i) => (
+                    <span key={`c${i}`} className="change change-combat" title="Combat tracker">{n}</span>
                   ))}
                 </div>
               )}
               {m.role === "player" && (
                 <div className="player-bubble">
-                  <div className="who">{campaign.character.name}</div>
-                  {m.content}
+                  <div className="who">{name}</div>
+                  {playerText(m)}
                 </div>
               )}
               {m.role === "roll" && <RollCard message={m} />}
@@ -212,13 +327,63 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
 
           {streaming !== null && (
             <div className="msg msg-dm">
-              {streaming ? <Narration text={streaming} streaming /> : <div className="thinking">The DM is thinking…</div>}
+              {streaming ? (
+                <Narration text={streaming} streaming links={links} />
+              ) : (
+                <div className="thinking">{status || "The DM is thinking…"}</div>
+              )}
             </div>
           )}
+          {status && streaming === null && busy && <div className="memory-status">{status}</div>}
           {memoryBusy && <div className="memory-status">Updating the chronicle so the DM remembers earlier events…</div>}
           {error && <div className="error-banner">{error}</div>}
         </div>
       </div>
+
+      {look && !busy && (
+        <button
+          className="look-closer"
+          style={{ left: look.x, top: look.y }}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => lookCloser(look.text)}
+          title={`Have ${name} take a closer look at this`}
+        >
+          🔍 Look closer
+        </button>
+      )}
+
+      {popover && (
+        <>
+          <div className="popover-backdrop" onMouseDown={() => setPopover(null)} />
+          <div
+            className="codex-popover"
+            role="dialog"
+            aria-label={popover.entry.name}
+            style={{ left: Math.min(popover.x, window.innerWidth - 340), top: Math.min(popover.y, window.innerHeight - 220) }}
+          >
+            <div className="codex-popover-head">
+              <span className="muted small">
+                {CODEX_SECTIONS.find((s) => s.key === popover.entry.section)?.title ?? "Codex"}
+              </span>
+              <button className="link" onClick={() => setPopover(null)} aria-label="Close">✕</button>
+            </div>
+            <strong>{popover.entry.name}</strong>
+            {popover.entry.text && <p>{popover.entry.text}</p>}
+            {popover.entry.source && <small className="muted">{popover.entry.source}</small>}
+            <button
+              className="link align-start"
+              onClick={() => {
+                const entry = popover.entry;
+                setPopover(null);
+                lookCloser(entry.name);
+              }}
+              disabled={busy}
+            >
+              🔍 Look closer
+            </button>
+          </div>
+        </>
+      )}
 
       <div className="composer">
         <ContextMeter report={context} />
@@ -228,7 +393,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
               d{d}
             </button>
           ))}
-          <span className="hint">or type /roll 2d6+3</span>
+          <span className="hint">or type /roll 2d6+3 · select text in the story to look closer</span>
         </div>
         <div className="composer-row">
           <textarea
@@ -244,7 +409,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
             placeholder={
               messages.length === 0
                 ? "Begin the adventure above, or describe your first move…"
-                : `What does ${campaign.character.name} do?`
+                : `What does ${name} do?`
             }
             rows={2}
             disabled={!ready && messages.length === 0}

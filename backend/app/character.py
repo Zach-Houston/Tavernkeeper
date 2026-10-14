@@ -132,7 +132,10 @@ def save_modifier(c: Character, ability: str) -> int:
 
 
 def find_attack(c: Character, name: str) -> Attack | None:
+    """The sheet attack matching `name`, the first attack as a fallback, or None for unarmed strikes."""
     key = name.strip().lower()
+    if "unarmed" in key or key in ("fist", "fists", "punch", "kick", "headbutt"):
+        return next((a for a in c.attacks if "unarmed" in a.name.lower()), None)
     for a in c.attacks:
         if a.name.lower() == key:
             return a

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 from typing import AsyncIterator, Awaitable
 
-from . import db, ollama, prompts, rolls, state
+from . import agency, combat, db, embed, ollama, prompts, referee, rolls, state
 from .character import Character
 
 log = logging.getLogger(__name__)
@@ -91,11 +92,49 @@ def resolve_pending(campaign: dict, message_id: int, index: int) -> dict:
         raise TurnError("That roll has already been made.")
 
     character = Character.model_validate(campaign["character"])
-    result = rolls.resolve_player(rolls.RollRequest(**{k: req[k] for k in rolls.RollRequest.__dataclass_fields__}), character)
+    request = rolls.RollRequest.from_dict(req)
+    fight = campaign.get("combat")
+    foe = combat.find(fight, request.foe) if request.foe and combat.is_active(fight) else None
+    if foe is not None and request.ac is None:
+        request.ac = foe["ac"]
+    result = rolls.resolve_player(request, character)
+
+    new_fight = None
+    if foe is not None and result.get("damage"):
+        new_fight = copy.deepcopy(fight)
+        note = combat.damage(new_fight, foe["name"], result["damage"]["total"])
+        result["combat_note"] = note
+        result["summary"] += f". {note}"
+    elif result.get("label") == "Initiative check" and combat.is_active(fight):
+        new_fight = combat.set_hero_initiative(fight, result["total"])
     roll_msg = db.add_message(campaign["id"], "roll", result["summary"], result)
+    if new_fight is not None:
+        db.add_snapshot("encounters", campaign["id"], roll_msg["id"], json.dumps(new_fight))
     req["resolved"] = roll_msg["id"]
     db.update_message_data(message_id, msg["data"])
     return roll_msg
+
+
+def _apply_combat_tags(campaign: dict, text: str, message_id: int) -> dict | None:
+    """Apply [[spawn]], [[hurt]], [[remove]], [[end combat]]; returns the new tracker state."""
+    # Hits the app already applied from the hero's attack rolls since the DM's previous message.
+    applied = []
+    for m in reversed([m for m in db.list_messages(campaign["id"]) if m["id"] < message_id]):
+        if m["role"] == "dm":
+            break
+        d = m["data"]
+        if m["role"] == "roll" and d.get("combat_note") and d.get("damage"):
+            applied.append((d["combat_note"].split(":")[0], int(d["damage"]["total"])))
+    new, notes = combat.apply_tags(text, campaign.get("combat"), already_applied=applied)
+    if new is None:
+        return None
+    if new == campaign.get("combat") and not notes:
+        return None
+    db.add_snapshot("encounters", campaign["id"], message_id, json.dumps(new))
+    msg = db.get_message(message_id)
+    if msg is not None and notes:
+        db.update_message_data(message_id, {**msg["data"], "combat_notes": notes})
+    return new
 
 
 def _apply_sheet_tags(campaign: dict, text: str) -> tuple[dict, dict | None]:
@@ -117,10 +156,25 @@ def load_prompt_snapshot(campaign_id: int) -> dict | None:
     return json.loads(snap["content"]) if snap else None
 
 
-def prepare_request(campaign: dict, history: list[dict], num_ctx: int) -> list[dict]:
+async def prepare_request_async(campaign: dict, history: list[dict], num_ctx: int) -> list[dict]:
+    """prepare_request, with semantic recall scores when the newest message still needs its update
+    (that's the only time recall runs; the result is stored, so later turns render identically)."""
+    last = history[-1] if history else None
+    semantic = None
+    if last is not None and last["role"] != "dm" and not last["data"].get("ctx"):
+        latest_player = next((m["content"] for m in reversed(history) if m["role"] == "player"), "")
+        try:
+            semantic = await embed.scores(campaign["id"], latest_player)
+        except Exception:  # semantic recall is a bonus; never fail a turn over it
+            log.exception("Semantic recall failed")
+    return prepare_request(campaign, history, num_ctx, semantic)
+
+
+def prepare_request(campaign: dict, history: list[dict], num_ctx: int,
+                    semantic: dict[str, float] | None = None) -> list[dict]:
     """Build the DM request and store what keeps the next one identical up to its new tail:
     a refreshed state snapshot, and the state update attached to the newest message."""
-    req = prompts.build_request(campaign, history, num_ctx, load_prompt_snapshot(campaign["id"]))
+    req = prompts.build_request(campaign, history, num_ctx, load_prompt_snapshot(campaign["id"]), semantic)
     if req["new_snapshot"]:
         db.add_snapshot("prompt_snapshots", campaign["id"], req["snapshot"]["base"], json.dumps(req["snapshot"]))
     if req["attach"]:
@@ -133,12 +187,13 @@ def prepare_request(campaign: dict, history: list[dict], num_ctx: int) -> list[d
 
 async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
     """Let the DM respond to the current history, chaining through its own dice rolls."""
+    reviewed = False
     for _ in range(MAX_DM_STEPS):
         campaign = db.get_campaign(campaign_id)
         if campaign is None:
             raise TurnError("Campaign not found.")
         settings = db.get_settings()
-        messages = prepare_request(campaign, db.list_messages(campaign_id), int(settings["num_ctx"]))
+        messages = await prepare_request_async(campaign, db.list_messages(campaign_id), int(settings["num_ctx"]))
 
         yield {"type": "dm_start"}
         text = ""
@@ -165,11 +220,26 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
             # Keep partial narration if the player hit Stop mid-stream (its sheet tags aren't applied).
             if not saved and text.strip():
                 db.add_message(campaign_id, "dm", text.strip(), {"requests": _pending_requests(text), "partial": True})
+        fight = _apply_combat_tags(campaign, text, dm_msg["id"])
+        if fight is not None:
+            dm_msg = db.get_message(dm_msg["id"])
         yield {"type": "message", "message": dm_msg}
         if character is not None:
             yield {"type": "character", "character": character}
+        if fight is not None:
+            yield {"type": "combat", "combat": fight}
 
         dm_rolls = [r for r in rolls.parse_tags(text) if r.kind == "roll"]
+        if not reviewed and (not dm_rolls or dm_msg["data"]["requests"]):
+            # The turn would end here, so check the reply once. A rewrite can cut it back to an
+            # unrolled moment and add the roll it needed, in which case the turn goes on from there.
+            reviewed = True
+            async for event in _review_agency(campaign_id, dm_msg):
+                if event["type"] == "message":
+                    dm_msg = event["message"]
+                    text = dm_msg["content"]
+                yield event
+            dm_rolls = [r for r in rolls.parse_tags(text) if r.kind == "roll"]
         if not dm_rolls:
             return
         for req in dm_rolls:
@@ -179,12 +249,59 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
             return  # the player has a roll to make before the story continues
 
 
+async def _review_agency(campaign_id: int, dm_msg: dict) -> AsyncIterator[dict]:
+    """Check the reply didn't decide anything for the player's character; rewrite it if it did."""
+    yield {"type": "status", "text": "Checking the DM left your choices to you…"}
+    try:
+        updated = await agency.review(campaign_id, dm_msg)
+    except ollama.OllamaError:
+        updated = None
+    if updated is not None:
+        yield {"type": "message", "message": updated}
+        if updated["data"].get("agency", {}).get("sheet_redone"):
+            yield {"type": "character", "character": db.get_campaign(campaign_id)["character"]}
+    yield {"type": "status", "text": ""}
+
+
+async def _referee(campaign_id: int) -> dict | None:
+    """Before the DM narrates the player's action, post a roll request if 5e calls for one."""
+    campaign = db.get_campaign(campaign_id)
+    history = db.list_messages(campaign_id)
+    num_ctx = int(db.get_settings()["num_ctx"])
+    # Store the state update on the player's message first, so the referee's request and the DM's
+    # request that may follow render the conversation identically (one cached prompt for both).
+    await prepare_request_async(campaign, history, num_ctx)
+    try:
+        ruling = await referee.rule(db.get_campaign(campaign_id), db.list_messages(campaign_id),
+                                    load_prompt_snapshot(campaign_id))
+    except ollama.OllamaError:
+        return None
+    if ruling is None:
+        return None
+    campaign = db.get_campaign(campaign_id)
+    text = referee.request_text(ruling, campaign.get("combat"))
+    msg = db.add_message(campaign_id, "dm", text, {"requests": referee.pending_requests(text), "referee": ruling})
+    if _apply_combat_tags(campaign, text, msg["id"]) is not None:  # an attack put its target on the tracker
+        msg = db.get_message(msg["id"])
+    return msg
+
+
 async def player_turn(campaign_id: int, text: str | None = None, resolve: dict | None = None) -> AsyncIterator[dict]:
     campaign = db.get_campaign(campaign_id)
     if campaign is None:
         raise TurnError("Campaign not found.")
     if text:
         yield {"type": "message", "message": db.add_message(campaign_id, "player", text)}
+        if db.get_settings().get("auto_checks", True) and referee.wants_check(text):
+            yield {"type": "status", "text": "Checking whether that needs a roll…"}
+            request = await _referee(campaign_id)
+            yield {"type": "status", "text": ""}
+            if request is not None:
+                yield {"type": "message", "message": request}
+                fight = db.get_campaign(campaign_id).get("combat")
+                if fight is not None and request["data"].get("combat_notes"):
+                    yield {"type": "combat", "combat": fight}
+                return  # the player rolls first; the DM narrates from the result
     if resolve:
         yield {"type": "message", "message": resolve_pending(campaign, int(resolve["message_id"]), int(resolve["index"]))}
     async for event in run_dm(campaign_id):

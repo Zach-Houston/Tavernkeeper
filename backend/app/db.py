@@ -24,6 +24,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "bookkeeper": True,
     "notebook": True,
     "audit": True,
+    "auto_checks": True,
+    "agency_check": True,
+    "embed_model": "nomic-embed-text",
 }
 
 SCHEMA = """
@@ -96,6 +99,33 @@ CREATE TABLE IF NOT EXISTS prompt_snapshots (
     created_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_prompt_snapshots_campaign ON prompt_snapshots(campaign_id, id);
+-- Where the hero is and the physical facts of every location visited (see scene.py).
+CREATE TABLE IF NOT EXISTS atlases (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id        INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    through_message_id INTEGER NOT NULL,
+    content            TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_atlases_campaign ON atlases(campaign_id, id);
+-- The combat tracker's state (JSON; see combat.py).
+CREATE TABLE IF NOT EXISTS encounters (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id        INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    through_message_id INTEGER NOT NULL,
+    content            TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_encounters_campaign ON encounters(campaign_id, id);
+-- Embedding vectors for semantic recall (see embed.py). ref is "message:<id>" or "codex:<name>".
+CREATE TABLE IF NOT EXISTS embeddings (
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    ref         TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    text_hash   TEXT NOT NULL,
+    vector      BLOB NOT NULL,
+    PRIMARY KEY (campaign_id, ref, model)
+);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -182,6 +212,8 @@ def get_campaign(campaign_id: int) -> dict | None:
         snap = latest_snapshot(table, campaign_id)
         campaign[key] = snap["content"] if snap else ""
         campaign[f"{key}_through"] = snap["through_message_id"] if snap else 0
+    combat = latest_snapshot("encounters", campaign_id)
+    campaign["combat"] = json.loads(combat["content"]) if combat else None
     return campaign
 
 
@@ -264,6 +296,39 @@ def update_message_data(message_id: int, data: dict) -> None:
         conn.execute("UPDATE messages SET data = ? WHERE id = ?", (json.dumps(data), message_id))
 
 
+def embedding_hashes(campaign_id: int, model: str) -> dict[str, str]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT ref, text_hash FROM embeddings WHERE campaign_id = ? AND model = ?", (campaign_id, model)
+        ).fetchall()
+    return {r["ref"]: r["text_hash"] for r in rows}
+
+
+def save_embeddings(campaign_id: int, model: str, rows: list[tuple[str, str, bytes]]) -> None:
+    with connect() as conn:
+        conn.executemany(
+            "INSERT INTO embeddings (campaign_id, ref, model, text_hash, vector) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(campaign_id, ref, model) DO UPDATE SET text_hash = excluded.text_hash, vector = excluded.vector",
+            [(campaign_id, ref, model, h, v) for ref, h, v in rows],
+        )
+
+
+def load_embeddings(campaign_id: int, model: str) -> list[tuple[str, bytes]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT ref, vector FROM embeddings WHERE campaign_id = ? AND model = ?", (campaign_id, model)
+        ).fetchall()
+    return [(r["ref"], r["vector"]) for r in rows]
+
+
+def update_message(message_id: int, content: str | None = None, data: dict | None = None) -> None:
+    with connect() as conn:
+        if content is not None:
+            conn.execute("UPDATE messages SET content = ? WHERE id = ?", (content, message_id))
+        if data is not None:
+            conn.execute("UPDATE messages SET data = ? WHERE id = ?", (json.dumps(data), message_id))
+
+
 def delete_messages_from(campaign_id: int, message_id: int) -> int:
     """Delete a message and everything after it (rewind the campaign to before it)."""
     with connect() as conn:
@@ -277,12 +342,12 @@ def delete_messages_from(campaign_id: int, message_id: int) -> int:
 # Both are versioned per campaign. Each row covers play up to through_message_id, so
 # rewinding before that message drops the row and falls back to the previous version.
 
-SNAPSHOT_TABLES = {"chronicles": "chronicle", "notebooks": "notebook", "codices": "codex", "audits": "audit"}
+SNAPSHOT_TABLES = {"chronicles": "chronicle", "notebooks": "notebook", "codices": "codex", "audits": "audit", "atlases": "atlas"}
 
 
 # Versioned like the others but internal: the DM prompt's state snapshot (JSON). Not loaded onto
 # the campaign, since it's large and only the prompt builder needs it.
-INTERNAL_SNAPSHOT_TABLES = ("prompt_snapshots",)
+INTERNAL_SNAPSHOT_TABLES = ("prompt_snapshots", "encounters")
 
 
 def _table(table: str) -> str:

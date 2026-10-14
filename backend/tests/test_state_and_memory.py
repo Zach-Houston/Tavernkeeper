@@ -82,7 +82,7 @@ def fake(monkeypatch):
     async def chat_stream(settings, messages, temperature=None, schema=None, stats=None):
         yield replies.pop(0)
 
-    async def chat(settings, messages, temperature=None):
+    async def chat(settings, messages, temperature=None, schema=None):
         summaries.append(messages)
         return "## Story so far\n- Rowan arrived in Briarhollow."
 

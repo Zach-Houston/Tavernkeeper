@@ -1,56 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-
-interface Entry {
-  name: string;
-  text: string;
-  source: string;
-}
-
-// Mirrors CODEX_SECTIONS and its heading hints in backend/app/notebook.py.
-const SECTIONS: { key: string; title: string; hints: string[]; empty: string }[] = [
-  { key: "people", title: "People", hints: ["people", "person", "npc", "character"], empty: "Nobody yet." },
-  { key: "places", title: "Places", hints: ["place", "location"], empty: "Nowhere yet." },
-  { key: "creatures", title: "Creatures", hints: ["creature", "monster", "beast", "bestiary"], empty: "No creatures yet." },
-  { key: "lore", title: "Lore", hints: ["lore", "history", "knowledge"], empty: "No lore yet." },
-];
-
-const SOURCE_RE = /\s*\(Source:\s*([\s\S]+?)\.?\)\s*$/i;
-
-function parseCodex(text: string): Record<string, Entry[]> {
-  const out: Record<string, Entry[]> = Object.fromEntries(SECTIONS.map((s) => [s.key, []]));
-  let section: string | null = null;
-  let last: Entry | null = null;
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (line.startsWith("#")) {
-      const title = line.replace(/^#+/, "").trim().toLowerCase();
-      section = SECTIONS.find((s) => s.hints.some((h) => title.includes(h)))?.key ?? null;
-      last = null;
-      continue;
-    }
-    if (!section) continue;
-    if (line.startsWith("-") || line.startsWith("*")) {
-      const body = line.slice(1).trim();
-      const colon = body.indexOf(":");
-      const name = (colon >= 0 ? body.slice(0, colon) : body).replace(/\*/g, "").trim();
-      last = { name, text: colon >= 0 ? body.slice(colon + 1).trim() : "", source: "" };
-      out[section].push(last);
-    } else if (last) {
-      last.text = `${last.text} ${line}`.trim();
-    }
-  }
-  for (const entries of Object.values(out)) {
-    for (const e of entries) {
-      const m = SOURCE_RE.exec(e.text);
-      if (m) {
-        e.source = m[1];
-        e.text = e.text.slice(0, m.index).trim();
-      }
-    }
-  }
-  return out;
-}
+import { CODEX_SECTIONS as SECTIONS, parseCodex, type CodexEntry as Entry } from "../codex";
 
 interface Props {
   name: string;

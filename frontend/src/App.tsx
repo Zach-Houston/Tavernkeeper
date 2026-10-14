@@ -54,6 +54,17 @@ export default function App() {
     setNavOpen(false);
   }, []);
 
+  /** Delete any campaign; if it's the open one, switch to the next most recent. */
+  const deleteCampaign = async (id: number) => {
+    await api.deleteCampaign(id);
+    const list = await refreshList();
+    if (current?.id === id) {
+      setCurrent(null);
+      writeLast(null);
+      if (list[0]) open(list[0].id);
+    }
+  };
+
   useEffect(() => {
     refreshStatus();
     const t = setInterval(refreshStatus, 15000);
@@ -184,11 +195,7 @@ export default function App() {
                 }}
                 onDelete={async () => {
                   if (!confirm(`Delete "${current.name}" and its entire history? This can't be undone.`)) return;
-                  await api.deleteCampaign(current.id);
-                  setCurrent(null);
-                  writeLast(null);
-                  const list = await refreshList();
-                  if (list[0]) open(list[0].id);
+                  await deleteCampaign(current.id);
                 }}
               />
             )}
@@ -209,7 +216,14 @@ export default function App() {
         />
       )}
       {dialog === "settings" && (
-        <SettingsDialog status={status} onClose={() => setDialog(null)} onSaved={refreshStatus} />
+        <SettingsDialog
+          status={status}
+          campaigns={campaigns}
+          currentId={current?.id ?? null}
+          onDeleteCampaign={deleteCampaign}
+          onClose={() => setDialog(null)}
+          onSaved={refreshStatus}
+        />
       )}
     </div>
   );

@@ -1,0 +1,105 @@
+[
+  {
+    "id": "hill-dwarf", "name": "Hill Dwarf", "race": "Dwarf",
+    "bonuses": {"constitution": 2, "wisdom": 1}, "speed": 25, "size": "Medium",
+    "languages": ["Common", "Dwarvish"],
+    "traits": [
+      "Darkvision: see in dim light within 60 ft. as if bright, and in darkness as if dim",
+      "Dwarven Resilience: advantage on saves against poison; resistance to poison damage",
+      "Dwarven Combat Training: proficient with battleaxe, handaxe, light hammer and warhammer",
+      "Stonecunning: double proficiency on History checks about the origin of stonework",
+      "Dwarven Toughness: +1 hit point maximum per level"
+    ],
+    "hp_per_level": 1
+  },
+  {
+    "id": "high-elf", "name": "High Elf", "race": "Elf",
+    "bonuses": {"dexterity": 2, "intelligence": 1}, "speed": 30, "size": "Medium",
+    "languages": ["Common", "Elvish"], "extra_languages": 1,
+    "skills": ["perception"],
+    "traits": [
+      "Darkvision: see in dim light within 60 ft. as if bright, and in darkness as if dim",
+      "Keen Senses: proficiency in Perception",
+      "Fey Ancestry: advantage on saves against being charmed; magic can't put you to sleep",
+      "Trance: 4 hours of meditation gives the benefit of a long rest's sleep",
+      "Elf Weapon Training: proficient with longsword, shortsword, shortbow and longbow",
+      "Cantrip: one wizard cantrip (Intelligence is the spellcasting ability)"
+    ],
+    "bonus_cantrip": {"from": "wizard", "ability": "intelligence"}
+  },
+  {
+    "id": "lightfoot-halfling", "name": "Lightfoot Halfling", "race": "Halfling",
+    "bonuses": {"dexterity": 2, "charisma": 1}, "speed": 25, "size": "Small",
+    "languages": ["Common", "Halfling"],
+    "traits": [
+      "Lucky: reroll a natural 1 on an attack roll, ability check or saving throw",
+      "Brave: advantage on saves against being frightened",
+      "Halfling Nimbleness: move through the space of any creature larger than you",
+      "Naturally Stealthy: can try to hide when obscured only by a creature at least one size larger"
+    ]
+  },
+  {
+    "id": "human", "name": "Human", "race": "Human",
+    "bonuses": {"strength": 1, "dexterity": 1, "constitution": 1, "intelligence": 1, "wisdom": 1, "charisma": 1},
+    "speed": 30, "size": "Medium",
+    "languages": ["Common"], "extra_languages": 1,
+    "traits": ["Versatile: +1 to every ability score"]
+  },
+  {
+    "id": "dragonborn", "name": "Dragonborn", "race": "Dragonborn",
+    "bonuses": {"strength": 2, "charisma": 1}, "speed": 30, "size": "Medium",
+    "languages": ["Common", "Draconic"],
+    "ancestry": true,
+    "traits": [
+      "Draconic Ancestry: your dragon type sets your breath weapon and resistance",
+      "Breath Weapon: action, 2d6 damage of your ancestry's type (DC 8 + CON modifier + proficiency, half on a success); once per short or long rest",
+      "Damage Resistance: resistance to your ancestry's damage type"
+    ]
+  },
+  {
+    "id": "rock-gnome", "name": "Rock Gnome", "race": "Gnome",
+    "bonuses": {"intelligence": 2, "constitution": 1}, "speed": 25, "size": "Small",
+    "languages": ["Common", "Gnomish"],
+    "traits": [
+      "Darkvision: see in dim light within 60 ft. as if bright, and in darkness as if dim",
+      "Gnome Cunning: advantage on Intelligence, Wisdom and Charisma saves against magic",
+      "Artificer's Lore: double proficiency on History checks about magic items, alchemy and technology",
+      "Tinker: can build tiny clockwork devices with tinker's tools"
+    ]
+  },
+  {
+    "id": "half-elf", "name": "Half-Elf", "race": "Half-Elf",
+    "bonuses": {"charisma": 2}, "choose_bonuses": 2, "speed": 30, "size": "Medium",
+    "languages": ["Common", "Elvish"], "extra_languages": 1,
+    "extra_skills": 2,
+    "traits": [
+      "Darkvision: see in dim light within 60 ft. as if bright, and in darkness as if dim",
+      "Fey Ancestry: advantage on saves against being charmed; magic can't put you to sleep",
+      "Skill Versatility: proficiency in two skills of your choice",
+      "Ability Score Increase: +1 to two abilities of your choice (besides Charisma)"
+    ]
+  },
+  {
+    "id": "half-orc", "name": "Half-Orc", "race": "Half-Orc",
+    "bonuses": {"strength": 2, "constitution": 1}, "speed": 30, "size": "Medium",
+    "languages": ["Common", "Orc"],
+    "skills": ["intimidation"],
+    "traits": [
+      "Darkvision: see in dim light within 60 ft. as if bright, and in darkness as if dim",
+      "Menacing: proficiency in Intimidation",
+      "Relentless Endurance: when reduced to 0 HP but not killed, drop to 1 HP instead; once per long rest",
+      "Savage Attacks: on a melee critical hit, roll one weapon damage die an extra time"
+    ]
+  },
+  {
+    "id": "tiefling", "name": "Tiefling", "race": "Tiefling",
+    "bonuses": {"charisma": 2, "intelligence": 1}, "speed": 30, "size": "Medium",
+    "languages": ["Common", "Infernal"],
+    "traits": [
+      "Darkvision: see in dim light within 60 ft. as if bright, and in darkness as if dim",
+      "Hellish Resistance: resistance to fire damage",
+      "Infernal Legacy: you know the Thaumaturgy cantrip (Charisma); at 3rd level, Hellish Rebuke once per long rest; at 5th, Darkness once per long rest"
+    ],
+    "granted_spells": ["thaumaturgy"]
+  }
+]

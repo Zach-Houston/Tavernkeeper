@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, streamGenerate } from "../api";
-import type { Campaign, Settings, Status, Template } from "../types";
+import type { Campaign, CampaignSummary, Settings, Status, Template } from "../types";
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   useEffect(() => {
@@ -179,12 +179,83 @@ const isLocalUrl = (url: string) => {
   }
 };
 
+function CampaignManager({
+  campaigns,
+  currentId,
+  onDelete,
+}: {
+  campaigns: CampaignSummary[];
+  currentId: number | null;
+  onDelete: (id: number) => Promise<void>;
+}) {
+  const [confirming, setConfirming] = useState<number | null>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  return (
+    <section className="manage">
+      <h4>Campaigns</h4>
+      <small className="muted">Deleting removes the campaign and its entire history. This can't be undone.</small>
+      {campaigns.length === 0 && <p className="muted small">No campaigns yet.</p>}
+      <ul className="manage-list">
+        {campaigns.map((c) => (
+          <li key={c.id}>
+            <div className="manage-info">
+              <strong>
+                {c.name}
+                {c.id === currentId && <span className="badge">open</span>}
+              </strong>
+              <span className="muted small">
+                {c.character_summary} · {c.message_count} message{c.message_count === 1 ? "" : "s"}
+              </span>
+            </div>
+            {confirming === c.id ? (
+              <div className="manage-confirm">
+                <button onClick={() => setConfirming(null)} disabled={deleting === c.id}>Keep</button>
+                <button
+                  className="danger"
+                  disabled={deleting === c.id}
+                  onClick={async () => {
+                    setDeleting(c.id);
+                    setError(null);
+                    try {
+                      await onDelete(c.id);
+                      setConfirming(null);
+                    } catch (e) {
+                      setError(String((e as Error).message));
+                    } finally {
+                      setDeleting(null);
+                    }
+                  }}
+                >
+                  {deleting === c.id ? "Deleting…" : "Delete for good"}
+                </button>
+              </div>
+            ) : (
+              <button className="danger-link" onClick={() => setConfirming(c.id)} aria-label={`Delete ${c.name}`}>
+                Delete
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {error && <div className="error-banner">{error}</div>}
+    </section>
+  );
+}
+
 export function SettingsDialog({
   status,
+  campaigns,
+  currentId,
+  onDeleteCampaign,
   onClose,
   onSaved,
 }: {
   status: Status | null;
+  campaigns: CampaignSummary[];
+  currentId: number | null;
+  onDeleteCampaign: (id: number) => Promise<void>;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -244,6 +315,26 @@ export function SettingsDialog({
         Let the model think before answering (slower, sometimes smarter)
       </label>
       <label className="check">
+        <input type="checkbox" checked={s.auto_checks ?? true} onChange={(e) => setS({ ...s, auto_checks: e.target.checked })} />
+        Ask for rolls: before the DM answers, check whether your action needs an ability check (about a second)
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={s.agency_check ?? true} onChange={(e) => setS({ ...s, agency_check: e.target.checked })} />
+        Protect your choices: check every reply and rewrite it if the DM decided something for your character
+      </label>
+      <label>
+        Embedding model for memory search
+        <small className="muted">
+          Finds earlier moments and codex entries by meaning, not just matching words. Install it once with
+          {" "}<code>ollama pull {s.embed_model || "nomic-embed-text"}</code>; until then, keyword search is used.
+        </small>
+        <input value={s.embed_model ?? ""} placeholder="nomic-embed-text" onChange={(e) => setS({ ...s, embed_model: e.target.value })} />
+        {status?.embed_available === false && s.embed_model && (
+          <small className="warn">{s.embed_model} isn't installed, so memory search uses keywords only.</small>
+        )}
+        {status?.embed_available && <small className="muted">Installed and in use.</small>}
+      </label>
+      <label className="check">
         <input type="checkbox" checked={s.bookkeeper} onChange={(e) => setS({ ...s, bookkeeper: e.target.checked })} />
         Bookkeeper: after each turn, catch item and gold changes the DM forgot to tag (a few seconds)
       </label>
@@ -273,6 +364,7 @@ export function SettingsDialog({
           Save
         </button>
       </div>
+      <CampaignManager campaigns={campaigns} currentId={currentId} onDelete={onDeleteCampaign} />
     </Modal>
   );
 }

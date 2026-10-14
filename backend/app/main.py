@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import consistency, content, db, engine, generator, memory, notebook, ollama, prompts, rolls
+from . import builder, consistency, content, db, embed, engine, generator, memory, notebook, ollama, prompts, rolls
 from .character import Character
 from .dice import DiceError
 
@@ -54,10 +54,12 @@ async def status() -> dict:
         reachable = True
     except httpx.HTTPError:
         models, reachable = [], False
+    embed_base = (settings.get("embed_model") or "").split(":")[0]
     return {
         "ollama": reachable,
         "models": models,
         "model_available": settings["model"] in models,
+        "embed_available": bool(embed_base) and any(m.split(":")[0] == embed_base for m in models),
         "settings": settings,
     }
 
@@ -71,6 +73,9 @@ class SettingsIn(BaseModel):
     bookkeeper: bool | None = None
     notebook: bool | None = None
     audit: bool | None = None
+    auto_checks: bool | None = None
+    agency_check: bool | None = None
+    embed_model: str | None = Field(None, max_length=200)
 
 
 @app.get("/api/settings")
@@ -80,6 +85,7 @@ def get_settings() -> dict:
 
 @app.put("/api/settings")
 def put_settings(body: SettingsIn) -> dict:
+    embed.forget_availability()  # the embedding model or Ollama URL may have changed
     return db.update_settings(body.model_dump(exclude_none=True))
 
 
@@ -109,6 +115,21 @@ def create_campaign(body: CampaignCreate) -> dict:
     if body.name and body.name.strip():
         fields["name"] = body.name.strip()
     return db.create_campaign(fields)
+
+
+@app.get("/api/srd/creation")
+def creation_data() -> dict:
+    """Races, classes, spells and rules the character creation wizard offers."""
+    return builder.creation_data()
+
+
+@app.post("/api/character/build")
+def build_character(body: builder.BuildIn) -> dict:
+    """Validate the wizard's choices and return the finished level 1 sheet (not saved)."""
+    try:
+        return builder.build(body).dump()
+    except builder.BuildError as e:
+        raise HTTPException(400, str(e))
 
 
 class GenerateIn(BaseModel):
@@ -147,6 +168,7 @@ class CampaignPatch(BaseModel):
     chronicle: str | None = None
     notebook: str | None = None
     codex: str | None = None
+    atlas: str | None = None
     monsters: list[str] | None = None
     character: Character | None = None
 
@@ -278,6 +300,8 @@ def _stream(campaign_id: int, events: AsyncIterator[dict]) -> StreamingResponse:
             engine.run_in_background(campaign_id, notebook.update(campaign_id, start_id))
             # Every ten DM turns (or after the chronicle condenses), check memory for contradictions.
             engine.run_in_background(campaign_id, consistency.maybe_run(campaign_id))
+            # Embed new messages and codex entries for semantic recall (no-op without an embedding model).
+            engine.run_in_background(campaign_id, embed.index_campaign(campaign_id))
             yield line({"type": "done"})
 
     return StreamingResponse(body(), media_type="application/x-ndjson")

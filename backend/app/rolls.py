@@ -27,8 +27,8 @@ from .character import (
     skill_modifier,
 )
 
-TAG_RE = re.compile(r"\[\[\s*(roll|check|save|attack)\b\s*(.*?)\]\]", re.IGNORECASE | re.DOTALL)
-PLAYER_KINDS = ("check", "save", "attack")
+TAG_RE = re.compile(r"\[\[\s*(roll|check|save|attack|contest)\b\s*(.*?)\]\]", re.IGNORECASE | re.DOTALL)
+PLAYER_KINDS = ("check", "save", "attack", "contest")
 
 _DC_RE = re.compile(r"^(?P<target>.*?)\s*(?:\bDC\s*(?P<dc>\d+))(?P<rest>.*)$", re.IGNORECASE)
 _AC_RE = re.compile(r"^(?P<target>.*?)\s*(?:\bvs\.?\s*)?\bAC\s*(?P<ac>\d+)(?P<rest>.*)$", re.IGNORECASE)
@@ -46,9 +46,17 @@ class RollRequest:
     dc: int | None = None
     ac: int | None = None
     mode: str = "normal"  # normal | advantage | disadvantage
+    foe: str = ""  # attack target on the combat tracker, e.g. "Goblin 2"
+    opponent: str = ""  # contest: who the hero is up against and their skill, e.g. "Guard Athletics"
+    opponent_bonus: int = 0  # contest: the opponent's modifier
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "RollRequest":
+        """Rebuild a stored request; requests saved by older versions lack newer fields."""
+        return cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})
 
 
 def _mode(text: str) -> str:
@@ -84,13 +92,26 @@ def parse_tags(text: str) -> list[RollRequest]:
             req.dc = int(dm.group("dc")) if dm else None
             req.mode = _mode(target + " " + rest)
             req.target = _strip_mode(target)
-        else:  # attack
+        elif kind == "contest":  # "Athletics/Acrobatics vs Guard Athletics +1"
+            parts = re.split(r"\s+(?:vs\.?|against)\s+", body, maxsplit=1, flags=re.IGNORECASE)
+            if len(parts) != 2:
+                continue
+            req.mode = _mode(parts[0])
+            req.target = _strip_mode(parts[0])
+            om = re.match(r"^(.*?)\s*([+-]\s*\d+)?\s*$", parts[1])
+            req.opponent = om.group(1).strip() if om else parts[1].strip()
+            req.opponent_bonus = int(om.group(2).replace(" ", "")) if om and om.group(2) else 0
+        else:  # attack: "Longsword AC 13", "Longsword vs AC 13" or "Longsword vs Goblin 2"
             am = _AC_RE.match(body)
             target = am.group("target") if am else body
             rest = am.group("rest") if am else ""
             req.ac = int(am.group("ac")) if am else None
             req.mode = _mode(target + " " + rest)
-            req.target = _strip_mode(target)
+            target = _strip_mode(target)
+            req.target = target
+            parts = re.split(r"\s+(?:vs\.?|against|at)\s+", target, maxsplit=1, flags=re.IGNORECASE)
+            if am is None and len(parts) == 2:
+                req.target, req.foe = parts[0].strip(), parts[1].strip()
         requests.append(req)
     return requests
 
@@ -113,6 +134,12 @@ def _check_target(c: Character, target: str) -> tuple[str, int]:
     if ability:
         return ability.title(), ability_mod(score(c, ability))
     return (target.strip() or "Ability").title(), 0
+
+
+def _best_option(c: Character, target: str) -> tuple[str, int]:
+    """For "Athletics/Acrobatics" or "Athletics or Acrobatics", the option with the better modifier."""
+    options = [o for o in re.split(r"\s*/\s*|\s+or\s+", target, flags=re.IGNORECASE) if o.strip()]
+    return max((_check_target(c, o) for o in options or [target]), key=lambda lm: lm[1])
 
 
 def resolve_player(req: RollRequest, c: Character, rng: random.Random | None = None) -> dict:
@@ -144,6 +171,17 @@ def resolve_player(req: RollRequest, c: Character, rng: random.Random | None = N
             result.update(label=f"{ability.title()} saving throw", roll=r.to_dict(), total=r.total, natural=r.natural)
             if req.dc is not None:
                 result["success"] = r.total >= req.dc
+
+    elif req.kind == "contest":
+        label, mod = _best_option(c, req.target)
+        r = dice.roll(dice.with_modifier(_d20(req.mode), mod), rng)
+        theirs = dice.roll(dice.with_modifier("1d20", req.opponent_bonus), rng)
+        result.update(label=f"{label} contest", roll=r.to_dict(), total=r.total, natural=r.natural,
+                      opponent=req.opponent, opponent_roll=theirs.to_dict(), opponent_total=theirs.total)
+        if r.total != theirs.total:
+            result["success"] = r.total > theirs.total
+        else:
+            result["note"] = "Tie: the situation stays as it was"
 
     elif req.kind == "attack":
         attack = find_attack(c, req.target)
@@ -210,6 +248,10 @@ def summarize(name: str, res: dict, mode_note: str = "") -> str:
         if res.get("damage"):
             d = res["damage"]
             text += f", {d['total']} {d['type']} damage [{d['roll']['breakdown']}]".replace("  ", " ")
+    elif res.get("kind") == "contest":
+        text += f" vs {res['opponent']} {res['opponent_total']} [{res['opponent_roll']['breakdown']}]"
+        if "success" in res:
+            text += f": {name.upper() if res['success'] else res['opponent'].upper()} WINS"
     elif res.get("dc") is not None:
         text += f" vs DC {res['dc']}: {'SUCCESS' if res.get('success') else 'FAILURE'}"
     if res.get("note"):
@@ -229,7 +271,13 @@ def describe_request(req: dict, c: Character) -> str:
             return "Death saving throw"
         ability = resolve_ability(req.get("target", "")) or "strength"
         return f"{ability.title()} save ({fmt_mod(save_modifier(c, ability))}{adv})"
+    if kind == "contest":
+        label, mod = _best_option(c, req.get("target", ""))
+        who = re.sub(r"\s+(athletics|acrobatics|stealth|perception|insight|deception|persuasion|intimidation|strength|dexterity)$",
+                     "", req.get("opponent", ""), flags=re.IGNORECASE)
+        return f"{label} contest vs {who or 'them'} ({fmt_mod(mod)}{adv})"
     attack = find_attack(c, req.get("target", ""))
+    foe = f" on {req['foe']}" if req.get("foe") else ""
     if attack:
-        return f"{attack.name} attack ({fmt_mod(attack.to_hit)}{adv})"
-    return f"Unarmed strike{adv}"
+        return f"{attack.name} attack{foe} ({fmt_mod(attack.to_hit)}{adv})"
+    return f"Unarmed strike{foe}{adv}"

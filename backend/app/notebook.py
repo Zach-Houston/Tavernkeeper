@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import bookkeeper, db, ollama, rolls, state
+from . import bookkeeper, db, ollama, rolls, scene, state
 from .character import Character
 
 _SOURCE_SUFFIX = re.compile(r"(\s*\(Source:[^)]*\))+\s*$", re.IGNORECASE)
@@ -92,8 +92,10 @@ UPDATE_SCHEMA = {
         },
         "codex": {"type": "array", "items": _entry_schema(CODEX_SECTIONS, {"source": {"type": "string"}})},
         "sheet_tags": {"type": "array", "items": {"type": "string"}},
+        **scene.SCHEMA_PROPS,
     },
-    "required": ["time", "npcs_in_scene", "minds", "upserts", "removals", "codex", "sheet_tags"],
+    "required": ["time", "npcs_in_scene", "minds", "upserts", "removals", "codex", "sheet_tags",
+                 *scene.SCHEMA_PROPS],
 }
 
 KEEPER = """\
@@ -346,13 +348,16 @@ async def update(campaign_id: int, after_message_id: int) -> bool:
     name = character.name
     nb = parse(campaign["notebook"])
     codex = parse_codex(campaign["codex"])
-    applied = [c["text"] for m in dm_turn for c in m["data"].get("changes", []) if c.get("ok")]
+    atlas = scene.parse(campaign.get("atlas") or "")
+    applied =[c["text"] for m in dm_turn for c in m["data"].get("changes", []) if c.get("ok")]
     task = (
         "[A task from the app, not part of the story. Don't continue the narration; answer only "
         "with the JSON requested.]\n\n"
         + KEEPER.format(name=name) + "\n\n" + bookkeeper.RULES.format(name=name) + "\n\n"
+        + scene.KEEPER_RULES.format(name=name) + "\n\n"
         f"Current notebook:\n{render(nb)}\n\n"
         f"Current codex ({name}'s knowledge):\n{render_codex(codex) or '(empty)'}\n\n"
+        f"Current scene and locations:\n{scene.render(atlas) or '(nothing recorded yet)'}\n\n"
         f"{name}'s sheet now (already includes applied changes):\n{bookkeeper.sheet_line(character)}\n"
         f"Already applied to the sheet: {'; '.join(applied) or 'nothing'}\n\n"
         f"Latest exchange (the end of the conversation above):\n{_exchange(context + turn, name)}"
@@ -381,5 +386,8 @@ async def update(campaign_id: int, after_message_id: int) -> bool:
             changed = True
         if apply_codex(codex, updates):
             db.add_snapshot("codices", campaign_id, through, render_codex(codex))
+            changed = True
+        if scene.apply(atlas, updates):
+            db.add_snapshot("atlases", campaign_id, through, scene.render(atlas))
             changed = True
     return changed

@@ -1,0 +1,40 @@
+{
+  "weapons": {
+    "club": {"name": "Club", "damage": "1d4", "type": "bludgeoning", "props": ["light"]},
+    "dagger": {"name": "Dagger", "damage": "1d4", "type": "piercing", "props": ["finesse", "light", "thrown"], "range": "20/60"},
+    "greatclub": {"name": "Greatclub", "damage": "1d8", "type": "bludgeoning", "props": ["two-handed"]},
+    "handaxe": {"name": "Handaxe", "damage": "1d6", "type": "slashing", "props": ["light", "thrown"], "range": "20/60"},
+    "javelin": {"name": "Javelin", "damage": "1d6", "type": "piercing", "props": ["thrown"], "range": "30/120"},
+    "mace": {"name": "Mace", "damage": "1d6", "type": "bludgeoning", "props": []},
+    "quarterstaff": {"name": "Quarterstaff", "damage": "1d6", "type": "bludgeoning", "props": ["versatile"]},
+    "scimitar": {"name": "Scimitar", "damage": "1d6", "type": "slashing", "props": ["finesse", "light"]},
+    "spear": {"name": "Spear", "damage": "1d6", "type": "piercing", "props": ["thrown", "versatile"], "range": "20/60"},
+    "light-crossbow": {"name": "Light crossbow", "damage": "1d8", "type": "piercing", "props": ["ranged", "loading", "two-handed"], "range": "80/320"},
+    "dart": {"name": "Dart", "damage": "1d4", "type": "piercing", "props": ["finesse", "thrown"], "range": "20/60"},
+    "shortbow": {"name": "Shortbow", "damage": "1d6", "type": "piercing", "props": ["ranged", "two-handed"], "range": "80/320"},
+    "battleaxe": {"name": "Battleaxe", "damage": "1d8", "type": "slashing", "props": ["versatile"]},
+    "greataxe": {"name": "Greataxe", "damage": "1d12", "type": "slashing", "props": ["heavy", "two-handed"]},
+    "greatsword": {"name": "Greatsword", "damage": "2d6", "type": "slashing", "props": ["heavy", "two-handed"]},
+    "longsword": {"name": "Longsword", "damage": "1d8", "type": "slashing", "props": ["versatile"]},
+    "rapier": {"name": "Rapier", "damage": "1d8", "type": "piercing", "props": ["finesse"]},
+    "shortsword": {"name": "Shortsword", "damage": "1d6", "type": "piercing", "props": ["finesse", "light"]},
+    "warhammer": {"name": "Warhammer", "damage": "1d8", "type": "bludgeoning", "props": ["versatile"]},
+    "longbow": {"name": "Longbow", "damage": "1d8", "type": "piercing", "props": ["ranged", "heavy", "two-handed"], "range": "150/600"}
+  },
+  "armor": {
+    "leather": {"name": "Leather armor", "base": 11, "dex_cap": null},
+    "studded-leather": {"name": "Studded leather armor", "base": 12, "dex_cap": null},
+    "hide": {"name": "Hide armor", "base": 12, "dex_cap": 2},
+    "chain-shirt": {"name": "Chain shirt", "base": 13, "dex_cap": 2},
+    "scale-mail": {"name": "Scale mail", "base": 14, "dex_cap": 2},
+    "chain-mail": {"name": "Chain mail", "base": 16, "dex_cap": 0}
+  },
+  "packs": {
+    "burglar": ["Backpack", "Ball bearings (1,000)", "String (10 ft.)", "Bell", "Candles (5)", "Crowbar", "Hammer", "Pitons (10)", "Hooded lantern", "Oil flasks (2)", "Rations (5 days)", "Tinderbox", "Waterskin", "Hempen rope (50 ft.)"],
+    "diplomat": ["Chest", "Map or scroll cases (2)", "Fine clothes", "Ink bottle", "Ink pen", "Lamp", "Oil flasks (2)", "Paper (5 sheets)", "Perfume vial", "Sealing wax", "Soap"],
+    "dungeoneer": ["Backpack", "Crowbar", "Hammer", "Pitons (10)", "Torches (10)", "Tinderbox", "Rations (10 days)", "Waterskin", "Hempen rope (50 ft.)"],
+    "explorer": ["Backpack", "Bedroll", "Mess kit", "Tinderbox", "Torches (10)", "Rations (10 days)", "Waterskin", "Hempen rope (50 ft.)"],
+    "priest": ["Backpack", "Blanket", "Candles (10)", "Tinderbox", "Alms box", "Incense blocks (2)", "Censer", "Vestments", "Rations (2 days)", "Waterskin"],
+    "scholar": ["Backpack", "Book of lore", "Ink bottle", "Ink pen", "Parchment (10 sheets)", "Little bag of sand", "Small knife"]
+  }
+}

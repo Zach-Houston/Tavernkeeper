@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { CharacterWizard } from "./CharacterWizard";
 import { ABILITIES, SKILLS, type Ability, type Attack, type Character } from "../types";
 
 const CONDITIONS = [
@@ -34,6 +35,7 @@ interface Props {
 
 export function CharacterPanel({ character, onSave }: Props) {
   const [editing, setEditing] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [amount, setAmount] = useState("");
   const c = character;
 
@@ -86,8 +88,21 @@ export function CharacterPanel({ character, onSave }: Props) {
             {c.level < 20 && ` / ${XP_THRESHOLDS[c.level - 1].toLocaleString()} for level ${c.level + 1}`}
           </div>
         </div>
-        <button className="link" onClick={() => setEditing(true)}>Edit</button>
+        <div className="sheet-actions">
+          <button className="link" onClick={() => setEditing(true)}>Edit</button>
+          <button className="link" onClick={() => setCreating(true)} title="Build a new level 1 character step by step">New…</button>
+        </div>
       </div>
+      {creating && (
+        <CharacterWizard
+          onClose={() => setCreating(false)}
+          onDone={async (next) => {
+            if (!confirm(`Replace ${c.name} with ${next.name} in this campaign?`)) return;
+            await onSave(next);
+            setCreating(false);
+          }}
+        />
+      )}
 
       <div className="vitals">
         <div className="vital"><span>AC</span><strong>{c.ac}</strong></div>
