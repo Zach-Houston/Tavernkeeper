@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from .character import Character
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("AIDND_DATA_DIR", REPO_ROOT / "data"))
 
@@ -139,6 +141,8 @@ def _campaign(row: sqlite3.Row) -> dict:
     d = dict(row)
     for f in CAMPAIGN_JSON_FIELDS:
         d[f] = json.loads(d[f])
+    # Characters saved by older versions lack newer fields (like xp); fill in the defaults.
+    d["character"] = Character.model_validate(d["character"]).dump()
     return d
 
 

@@ -326,4 +326,5 @@ if DIST.exists():
         file = (DIST / path).resolve()
         if path and file.is_file() and DIST in file.parents:
             return FileResponse(file)
-        return FileResponse(DIST / "index.html")
+        # Never cache the page itself: after a rebuild it must point at the new hashed bundle.
+        return FileResponse(DIST / "index.html", headers={"Cache-Control": "no-cache"})

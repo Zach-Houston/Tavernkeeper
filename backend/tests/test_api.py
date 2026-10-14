@@ -143,3 +143,12 @@ def test_cut_after_tags():
     assert engine._cut_after_tags("a [[roll 1d6 | x]] [[roll 1d4 | y]]") == ("a [[roll 1d6 | x]] [[roll 1d4 | y]]", False)
     assert engine._cut_after_tags("a [[roll 1d6 | x]] [") == ("a [[roll 1d6 | x]] [", False)
     assert engine._cut_after_tags("a [[roll 1d6 | x]] It hits.") == ("a [[roll 1d6 | x]]", True)
+
+
+def test_old_saves_get_new_character_fields(client):
+    # Characters saved before fields like xp existed must still load with defaults.
+    c = new_campaign(client)
+    old = {k: v for k, v in c["character"].items() if k not in ("xp", "gold", "conditions")}
+    db.update_campaign(c["id"], {"character": old})
+    loaded = client.get(f"/api/campaigns/{c['id']}").json()["character"]
+    assert loaded["xp"] == 0 and loaded["gold"] == 0 and loaded["conditions"] == []

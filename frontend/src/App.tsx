@@ -5,6 +5,7 @@ import { CharacterPanel } from "./components/CharacterPanel";
 import { CodexPanel } from "./components/CodexPanel";
 import { ChatView } from "./components/ChatView";
 import { NewCampaignDialog, SettingsDialog } from "./components/Dialogs";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import type { Campaign, CampaignSummary, Character, Status } from "./types";
 
 const LAST_KEY = "aidnd.lastCampaign";
@@ -116,17 +117,18 @@ export default function App() {
           )}
         </header>
         {current ? (
-          <ChatView
-            key={current.id}
-            campaign={current}
-            ready={ready}
-            onActivity={async () => {
-              refreshList();
-              const fresh = await api.campaign(current.id);
-              setCurrent((c) => (c?.id === fresh.id ? fresh : c));
-            }}
-            onCharacter={(character) => setCurrent((c) => (c ? { ...c, character } : c))}
-          />
+          <ErrorBoundary key={current.id} label="story view">
+            <ChatView
+              campaign={current}
+              ready={ready}
+              onActivity={async () => {
+                refreshList();
+                const fresh = await api.campaign(current.id);
+                setCurrent((c) => (c?.id === fresh.id ? fresh : c));
+              }}
+              onCharacter={(character) => setCurrent((c) => (c ? { ...c, character } : c))}
+            />
+          </ErrorBoundary>
         ) : (
           <div className="chat-empty">
             <h2>Welcome, Dungeon Delver</h2>
@@ -157,6 +159,7 @@ export default function App() {
             <button className="link only-narrow close" onClick={() => setPanelOpen(false)}>✕</button>
           </div>
           <div className="panel-body">
+            <ErrorBoundary key={`${current.id}:${tab}`} label={`${tab} panel`}>
             {tab === "character" ? (
               <CharacterPanel character={current.character} onSave={saveCharacter} />
             ) : tab === "codex" ? (
@@ -189,6 +192,7 @@ export default function App() {
                 }}
               />
             )}
+            </ErrorBoundary>
           </div>
         </aside>
       )}

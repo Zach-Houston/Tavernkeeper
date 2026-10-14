@@ -333,3 +333,5 @@ textarea { resize: vertical; }
 .audit-issues { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .audit-issues li { display: flex; flex-direction: column; gap: 2px; background: var(--surface-2); border-radius: 6px; padding: 6px 8px; }
 .audit-issues li.skipped { opacity: 0.6; }
+
+.panel-error { margin: 16px; display: flex; flex-direction: column; gap: 4px; }

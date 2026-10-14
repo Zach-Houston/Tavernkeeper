@@ -82,7 +82,7 @@ export function CharacterPanel({ character, onSave }: Props) {
             {c.background && ` · ${c.background}`}
           </div>
           <div className="muted small">
-            {c.xp.toLocaleString()} XP
+            {(c.xp ?? 0).toLocaleString()} XP
             {c.level < 20 && ` / ${XP_THRESHOLDS[c.level - 1].toLocaleString()} for level ${c.level + 1}`}
           </div>
         </div>
@@ -184,7 +184,7 @@ export function CharacterPanel({ character, onSave }: Props) {
           <ul className="plain">{c.spells.map((f, i) => <li key={i}>{f}</li>)}</ul>
         </>
       )}
-      <h4>Inventory · {+c.gold.toFixed(2)} gp</h4>
+      <h4>Inventory · {+(c.gold ?? 0).toFixed(2)} gp</h4>
       <ul className="plain">{c.inventory.map((f, i) => <li key={i}>{f}</li>)}</ul>
       {c.languages.length > 0 && <p className="muted">Languages: {c.languages.join(", ")}</p>}
       {c.backstory && (
