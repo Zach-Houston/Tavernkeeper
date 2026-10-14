@@ -41,6 +41,7 @@ class Character(BaseModel):
     race: str = "Human"
     char_class: str = Field("Fighter", alias="class")
     level: int = Field(1, ge=1, le=20)
+    xp: int = 0
     background: str = ""
     alignment: str = ""
     abilities: dict[str, int] = Field(
@@ -62,7 +63,7 @@ class Character(BaseModel):
     features: list[str] = Field(default_factory=list)
     spells: list[str] = Field(default_factory=list)
     inventory: list[str] = Field(default_factory=list)
-    gold: int = 0
+    gold: float = 0
     languages: list[str] = Field(default_factory=lambda: ["Common"])
     conditions: list[str] = Field(default_factory=list)
     backstory: str = ""
@@ -71,6 +72,21 @@ class Character(BaseModel):
 
     def dump(self) -> dict:
         return self.model_dump(by_alias=True)
+
+
+# XP needed to reach levels 2..20.
+XP_THRESHOLDS = [
+    300, 900, 2700, 6500, 14000, 23000, 34000, 48000, 64000, 85000,
+    100000, 120000, 140000, 165000, 195000, 225000, 265000, 305000, 355000,
+]
+
+
+def xp_for_next_level(level: int) -> int | None:
+    return XP_THRESHOLDS[level - 1] if level < 20 else None
+
+
+def fmt_gold(gold: float) -> str:
+    return f"{gold:g} gp"
 
 
 def ability_mod(score: int) -> int:
@@ -148,7 +164,8 @@ def sheet_summary(c: Character) -> str:
     ) or "none"
     lines = [
         f"{c.name}: level {c.level} {c.race} {c.char_class}"
-        + (f", {c.background} background" if c.background else ""),
+        + (f", {c.background} background" if c.background else "")
+        + f" | XP {c.xp}" + (f"/{xp_for_next_level(c.level)}" if xp_for_next_level(c.level) else ""),
         f"HP {c.hp}/{c.max_hp}" + (f" (+{c.temp_hp} temp)" if c.temp_hp else "")
         + f" | AC {c.ac} | Speed {c.speed} ft. | Proficiency bonus {fmt_mod(proficiency_bonus(c.level))}",
         abil,
@@ -162,7 +179,8 @@ def sheet_summary(c: Character) -> str:
     if c.spells:
         lines.append("Spells: " + "; ".join(c.spells))
     if c.inventory:
-        lines.append("Inventory: " + ", ".join(c.inventory) + f" | {c.gold} gp")
+        lines.append("Inventory: " + ", ".join(c.inventory))
+    lines.append(f"Money: {fmt_gold(c.gold)}")
     if c.conditions:
         lines.append("Current conditions: " + ", ".join(c.conditions))
     if c.backstory:

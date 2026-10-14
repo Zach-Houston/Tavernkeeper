@@ -19,6 +19,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "temperature": 0.8,
     "num_ctx": 32768,
     "think": False,
+    "bookkeeper": True,
 }
 
 SCHEMA = """
@@ -45,6 +46,16 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_campaign ON messages(campaign_id, id);
+-- Automatic summaries of older play. Each row is a snapshot covering every message up to
+-- through_message_id, so rewinding past a summary falls back to the previous snapshot.
+CREATE TABLE IF NOT EXISTS chronicles (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id        INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    through_message_id INTEGER NOT NULL,
+    content            TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chronicles_campaign ON chronicles(campaign_id, id);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -122,7 +133,13 @@ def list_campaigns() -> list[dict]:
 def get_campaign(campaign_id: int) -> dict | None:
     with connect() as conn:
         row = conn.execute("SELECT * FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
-    return _campaign(row) if row else None
+    if not row:
+        return None
+    campaign = _campaign(row)
+    chron = latest_chronicle(campaign_id)
+    campaign["chronicle"] = chron["content"] if chron else ""
+    campaign["chronicle_through"] = chron["through_message_id"] if chron else 0
+    return campaign
 
 
 def create_campaign(fields: dict) -> dict:
@@ -208,6 +225,43 @@ def delete_messages_from(campaign_id: int, message_id: int) -> int:
             "DELETE FROM messages WHERE campaign_id = ? AND id >= ?", (campaign_id, message_id)
         )
     return cur.rowcount
+
+
+# --- chronicles ----------------------------------------------------------------
+
+def latest_chronicle(campaign_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM chronicles WHERE campaign_id = ? ORDER BY id DESC LIMIT 1", (campaign_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def add_chronicle(campaign_id: int, through_message_id: int, content: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO chronicles (campaign_id, through_message_id, content, created_at) VALUES (?, ?, ?, ?)",
+            (campaign_id, through_message_id, content, _now()),
+        )
+
+
+def set_chronicle_text(campaign_id: int, content: str) -> None:
+    """Edit the current chronicle in place (or start one if none exists yet)."""
+    chron = latest_chronicle(campaign_id)
+    if chron is None:
+        add_chronicle(campaign_id, 0, content)
+        return
+    with connect() as conn:
+        conn.execute("UPDATE chronicles SET content = ? WHERE id = ?", (content, chron["id"]))
+
+
+def delete_chronicles_from(campaign_id: int, message_id: int) -> None:
+    """Drop snapshots that summarize messages being deleted (rewinding before them)."""
+    with connect() as conn:
+        conn.execute(
+            "DELETE FROM chronicles WHERE campaign_id = ? AND through_message_id >= ?",
+            (campaign_id, message_id),
+        )
 
 
 # --- settings ----------------------------------------------------------------

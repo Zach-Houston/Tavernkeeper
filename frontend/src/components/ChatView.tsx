@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, streamTurn } from "../api";
-import type { Campaign, Message, TurnEvent } from "../types";
+import type { Campaign, Character, Message, TurnEvent } from "../types";
 import { Narration } from "./Narration";
 import { RollCard } from "./RollCard";
 
@@ -10,13 +10,15 @@ interface Props {
   campaign: Campaign;
   ready: boolean;
   onActivity: () => void;
+  onCharacter: (c: Character) => void;
 }
 
-export function ChatView({ campaign, ready, onActivity }: Props) {
+export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [streaming, setStreaming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [memoryBusy, setMemoryBusy] = useState(false);
   const [input, setInput] = useState("");
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -57,6 +59,10 @@ export function ChatView({ campaign, ready, onActivity }: Props) {
     else if (e.type === "message") {
       if (e.message.role === "dm") setStreaming(null);
       setMessages((ms) => [...ms.filter((m) => m.id !== e.message.id), e.message]);
+    } else if (e.type === "character") onCharacter(e.character);
+    else if (e.type === "memory") {
+      setMemoryBusy(e.status === "working");
+      if (e.status === "error" && e.error) setError(e.error);
     } else if (e.type === "error") setError(e.error);
   };
 
@@ -72,6 +78,7 @@ export function ChatView({ campaign, ready, onActivity }: Props) {
       if ((e as Error).name !== "AbortError") setError(String((e as Error).message));
     } finally {
       setBusy(false);
+      setMemoryBusy(false);
       setStreaming(null);
       abortRef.current = null;
       await load();
@@ -133,6 +140,15 @@ export function ChatView({ campaign, ready, onActivity }: Props) {
           {messages.map((m) => (
             <div key={m.id} className={`msg msg-${m.role}`}>
               {m.role === "dm" && <Narration text={m.content} />}
+              {m.role === "dm" && !!m.data.changes?.length && (
+                <div className="changes">
+                  {m.data.changes.map((c, i) => (
+                    <span key={i} className={`change change-${c.kind.replace(/\s+/g, "-")} ${c.ok ? "" : "failed"}`} title={c.ok ? "Applied to your sheet" : "Not applied"}>
+                      {c.text}
+                    </span>
+                  ))}
+                </div>
+              )}
               {m.role === "player" && (
                 <div className="player-bubble">
                   <div className="who">{campaign.character.name}</div>
@@ -161,6 +177,12 @@ export function ChatView({ campaign, ready, onActivity }: Props) {
                 </div>
               )}
 
+              {m.id === campaign.chronicle_through && (
+                <div className="chronicle-divider" title="The DM now remembers everything above through the chronicle on the Campaign tab">
+                  Everything above is condensed into the chronicle
+                </div>
+              )}
+
               {!busy && (
                 <div className="msg-actions">
                   {m.id === lastId && m.role === "dm" && (
@@ -185,6 +207,7 @@ export function ChatView({ campaign, ready, onActivity }: Props) {
               {streaming ? <Narration text={streaming} streaming /> : <div className="thinking">The DM is thinking…</div>}
             </div>
           )}
+          {memoryBusy && <div className="memory-status">Updating the chronicle so the DM remembers earlier events…</div>}
           {error && <div className="error-banner">{error}</div>}
         </div>
       </div>

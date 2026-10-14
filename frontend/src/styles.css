@@ -254,3 +254,22 @@ textarea { resize: vertical; }
   .chat-inner, .composer { padding-left: 16px; padding-right: 16px; }
   .narration { font-size: 17px; }
 }
+
+/* ---------- sheet changes & memory ---------- */
+.changes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.change {
+  font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+}
+.change-damage { color: #f2a497; border-color: rgba(208, 96, 79, 0.5); }
+.change-heal, .change-temp-hp { color: #a8d494; border-color: rgba(127, 174, 104, 0.5); }
+.change-item, .change-gold { color: var(--accent-strong); border-color: rgba(212, 169, 79, 0.45); }
+.change-xp, .change-level-up { color: #b9c6ef; border-color: rgba(140, 155, 181, 0.6); }
+.change.failed { color: var(--text-dim); border-style: dashed; }
+.chronicle-divider {
+  margin: 14px 0 4px; text-align: center; font-size: 12px; color: var(--text-dim);
+  display: flex; align-items: center; gap: 10px;
+}
+.chronicle-divider::before, .chronicle-divider::after { content: ""; flex: 1; border-top: 1px dashed var(--border); }
+.memory-status { font-size: 13px; color: var(--dm-roll); font-style: italic; animation: pulse 1.6s ease-in-out infinite; }
+.align-start { align-self: flex-start; }

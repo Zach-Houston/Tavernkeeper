@@ -40,7 +40,7 @@ export const api = {
     }),
   updateCampaign: (
     id: number,
-    patch: Partial<Omit<Campaign, "id" | "character">> & { character?: Character },
+    patch: Partial<Omit<Campaign, "id" | "character" | "chronicle_through">> & { character?: Character },
   ) =>
     request<Campaign>(`/campaigns/${id}`, {
       method: "PATCH",
@@ -52,6 +52,7 @@ export const api = {
     request<{ deleted: number }>(`/campaigns/${id}/messages/${messageId}`, {
       method: "DELETE",
     }),
+  condense: (id: number) => request<Campaign>(`/campaigns/${id}/condense`, { method: "POST" }),
   roll: (id: number, expression: string) =>
     request<Message>(`/campaigns/${id}/roll`, {
       method: "POST",

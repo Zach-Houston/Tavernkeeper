@@ -6,6 +6,12 @@ const CONDITIONS = [
   "Invisible", "Paralyzed", "Petrified", "Poisoned", "Prone", "Restrained", "Stunned", "Unconscious",
 ];
 
+// XP needed to reach levels 2..20.
+const XP_THRESHOLDS = [
+  300, 900, 2700, 6500, 14000, 23000, 34000, 48000, 64000, 85000,
+  100000, 120000, 140000, 165000, 195000, 225000, 265000, 305000, 355000,
+];
+
 const mod = (score: number) => Math.floor((score - 10) / 2);
 const fmt = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
 const prof = (level: number) => 2 + Math.floor((Math.max(1, level) - 1) / 4);
@@ -74,6 +80,10 @@ export function CharacterPanel({ character, onSave }: Props) {
           <div className="muted">
             Level {c.level} {c.race} {c.class}
             {c.background && ` · ${c.background}`}
+          </div>
+          <div className="muted small">
+            {c.xp.toLocaleString()} XP
+            {c.level < 20 && ` / ${XP_THRESHOLDS[c.level - 1].toLocaleString()} for level ${c.level + 1}`}
           </div>
         </div>
         <button className="link" onClick={() => setEditing(true)}>Edit</button>
@@ -174,7 +184,7 @@ export function CharacterPanel({ character, onSave }: Props) {
           <ul className="plain">{c.spells.map((f, i) => <li key={i}>{f}</li>)}</ul>
         </>
       )}
-      <h4>Inventory · {c.gold} gp</h4>
+      <h4>Inventory · {+c.gold.toFixed(2)} gp</h4>
       <ul className="plain">{c.inventory.map((f, i) => <li key={i}>{f}</li>)}</ul>
       {c.languages.length > 0 && <p className="muted">Languages: {c.languages.join(", ")}</p>}
       {c.backstory && (
@@ -228,6 +238,7 @@ function CharacterEditor({
         <label>Race<input value={c.race} onChange={(e) => set("race", e.target.value)} /></label>
         <label>Class<input value={c.class} onChange={(e) => set("class", e.target.value)} /></label>
         <label>Level<input type="number" min={1} max={20} value={c.level} onChange={(e) => set("level", Math.min(20, Math.max(1, num(e.target.value))))} /></label>
+        <label>XP<input type="number" min={0} value={c.xp} onChange={(e) => set("xp", Math.max(0, num(e.target.value)))} /></label>
         <label>Background<input value={c.background} onChange={(e) => set("background", e.target.value)} /></label>
         <label>Alignment<input value={c.alignment} onChange={(e) => set("alignment", e.target.value)} /></label>
       </div>
@@ -245,7 +256,7 @@ function CharacterEditor({
         <label>Temp HP<input type="number" value={c.temp_hp} onChange={(e) => set("temp_hp", num(e.target.value))} /></label>
         <label>AC<input type="number" value={c.ac} onChange={(e) => set("ac", num(e.target.value))} /></label>
         <label>Speed<input type="number" value={c.speed} onChange={(e) => set("speed", num(e.target.value))} /></label>
-        <label>Gold<input type="number" value={c.gold} onChange={(e) => set("gold", num(e.target.value))} /></label>
+        <label>Gold<input type="number" step="0.1" value={c.gold} onChange={(e) => set("gold", parseFloat(e.target.value) || 0)} /></label>
       </div>
       <label>Hit dice<input value={c.hit_dice} onChange={(e) => set("hit_dice", e.target.value)} /></label>
 

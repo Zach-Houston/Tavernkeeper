@@ -126,6 +126,10 @@ export function SettingsDialog({
         <input type="checkbox" checked={s.think} onChange={(e) => setS({ ...s, think: e.target.checked })} />
         Let the model think before answering (slower, sometimes smarter)
       </label>
+      <label className="check">
+        <input type="checkbox" checked={s.bookkeeper} onChange={(e) => setS({ ...s, bookkeeper: e.target.checked })} />
+        Bookkeeper: after each turn, catch item and gold changes the DM forgot to tag (a few seconds)
+      </label>
       {error && <div className="error-banner">{error}</div>}
       <div className="form-actions">
         <button onClick={onClose}>Cancel</button>

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import AsyncIterator
 
-from . import db, ollama, prompts, rolls
+from . import db, ollama, prompts, rolls, state
 from .character import Character
 
 # How many times the DM may chain "request a roll, read the result, keep narrating" in one turn.
@@ -62,6 +62,20 @@ def resolve_pending(campaign: dict, message_id: int, index: int) -> dict:
     return roll_msg
 
 
+def _apply_sheet_tags(campaign: dict, text: str) -> tuple[dict, dict | None]:
+    """Apply [[damage]], [[item]], etc. Returns the message data and the new sheet (if changed).
+
+    The sheet as it was before is kept on the message so rewinding past it can restore it.
+    """
+    if not state.parse_tags(text):
+        return {}, None
+    before = campaign["character"]
+    updated, changes = state.apply_tags(text, Character.model_validate(before))
+    character = updated.dump()
+    db.update_campaign(campaign["id"], {"character": character})
+    return {"changes": changes, "state_before": before}, character
+
+
 async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
     """Let the DM respond to the current history, chaining through its own dice rolls."""
     for _ in range(MAX_DM_STEPS):
@@ -85,13 +99,17 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
             if not text:
                 yield {"type": "error", "error": "The model returned an empty response. Try regenerating."}
                 return
-            dm_msg = db.add_message(campaign_id, "dm", text, {"requests": _pending_requests(text)})
+            data, character = _apply_sheet_tags(campaign, text)
+            data["requests"] = _pending_requests(text)
+            dm_msg = db.add_message(campaign_id, "dm", text, data)
             saved = True
         finally:
-            # Keep partial narration if the player hit Stop mid-stream.
+            # Keep partial narration if the player hit Stop mid-stream (its sheet tags aren't applied).
             if not saved and text.strip():
                 db.add_message(campaign_id, "dm", text.strip(), {"requests": _pending_requests(text), "partial": True})
         yield {"type": "message", "message": dm_msg}
+        if character is not None:
+            yield {"type": "character", "character": character}
 
         dm_rolls = [r for r in rolls.parse_tags(text) if r.kind == "roll"]
         if not dm_rolls:
@@ -115,6 +133,16 @@ async def player_turn(campaign_id: int, text: str | None = None, resolve: dict |
         yield event
 
 
+def rewind(campaign_id: int, message_id: int) -> int:
+    """Delete a message and everything after it, undoing their sheet changes and chronicle updates."""
+    removed = [m for m in db.list_messages(campaign_id) if m["id"] >= message_id]
+    snapshot = next((m["data"]["state_before"] for m in removed if m["data"].get("state_before")), None)
+    if snapshot is not None:
+        db.update_campaign(campaign_id, {"character": snapshot})
+    db.delete_chronicles_from(campaign_id, message_id)
+    return db.delete_messages_from(campaign_id, message_id)
+
+
 def rewind_for_regenerate(campaign_id: int) -> None:
     """Delete the DM's latest turn (narration and its own rolls) so it can be generated again."""
     messages = db.list_messages(campaign_id)
@@ -124,4 +152,4 @@ def rewind_for_regenerate(campaign_id: int) -> None:
             break
         cut = m["id"]
     if cut is not None:
-        db.delete_messages_from(campaign_id, cut)
+        rewind(campaign_id, cut)

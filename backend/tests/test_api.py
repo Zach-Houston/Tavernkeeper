@@ -26,7 +26,11 @@ def fake_dm(monkeypatch):
         for i in range(0, len(reply), 7):
             yield reply[i:i + 7]
 
+    async def chat(settings, messages, temperature=None, schema=None):
+        return '{"tags": []}'  # bookkeeper finds nothing missing
+
     monkeypatch.setattr(ollama, "chat_stream", chat_stream)
+    monkeypatch.setattr(ollama, "chat", chat)
     return script, sent
 
 

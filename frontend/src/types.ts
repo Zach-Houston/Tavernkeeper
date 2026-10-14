@@ -49,6 +49,7 @@ export interface Character {
   race: string;
   class: string;
   level: number;
+  xp: number;
   background: string;
   alignment: string;
   abilities: Record<Ability, number>;
@@ -91,6 +92,8 @@ export interface Campaign {
   monsters: string[];
   character: Character;
   template_id: string | null;
+  chronicle: string;
+  chronicle_through: number;
 }
 
 export interface Template {
@@ -136,12 +139,18 @@ export interface RollData {
   summary: string;
 }
 
+export interface SheetChange {
+  kind: string;
+  text: string;
+  ok: boolean;
+}
+
 export interface Message {
   id: number;
   campaign_id: number;
   role: "player" | "dm" | "roll";
   content: string;
-  data: { requests?: RollRequest[]; partial?: boolean } & Partial<RollData>;
+  data: { requests?: RollRequest[]; changes?: SheetChange[]; partial?: boolean } & Partial<RollData>;
   created_at: string;
 }
 
@@ -151,6 +160,7 @@ export interface Settings {
   temperature: number;
   num_ctx: number;
   think: boolean;
+  bookkeeper: boolean;
 }
 
 export interface Status {
@@ -164,5 +174,7 @@ export type TurnEvent =
   | { type: "dm_start" }
   | { type: "token"; text: string }
   | { type: "message"; message: Message }
+  | { type: "character"; character: Character }
+  | { type: "memory"; status: "working" | "done" | "error"; error?: string }
   | { type: "error"; error: string }
   | { type: "done" };

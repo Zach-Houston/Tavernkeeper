@@ -1,12 +1,26 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { Campaign } from "../types";
 
-type Fields = Pick<Campaign, "name" | "description" | "setting" | "dm_notes" | "journal" | "opening">;
+type Fields = Pick<
+  Campaign,
+  "name" | "description" | "setting" | "dm_notes" | "journal" | "opening" | "chronicle"
+>;
 
 const FIELDS: { key: keyof Fields; label: string; hint: string; rows: number; spoiler?: boolean }[] = [
   { key: "name", label: "Name", hint: "", rows: 1 },
   { key: "description", label: "Description", hint: "Shown in the campaign list.", rows: 3 },
-  { key: "journal", label: "Story so far", hint: "Your running summary. The DM always reads this, so key events, promises and names stay remembered.", rows: 6 },
+  {
+    key: "chronicle",
+    label: "Chronicle (automatic memory)",
+    hint: "The app condenses older play into this summary so the DM remembers it. You can correct it.",
+    rows: 10,
+  },
+  {
+    key: "journal",
+    label: "Pinned notes",
+    hint: "Things the DM must never forget: house rules, your character's goals, tone preferences.",
+    rows: 4,
+  },
   { key: "setting", label: "Setting & lore", hint: "World, places, gods and common knowledge the DM narrates from.", rows: 10 },
   { key: "dm_notes", label: "DM secrets", hint: "Plot, villains and twists only the DM knows. Spoilers!", rows: 10, spoiler: true },
   { key: "opening", label: "Opening scene", hint: "Direction for the DM's very first narration.", rows: 4 },
@@ -15,23 +29,27 @@ const FIELDS: { key: keyof Fields; label: string; hint: string; rows: number; sp
 interface Props {
   campaign: Campaign;
   onSave: (fields: Partial<Fields>) => Promise<void>;
+  /** Resolves true if anything was condensed. */
+  onCondense: () => Promise<boolean>;
   onDelete: () => void;
 }
 
-export function CampaignPanel({ campaign, onSave, onDelete }: Props) {
-  const pick = (c: Campaign): Fields => ({
-    name: c.name, description: c.description, setting: c.setting,
-    dm_notes: c.dm_notes, journal: c.journal, opening: c.opening,
+/** Remount (via key) to reset the draft when the campaign or its chronicle changes. */
+export function CampaignPanel({ campaign, onSave, onCondense, onDelete }: Props) {
+  const [draft, setDraft] = useState<Fields>({
+    name: campaign.name,
+    description: campaign.description,
+    setting: campaign.setting,
+    dm_notes: campaign.dm_notes,
+    journal: campaign.journal,
+    opening: campaign.opening,
+    chronicle: campaign.chronicle,
   });
-  const [draft, setDraft] = useState<Fields>(pick(campaign));
   const [showSpoilers, setShowSpoilers] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    setDraft(pick(campaign));
-    setShowSpoilers(false);
-  }, [campaign.id]);
+  const [condensing, setCondensing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const dirty = (Object.keys(draft) as (keyof Fields)[]).some((k) => draft[k] !== campaign[k]);
 
@@ -64,11 +82,36 @@ export function CampaignPanel({ campaign, onSave, onDelete }: Props) {
             <textarea
               rows={f.rows}
               value={draft[f.key]}
+              placeholder={f.key === "chronicle" ? "Nothing condensed yet. This fills in automatically as the campaign grows." : undefined}
               onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
             />
           )}
+          {f.key === "chronicle" && (
+            <button
+              type="button"
+              className="link align-start"
+              disabled={condensing || dirty}
+              title={dirty ? "Save your edits first" : "Summarize everything except the last few messages now"}
+              onClick={async () => {
+                setCondensing(true);
+                setError(null);
+                try {
+                  if (!(await onCondense())) {
+                    setError("Nothing to condense yet. The latest few messages always stay word for word.");
+                  }
+                } catch (e) {
+                  setError(String((e as Error).message));
+                } finally {
+                  setCondensing(false);
+                }
+              }}
+            >
+              {condensing ? "Condensing…" : "Condense now"}
+            </button>
+          )}
         </label>
       ))}
+      {error && <div className="error-banner">{error}</div>}
       <p className="muted small">
         Bestiary: {campaign.monsters.length ? campaign.monsters.join(", ") : "none"}
       </p>

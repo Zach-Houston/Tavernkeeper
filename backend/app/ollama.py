@@ -35,25 +35,51 @@ async def capabilities(base_url: str, model: str) -> list[str]:
     return _capabilities[key]
 
 
-async def chat_stream(settings: dict, messages: list[dict]) -> AsyncIterator[str]:
-    """Stream assistant content chunks from /api/chat."""
-    base_url = settings["ollama_url"].rstrip("/")
+_TIMEOUT = httpx.Timeout(connect=5, read=600, write=30, pool=5)
+
+
+async def _payload(settings: dict, messages: list[dict], stream: bool, temperature: float | None, think: bool | None) -> dict:
     payload: dict = {
         "model": settings["model"],
         "messages": messages,
-        "stream": True,
+        "stream": stream,
         "options": {
-            "temperature": float(settings["temperature"]),
+            "temperature": float(settings["temperature"] if temperature is None else temperature),
             "num_ctx": int(settings["num_ctx"]),
         },
     }
     # Only thinking-capable models accept the "think" flag; others reject it.
-    if "thinking" in await capabilities(base_url, settings["model"]):
-        payload["think"] = bool(settings.get("think"))
+    if "thinking" in await capabilities(settings["ollama_url"].rstrip("/"), settings["model"]):
+        payload["think"] = bool(settings.get("think") if think is None else think)
+    return payload
 
-    timeout = httpx.Timeout(connect=5, read=600, write=30, pool=5)
+
+async def chat(
+    settings: dict, messages: list[dict], temperature: float | None = None, schema: dict | None = None
+) -> str:
+    """One non-streaming completion for background work. `schema` forces JSON output matching it."""
+    base_url = settings["ollama_url"].rstrip("/")
+    payload = await _payload(settings, messages, False, temperature, think=False)
+    if schema is not None:
+        payload["format"] = schema
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            resp = await client.post(f"{base_url}/api/chat", json=payload)
+            if resp.status_code != 200:
+                raise OllamaError(f"Ollama returned {resp.status_code}: {resp.text[:300]}")
+            return resp.json().get("message", {}).get("content", "")
+    except httpx.ConnectError as e:
+        raise OllamaError(f"Can't reach Ollama at {base_url}. Is it running?") from e
+    except httpx.HTTPError as e:
+        raise OllamaError(f"Ollama request failed: {e}") from e
+
+
+async def chat_stream(settings: dict, messages: list[dict]) -> AsyncIterator[str]:
+    """Stream assistant content chunks from /api/chat."""
+    base_url = settings["ollama_url"].rstrip("/")
+    payload = await _payload(settings, messages, True, None, None)
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             async with client.stream("POST", f"{base_url}/api/chat", json=payload) as resp:
                 if resp.status_code != 200:
                     body = (await resp.aread()).decode(errors="replace")

@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 
 const TAG_RE = /\[\[\s*(roll|check|save|attack)\b\s*([\s\S]*?)\]\]/i;
+const SHEET_TAG_RE =
+  /[ \t]*\[\[\s*(damage|heal|temp\s*hp|item|gold|condition|xp|level\s*up|set)\b[\s\S]*?\]\]/gi;
 const INLINE_RE =
   /(\[\[[\s\S]*?\]\])|(\*\*[^*]+\*\*)|(\*[^*\n]+\*)|("[^"\n]{2,}"|“[^”\n]{2,}”)/g;
 
@@ -48,8 +50,10 @@ function renderInline(text: string, keyBase: string): ReactNode[] {
 }
 
 export function Narration({ text, streaming }: { text: string; streaming?: boolean }) {
-  // While streaming, hide a half-written tag rather than flashing raw brackets.
-  const shown = streaming ? text.replace(/\[\[[^\]]*\]?$/, "") : text;
+  // Sheet tags show as change chips under the message, not inline. While streaming, also
+  // hide a half-written tag rather than flashing raw brackets.
+  let shown = text.replace(SHEET_TAG_RE, "").replace(/[ \t]+\n/g, "\n");
+  if (streaming) shown = shown.replace(/\[\[[^\]]*\]?$/, "");
   const paragraphs = shown.split(/\n{2,}/).filter((p) => p.trim());
   return (
     <div className="narration">

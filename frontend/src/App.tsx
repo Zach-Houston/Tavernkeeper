@@ -115,7 +115,17 @@ export default function App() {
           )}
         </header>
         {current ? (
-          <ChatView key={current.id} campaign={current} ready={ready} onActivity={refreshList} />
+          <ChatView
+            key={current.id}
+            campaign={current}
+            ready={ready}
+            onActivity={async () => {
+              refreshList();
+              const fresh = await api.campaign(current.id);
+              setCurrent((c) => (c?.id === fresh.id ? fresh : c));
+            }}
+            onCharacter={(character) => setCurrent((c) => (c ? { ...c, character } : c))}
+          />
         ) : (
           <div className="chat-empty">
             <h2>Welcome, Dungeon Delver</h2>
@@ -137,7 +147,13 @@ export default function App() {
               <CharacterPanel character={current.character} onSave={saveCharacter} />
             ) : (
               <CampaignPanel
+                key={`${current.id}:${current.chronicle_through}`}
                 campaign={current}
+                onCondense={async () => {
+                  const fresh = await api.condense(current.id);
+                  setCurrent(fresh);
+                  return fresh.chronicle_through !== current.chronicle_through;
+                }}
                 onSave={async (fields) => {
                   setCurrent(await api.updateCampaign(current.id, fields));
                   refreshList();

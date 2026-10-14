@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import content, db, engine, ollama, rolls
+from . import bookkeeper, content, db, engine, memory, ollama, rolls
 from .character import Character
 from .dice import DiceError
 
@@ -67,6 +67,7 @@ class SettingsIn(BaseModel):
     temperature: float | None = Field(None, ge=0, le=2)
     num_ctx: int | None = Field(None, ge=2048, le=262144)
     think: bool | None = None
+    bookkeeper: bool | None = None
 
 
 @app.get("/api/settings")
@@ -119,17 +120,36 @@ class CampaignPatch(BaseModel):
     dm_notes: str | None = None
     journal: str | None = None
     opening: str | None = None
+    chronicle: str | None = None
     monsters: list[str] | None = None
     character: Character | None = None
 
 
 @app.patch("/api/campaigns/{campaign_id}")
 def patch_campaign(campaign_id: int, body: CampaignPatch) -> dict:
-    _campaign_or_404(campaign_id)
+    campaign = _campaign_or_404(campaign_id)
     fields = body.model_dump(exclude_none=True)
     if body.character is not None:
         fields["character"] = body.character.dump()
+    chronicle = fields.pop("chronicle", None)
+    if chronicle is not None and chronicle != campaign["chronicle"]:
+        db.set_chronicle_text(campaign_id, chronicle)
     return db.update_campaign(campaign_id, fields)  # type: ignore[return-value]
+
+
+@app.post("/api/campaigns/{campaign_id}/condense")
+async def condense(campaign_id: int) -> dict:
+    """Fold everything but the latest few messages into the chronicle right now."""
+    _campaign_or_404(campaign_id)
+    lock = engine.lock_for(campaign_id)
+    if lock.locked():
+        raise HTTPException(409, "The DM is still responding")
+    async with lock:
+        try:
+            await memory.fold(campaign_id, force=True)
+        except ollama.OllamaError as e:
+            raise HTTPException(502, str(e))
+    return db.get_campaign(campaign_id)  # type: ignore[return-value]
 
 
 @app.delete("/api/campaigns/{campaign_id}", status_code=204)
@@ -151,7 +171,7 @@ def rewind(campaign_id: int, message_id: int) -> dict:
     _campaign_or_404(campaign_id)
     if engine.lock_for(campaign_id).locked():
         raise HTTPException(409, "The DM is still responding")
-    return {"deleted": db.delete_messages_from(campaign_id, message_id)}
+    return {"deleted": engine.rewind(campaign_id, message_id)}
 
 
 class TurnIn(BaseModel):
@@ -167,14 +187,24 @@ def _stream(campaign_id: int, events: AsyncIterator[dict]) -> StreamingResponse:
     async def body() -> AsyncIterator[str]:
         async with lock:
             campaign = db.get_campaign(campaign_id)
+            start_id = max((m["id"] for m in db.list_messages(campaign_id)), default=0)
+
+            def line(event: dict) -> str:
+                if event["type"] == "message" and campaign is not None:
+                    _with_request_labels(campaign, [event["message"]])
+                return json.dumps(event) + "\n"
+
             try:
                 async for event in events:
-                    if event["type"] == "message" and campaign is not None:
-                        _with_request_labels(campaign, [event["message"]])
-                    yield json.dumps(event) + "\n"
+                    yield line(event)
             except (engine.TurnError, ollama.OllamaError) as e:
-                yield json.dumps({"type": "error", "error": str(e)}) + "\n"
-            yield json.dumps({"type": "done"}) + "\n"
+                yield line({"type": "error", "error": str(e)})
+            # After the narration: catch untagged sheet changes, then condense old history if needed.
+            async for event in bookkeeper.reconcile(campaign_id, start_id):
+                yield line(event)
+            async for event in memory.maybe_fold(campaign_id):
+                yield line(event)
+            yield line({"type": "done"})
 
     return StreamingResponse(body(), media_type="application/x-ndjson")
 
