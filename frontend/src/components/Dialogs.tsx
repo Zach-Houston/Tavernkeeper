@@ -223,6 +223,10 @@ export function SettingsDialog({
         <input type="checkbox" checked={s.notebook} onChange={(e) => setS({ ...s, notebook: e.target.checked })} />
         DM notebook: after each turn, record the truth behind new story threads, off-screen moves and clocks (runs while you read)
       </label>
+      <label className="check">
+        <input type="checkbox" checked={s.audit} onChange={(e) => setS({ ...s, audit: e.target.checked })} />
+        Consistency check: every ten turns, fix contradictions between the notebook, codex and what happened (runs while you read)
+      </label>
       {error && <div className="error-banner">{error}</div>}
       <div className="form-actions">
         <button onClick={onClose}>Cancel</button>

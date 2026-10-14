@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import AsyncIterator, Awaitable
 
@@ -111,6 +112,25 @@ def _apply_sheet_tags(campaign: dict, text: str) -> tuple[dict, dict | None]:
     return {"changes": changes, "state_before": before}, character
 
 
+def load_prompt_snapshot(campaign_id: int) -> dict | None:
+    snap = db.latest_snapshot("prompt_snapshots", campaign_id)
+    return json.loads(snap["content"]) if snap else None
+
+
+def prepare_request(campaign: dict, history: list[dict], num_ctx: int) -> list[dict]:
+    """Build the DM request and store what keeps the next one identical up to its new tail:
+    a refreshed state snapshot, and the state update attached to the newest message."""
+    req = prompts.build_request(campaign, history, num_ctx, load_prompt_snapshot(campaign["id"]))
+    if req["new_snapshot"]:
+        db.add_snapshot("prompt_snapshots", campaign["id"], req["snapshot"]["base"], json.dumps(req["snapshot"]))
+    if req["attach"]:
+        message_id, ctx = req["attach"]
+        msg = db.get_message(message_id)
+        if msg is not None:
+            db.update_message_data(message_id, {**msg["data"], "ctx": ctx})
+    return req["messages"]
+
+
 async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
     """Let the DM respond to the current history, chaining through its own dice rolls."""
     for _ in range(MAX_DM_STEPS):
@@ -118,13 +138,14 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
         if campaign is None:
             raise TurnError("Campaign not found.")
         settings = db.get_settings()
-        messages = prompts.build_messages(campaign, db.list_messages(campaign_id), int(settings["num_ctx"]))
+        messages = prepare_request(campaign, db.list_messages(campaign_id), int(settings["num_ctx"]))
 
         yield {"type": "dm_start"}
         text = ""
         saved = False
+        stats: dict = {}
         try:
-            async for chunk in ollama.chat_stream(settings, messages):
+            async for chunk in ollama.chat_stream(settings, messages, stats=stats):
                 text += chunk
                 yield {"type": "token", "text": chunk}
                 text, cut = _cut_after_tags(text)
@@ -136,6 +157,8 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
                 return
             data, character = _apply_sheet_tags(campaign, text)
             data["requests"] = _pending_requests(text)
+            if stats:
+                data["stats"] = stats  # shown on the context meter
             dm_msg = db.add_message(campaign_id, "dm", text, data)
             saved = True
         finally:

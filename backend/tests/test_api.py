@@ -20,7 +20,7 @@ def fake_dm(monkeypatch):
     script: list[str] = []
     sent: list[list[dict]] = []
 
-    async def chat_stream(settings, messages):
+    async def chat_stream(settings, messages, temperature=None, schema=None, stats=None):
         sent.append(messages)
         reply = script.pop(0)
         for i in range(0, len(reply), 7):
@@ -58,8 +58,9 @@ def test_templates_and_create(client):
 def test_system_prompt_contains_campaign_and_bestiary(client):
     c = new_campaign(client)
     system = prompts.system_prompt(c)
-    assert "Rowan Hale" in system and "Briarhollow" in system
-    assert "### Wight" in system and "[[check" in system
+    assert "Rowan Hale" in system and "Briarhollow" in system and "[[check" in system
+    assert "- Wight (CR 3, 700 XP): AC 14, HP 45" in system  # roster line, not the full block
+    assert "### Wight" not in system
     assert "Corwin Ashby" in system  # DM secrets reach the DM
 
 
@@ -72,7 +73,8 @@ def test_opening_turn_streams_and_saves(client, fake_dm):
     assert types[0] == "dm_start" and "token" in types and types[-1] == "done"
     msgs = client.get(f"/api/campaigns/{c['id']}/messages").json()
     assert [m["role"] for m in msgs] == ["dm"]
-    assert sent[0][0]["role"] == "system" and sent[0][1]["content"].startswith("[The session begins.]")
+    assert sent[0][0]["role"] == "system" and "## Campaign state" in sent[0][0]["content"]
+    assert sent[0][1]["content"] == "[The session begins.] " + c["opening"]
 
 
 def test_dm_roll_chains_and_cuts_premature_narration(client, fake_dm):
@@ -106,7 +108,7 @@ def test_player_check_request_and_resolve(client, fake_dm):
     ))
     roll_msg = next(e["message"] for e in evs if e["type"] == "message" and e["message"]["role"] == "roll")
     assert roll_msg["data"]["by"] == "player" and roll_msg["data"]["dc"] == 15
-    assert sent[-1][-1]["content"].startswith("[Dice] Rowan Hale rolled a Wisdom (Perception) check")
+    assert "[Dice] Rowan Hale rolled a Wisdom (Perception) check" in sent[-1][-1]["content"]
 
     again = events(client.post(
         f"/api/campaigns/{c['id']}/turn", json={"resolve": {"message_id": dm["id"], "index": 0}}

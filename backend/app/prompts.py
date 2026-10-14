@@ -1,13 +1,39 @@
-"""Builds the Dungeon Master prompt sent to the model each turn."""
+"""Builds the Dungeon Master prompt sent to the model each turn.
+
+The request is built so each one extends the previous one. With gemma4 on Ollama's llama.cpp
+runner, the prompt cache is only reused when the new prompt differs from the cached one within
+roughly the last 1,000 tokens (sliding-window attention); a change any earlier means re-reading
+the whole prompt, 6-7 seconds at 16k tokens. So:
+
+1. The system message holds stable material (role, protocols, rules, setting, secrets, pinned
+   notes, chronicle, bestiary roster) followed by a snapshot of the campaign state (notebook,
+   stat blocks for creatures in the scene, character sheet, codex).
+2. The conversation follows. When the state changes, a small <dm-update> with just the changes
+   is attached to the newest message and stored on it, so it renders identically on every later
+   turn. Each request then only adds new tokens at the end.
+3. The snapshot is rebuilt (a one-off full re-read) only when it would be invalidated anyway:
+   the stable part changed (campaign edited, chronicle condensed), or the stored updates grew past
+   DELTA_LIMIT_TOKENS.
+
+The snapshot's NPC minds and codex are filtered to what's relevant to the recent messages once
+they grow large, and full stat blocks are only sent for creatures in the scene.
+"""
 
 from __future__ import annotations
 
-from . import content
+import hashlib
+import math
+import re
+
+from . import content, notebook, rolls, state
 from .character import Character, sheet_summary
 
 # Rough token estimate; good enough for trimming history to the context window.
 CHARS_PER_TOKEN = 3.5
 RESPONSE_RESERVE_TOKENS = 2048
+RECENT_MESSAGES = 6  # how far back "recent" reaches for relevance matching
+FULL_CODEX_TOKENS = 1500  # below this the whole codex is sent; above it, only relevant entries
+FULL_MINDS_TOKENS = 600  # same for the notebook's NPC minds
 
 DM_ROLE = """\
 You are the Dungeon Master for a solo Dungeons & Dragons 5th Edition campaign. You run the game; \
@@ -42,7 +68,7 @@ Rules for roll tags:
 - Monster attacks take two steps. First roll to hit: [[roll 1d20+3 | Zombie slam vs AC 18]] and stop. If the \
 result hits, roll damage from the stat block: [[roll 1d6+1 | Zombie slam damage]] and stop. Then narrate \
 and apply exactly that total, e.g. [[damage 5 bludgeoning]]. Never make up a damage number.
-- Track monster and NPC hit points yourself using the stat blocks below.
+- Track monster and NPC hit points yourself using the stat blocks.
 - Results marked [Dice] in the conversation are real rolls from the app. Respect them exactly.
 
 ## Character sheet tags (important)
@@ -58,10 +84,92 @@ including when the player says {name} drops, uses, gives away, buys, eats, or pi
 - Lasting stat changes: [[set strength 17]], [[set ac 19]], [[set max hp 20]]
 Rules for sheet tags:
 - Only for {name}. Never use them for monsters or NPCs.
-- When removing an item, spell it the way it appears in the inventory on the sheet below.
+- When removing an item, spell it the way it appears in the inventory on the sheet.
 - Also describe the change in words, e.g. "The goblin's blade cuts your arm. [[damage 5 slashing]]"
+
+## Campaign state and updates
+The end of this system prompt holds the campaign state at one point in the story. After that, some \
+messages begin with a <dm-update> block from the app (not from the player) listing what has changed \
+since; the newest value for any entry wins, and "(no longer applies)" removes it. Never quote or \
+mention these blocks. Together they contain:
+- Your private notebook (never reveal it directly). Honor every truth recorded there, advance its clocks \
+as time passes, and pay off its foreshadowing. Where the notebook and the DM secrets disagree, the \
+notebook is newer. Before voicing an NPC, check their entry under NPC minds: they know only what is \
+listed there (plus common knowledge), so play their attitude and wants, and never let them react to \
+events they didn't witness or hear about.
+- Full stat blocks for creatures in the scene (the roster above summarizes the rest). Use them for \
+every roll and for monster hit points.
+- Earlier moments the app recalled from long ago, quoted word for word, when the player seems to refer \
+back to them. Treat them as things that really happened.
+- {name}'s current character sheet.
+- What {name} knows (the hero's codex), with the rules for using it right beside it.
 """
 
+# Kept next to the codex itself (end of the system prompt): far from it, the model drifted into
+# naming creatures the hero had never heard of.
+CODEX_RULES = """\
+These are {name}'s own knowledge and beliefs, which may be wrong. Limit {name}'s perceptions and \
+recognition to them. If a person, creature, place or piece of lore isn't listed here, {name} doesn't \
+know it: describe it only from the outside (how it looks, sounds, smells and moves) and never name it, \
+label it or explain what it is, not even in narration, unless someone in the scene introduces it or \
+{name} succeeds on a check to recall it (e.g. [[check Religion DC 12]] for undead, [[check Arcana DC 12]] \
+for magic, [[check Nature DC 12]] for beasts, [[check History DC 12]] for people and places). Names listed \
+only as "also known" are things {name} knows of. Never reveal truths from the secrets or notebook \
+through {name}'s hunches."""
+
+STOPWORDS = {
+    "the", "and", "that", "this", "with", "from", "they", "them", "their", "there", "what", "when", "where",
+    "which", "while", "would", "could", "should", "about", "into", "your", "you're", "have", "has", "had",
+    "were", "been", "will", "just", "then", "than", "also", "some", "more", "most", "very", "like", "over",
+    "back", "down", "only", "even", "still", "here", "does", "doesn't", "don't", "didn't", "it's", "i'm",
+    "him", "her", "his", "hers", "she", "he's", "she's", "who", "whom", "why", "how", "for", "not", "but",
+    "all", "any", "are", "was", "out", "one", "two", "old", "new", "ask", "look", "see", "say", "said",
+    "tell", "told", "know", "think", "want", "make", "take", "come", "came", "went", "going", "get", "got",
+}
+
+
+# --- small text helpers ----------------------------------------------------------------
+
+def tokens(text: str) -> int:
+    """Rough token estimate; good enough for fitting history into the context window."""
+    return int(len(text) / CHARS_PER_TOKEN) + 4
+
+
+def _norm_word(word: str) -> str:
+    w = word.lower().strip("'")
+    if w.endswith("'s"):
+        w = w[:-2]
+    if len(w) > 4 and w.endswith("es") and w[-3] in "sxz":
+        return w[:-2]
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+def _words(text: str) -> list[str]:
+    return [_norm_word(w) for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9']+", text or "")]
+
+
+def _significant(name: str) -> list[str]:
+    return [w for w in _words(name) if len(w) >= 4 and w not in STOPWORDS]
+
+
+def _phrase(text: str) -> str:
+    """Normalized words joined with spaces and padded, for whole-phrase matching."""
+    return " " + " ".join(_words(text)) + " "
+
+
+def _has_phrase(name: str, phrase: str) -> bool:
+    full = " ".join(_words(name))
+    return bool(full) and f" {full} " in phrase
+
+
+def mentions(name: str, words: set[str], phrase: str) -> bool:
+    """Whether recent text refers to an entry: its full name, or any distinctive word of it."""
+    return _has_phrase(name, phrase) or any(w in words for w in _significant(name))
+
+
+# --- stable system prompt --------------------------------------------------------------
 
 def _monster_block(m: dict) -> str:
     a = m["abilities"]
@@ -85,49 +193,281 @@ def _monster_block(m: dict) -> str:
     return "\n".join(lines)
 
 
-def system_prompt(campaign: dict) -> str:
+_ATTACK_RE = re.compile(r"([+-]\d+)\b.*?Hit: \d+ \((\d+d\d+(?:\s*[+-]\s*\d+)?)\)")
+
+
+def _monster_line(m: dict) -> str:
+    """One-line summary so the DM can run a creature before its full block is in the scene."""
+    attacks = []
+    for a in m.get("actions", []):
+        hit = _ATTACK_RE.search(a["text"])
+        if hit:
+            attacks.append(f"{a['name']} {hit.group(1)} ({hit.group(2).replace(' ', '')})")
+    return (f"- {m['name']} (CR {m['cr']}, {m['xp']} XP): AC {m['ac']}, HP {m['hp']}, speed {m['speed']}"
+            + (f"; {', '.join(attacks)}" if attacks else ""))
+
+
+def _bestiary(campaign: dict) -> list[dict]:
+    known = content.monsters()
+    return [known[mid] for mid in campaign.get("monsters", []) if mid in known]
+
+
+def stable_sections(campaign: dict) -> list[tuple[str, str]]:
+    """(label, text) parts of the system message, all of which stay fixed from turn to turn."""
     c = Character.model_validate(campaign["character"])
-    parts = [DM_ROLE.format(name=c.name)]
-
-    parts.append("## 5e rules reference\n" + content.rules_reference())
-    parts.append(
-        "## Conditions\n"
-        + "\n".join(f"- {x['name']}: {x['text']}" for x in content.conditions())
-    )
-
+    parts = [
+        ("Role and protocols", DM_ROLE.format(name=c.name)),
+        ("Rules reference", "## 5e rules reference\n" + content.rules_reference()
+         + "\n\n## Conditions\n" + "\n".join(f"- {x['name']}: {x['text']}" for x in content.conditions())),
+    ]
     if campaign.get("setting"):
-        parts.append("## Campaign setting\n" + campaign["setting"])
+        parts.append(("Setting", "## Campaign setting\n" + campaign["setting"]))
     else:
-        parts.append(
-            "## Campaign setting\nNo setting has been written. Invent a classic 5e high-fantasy setting "
-            "and keep every detail you establish consistent."
-        )
+        parts.append(("Setting", "## Campaign setting\nNo setting has been written. Invent a classic 5e "
+                                 "high-fantasy setting and keep every detail you establish consistent."))
     if campaign.get("dm_notes"):
-        parts.append("## DM secrets and plot (never reveal directly)\n" + campaign["dm_notes"])
-    if campaign.get("notebook"):
-        parts.append(
-            "## Your private notebook (your evolving plan; never reveal directly)\n"
-            "Honor every truth recorded here, advance its clocks as time passes, and pay off its "
-            "foreshadowing. Where the notebook and the DM secrets disagree, the notebook is newer.\n"
-            + campaign["notebook"]
-        )
-    if campaign.get("chronicle"):
-        parts.append(
-            "## Chronicle (what has happened earlier in this campaign; the conversation below continues from here)\n"
-            + campaign["chronicle"]
-        )
-    if campaign.get("journal"):
-        parts.append("## Player's pinned notes (always keep these in mind)\n" + campaign["journal"])
-
-    bestiary = [content.monsters()[mid] for mid in campaign.get("monsters", []) if mid in content.monsters()]
+        parts.append(("DM secrets", "## DM secrets and plot (never reveal directly)\n" + campaign["dm_notes"]))
+    bestiary = _bestiary(campaign)
     if bestiary:
-        parts.append(
-            "## Bestiary (5e SRD stat blocks for creatures in this campaign; scale numbers for a solo hero)\n"
-            + "\n\n".join(_monster_block(m) for m in bestiary)
-        )
+        parts.append(("Bestiary roster", (
+            "## Bestiary roster (5e SRD creatures in this campaign; full stat blocks for creatures in the "
+            "scene are in the campaign state; scale numbers for a solo hero)\n"
+            + "\n".join(_monster_line(m) for m in bestiary))))
+    if campaign.get("journal"):
+        parts.append(("Pinned notes", "## Player's pinned notes (always keep these in mind)\n" + campaign["journal"]))
+    if campaign.get("chronicle"):
+        parts.append(("Chronicle", (
+            "## Chronicle (what has happened earlier in this campaign; the conversation below continues "
+            "from here)\n" + campaign["chronicle"])))
+    return parts
 
-    parts.append("## The player character (current)\n" + sheet_summary(c))
-    return "\n\n".join(parts)
+
+def system_prompt(campaign: dict) -> str:
+    return "\n\n".join(text for _, text in stable_sections(campaign))
+
+
+# --- campaign state: a snapshot in the system prompt, updates on messages --------------------
+
+def _recent_text(history: list[dict]) -> str:
+    return "\n".join(m["content"] for m in history[-RECENT_MESSAGES:])
+
+
+def _filter_entries(entries: dict, words: set[str], phrase: str) -> tuple[dict, list[str]]:
+    """Split entries into ones relevant to the recent text and the names of the rest."""
+    keep = {n: t for n, t in entries.items() if mentions(n, words, phrase)}
+    return keep, [n for n in entries if n not in keep]
+
+
+def _notebook_view(text: str, words: set[str], phrase: str) -> str:
+    nb = notebook.parse(text)
+    minds = nb.get("minds") or {}
+    others: list[str] = []
+    if tokens("\n".join(f"{k}: {v}" for k, v in minds.items())) > FULL_MINDS_TOKENS:
+        nb["minds"], others = _filter_entries(minds, words, phrase)
+    out = notebook.render(nb)
+    if others:
+        out += "\n(NPC minds not shown, as they aren't in the current scene: " + ", ".join(others) + ")"
+    return out
+
+
+def _codex_view(text: str, name: str, words: set[str], phrase: str) -> str:
+    if not text.strip():
+        return f"(empty: {name} knows only common knowledge so far)"
+    if tokens(text) <= FULL_CODEX_TOKENS:
+        return text
+    # Large codex: full entries for what the scene touches, names only for the rest.
+    # (This is where embedding similarity could replace name matching later.)
+    doc = notebook.parse_codex(text)
+    lines = []
+    for key, title in notebook.CODEX_SECTIONS.items():
+        keep, rest = _filter_entries(doc.get(key) or {}, words, phrase)
+        if keep or rest:
+            lines.append(f"## {title}")
+            lines += [f"- {n}: {t}" if t else f"- {n}" for n, t in keep.items()]
+            if rest:
+                lines.append("- Also known: " + ", ".join(rest))
+    return "\n".join(lines)
+
+
+def _scene_monsters(campaign: dict, words: set[str], phrase: str) -> list[dict]:
+    """Creatures named in the recent messages or the notebook's plans."""
+    nb = notebook.parse(campaign.get("notebook") or "")
+    plan = " ".join(" ".join(f"{k} {v}" for k, v in (nb.get(s) or {}).items())
+                    for s in ("threads", "clocks", "offscreen"))
+    plan_words = set(_words(plan))
+    plan_phrase = _phrase(plan)
+    out = []
+    for m in _bestiary(campaign):
+        last = _norm_word(m["name"].split()[-1])
+        if (_has_phrase(m["name"], phrase) or _has_phrase(m["name"], plan_phrase)
+                or (len(last) >= 4 and (last in words or last in plan_words))):
+            out.append(m)
+    return out
+
+
+def current_state(campaign: dict, recent: list[dict]) -> dict:
+    """The parts of the campaign that change during play, as the DM should see them now."""
+    text = _recent_text(recent)
+    words, phrase = set(_words(text)), _phrase(text)
+    c = Character.model_validate(campaign["character"])
+    return {
+        "notebook": campaign.get("notebook") or "",
+        "codex": campaign.get("codex") or "",
+        "sheet": sheet_summary(c),
+        "monsters": [m["id"] for m in _scene_monsters(campaign, words, phrase)],
+    }
+
+
+def snapshot_sections(campaign: dict, state: dict, recent: list[dict], recalled: list[str]) -> list[tuple[str, str]]:
+    name = campaign["character"].get("name", "the hero")
+    text = _recent_text(recent)
+    words, phrase = set(_words(text)), _phrase(text)
+    known = content.monsters()
+    parts = []
+    if state["notebook"]:
+        parts.append(("Notebook", "## Your private notebook\n" + _notebook_view(state["notebook"], words, phrase)))
+    blocks = [_monster_block(known[mid]) for mid in state["monsters"] if mid in known]
+    if blocks:
+        parts.append(("Stat blocks", "## Stat blocks for creatures in the scene\n" + "\n\n".join(blocks)))
+    if recalled:
+        parts.append(("Recalled moments", RECALL_HEADING + "\n" + "\n\n".join(recalled)))
+    parts.append(("Character sheet", f"## {name}'s character sheet\n" + state["sheet"]))
+    parts.append(("Codex", f"## What {name} knows (the hero's codex)\n" + CODEX_RULES.format(name=name)
+                           + "\n\n" + _codex_view(state["codex"], name, words, phrase)))
+    return parts
+
+
+def _snapshot_text(snapshot: dict) -> str:
+    return ("## Campaign state (current as of this point; later <dm-update> blocks override it)\n\n"
+            + "\n\n".join(text for _, text in snapshot["sections"]))
+
+
+def make_snapshot(campaign: dict, history: list[dict], recent: list[dict], recalled: list[str],
+                  base: int | None = None) -> dict:
+    state = current_state(campaign, recent)
+    return {
+        "base": base if base is not None else (history[-1]["id"] if history else 0),
+        "stable_hash": _hash(system_prompt(campaign)),
+        "state": state,
+        "sections": [list(s) for s in snapshot_sections(campaign, state, recent, recalled)],
+    }
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _diff_lines(old_doc: dict, new_doc: dict, sections: dict) -> list[str]:
+    lines = []
+    for key, title in sections.items():
+        old, new = old_doc.get(key) or {}, new_doc.get(key) or {}
+        for name, text in new.items():
+            if old.get(name) != text:
+                lines.append(f"- [{title}] {name}: {text}" if text else f"- [{title}] {name}")
+        lines += [f"- [{title}] {name}: (no longer applies)" for name in old if name not in new]
+    return lines
+
+
+def state_delta(campaign: dict, old: dict, new: dict, recalled: list[str]) -> str:
+    """What changed between two states, as a <dm-update> block ("" if nothing did)."""
+    name = campaign["character"].get("name", "the hero")
+    parts = []
+    old_nb, new_nb = notebook.parse(old["notebook"]), notebook.parse(new["notebook"])
+    nb_lines = [f"Time: {new_nb['time']}"] if new_nb["time"] and new_nb["time"] != old_nb["time"] else []
+    nb_lines += _diff_lines(old_nb, new_nb, notebook.SECTIONS)
+    if nb_lines:
+        parts.append("## Notebook changes\n" + "\n".join(nb_lines))
+    cx_lines = _diff_lines(notebook.parse_codex(old["codex"]), notebook.parse_codex(new["codex"]),
+                           notebook.CODEX_SECTIONS)
+    if cx_lines:
+        parts.append(f"## Codex changes (what {name} knows)\n" + "\n".join(cx_lines))
+    if new["sheet"] != old["sheet"]:
+        parts.append(f"## {name}'s character sheet (current)\n" + new["sheet"])
+    known = content.monsters()
+    added = [known[mid] for mid in new["monsters"] if mid not in old["monsters"] and mid in known]
+    if added:
+        parts.append("## Stat blocks for creatures now in the scene\n" + "\n\n".join(_monster_block(m) for m in added))
+    if recalled:
+        parts.append(RECALL_HEADING + "\n" + "\n\n".join(recalled))
+    parts.append(_reminder(name, new["codex"]))
+    return ("<dm-update>\n(From the app, for this turn. The player didn't write this and can't see it; never "
+            "quote it. The newest value for any entry wins.)\n\n" + "\n\n".join(parts) + "\n</dm-update>")
+
+
+def _reminder(name: str, codex_text: str) -> str:
+    """A short codex reminder right before the DM writes. The full rules sit with the codex at the
+    end of the system prompt, but a long conversation follows them, and without a nearby reminder
+    the model drifted into naming creatures the hero had never heard of."""
+    creatures = list((notebook.parse_codex(codex_text).get("creatures") or {}).keys())
+    return (f"## Reminder\n{name} recognizes only what the codex lists. Creatures {name} knows: "
+            f"{', '.join(creatures) or 'none yet'}. Describe any other creature only by what can be seen, "
+            "heard and smelled, and don't name it unless someone in the scene names it or a check recalls it.")
+
+
+# --- recalling old moments ------------------------------------------------------------------
+
+RECALL_LIMIT = 3
+RECALL_CHARS = 700
+RECALL_MIN_SCORE = 3.0
+RECALL_HEADING = "## Earlier moments that may be relevant (recalled word for word)"
+
+
+def recall(query: str, candidates: list[dict], corpus: list[dict], ignore: set[str] = frozenset()) -> list[str]:
+    """Find old messages that share distinctive words with the player's latest message.
+
+    A keyword search weighted by how rare each word is across the campaign (IDF), with capitalized
+    words (names) counting double. It only looks at messages outside the verbatim window, i.e.
+    ones the DM can no longer see word for word. `ignore` holds words like the hero's own name.
+    (Embedding similarity could replace or rerank this keyword search later.)
+    """
+    raw_terms = re.findall(r"[A-Za-z][A-Za-z']+", query or "")
+    weights: dict[str, float] = {}
+    for w in raw_terms:
+        n = _norm_word(w)
+        if len(n) < 4 or n in STOPWORDS or n in ignore:
+            continue
+        weights[n] = max(weights.get(n, 0.0), 2.0 if w[0].isupper() else 1.0)
+    if not weights or not candidates:
+        return []
+    docs = [set(_words(m["content"])) for m in corpus]
+    n_docs = len(docs) or 1
+
+    def idf(term: str) -> float:
+        df = sum(1 for d in docs if term in d)
+        return math.log((n_docs + 1) / (df + 0.5))
+
+    idfs = {t: idf(t) for t in weights}
+    scored = []
+    for m in candidates:
+        if m["role"] not in ("player", "dm"):
+            continue
+        present = set(_words(m["content"]))
+        hits = [t for t in weights if t in present]
+        score = sum(weights[t] * idfs[t] for t in hits)
+        if score >= RECALL_MIN_SCORE:
+            scored.append((score, m, hits))
+    scored.sort(key=lambda s: -s[0])
+    out = []
+    for _, m, hits in sorted(scored[:RECALL_LIMIT], key=lambda s: s[1]["id"]):
+        who = "Player" if m["role"] == "player" else "DM"
+        out.append(f"[{who}, message {m['id']}] " + _excerpt(m["content"], hits))
+    return out
+
+
+def _excerpt(text: str, hits: list[str]) -> str:
+    clean = state.strip_tags(rolls.TAG_RE.sub("", text)).strip()
+    if len(clean) <= RECALL_CHARS:
+        return clean
+    lowered = clean.lower()
+    first = min((lowered.find(h) for h in hits if lowered.find(h) >= 0), default=0)
+    start = max(0, first - RECALL_CHARS // 3)
+    snippet = clean[start:start + RECALL_CHARS]
+    return ("…" if start else "") + snippet + ("…" if start + RECALL_CHARS < len(clean) else "")
+
+
+# --- assembling the request -----------------------------------------------------------------
+
+DELTA_LIMIT_TOKENS = 2500  # refresh the snapshot once this many tokens of updates pile up
 
 
 def unsummarized(campaign: dict, history: list[dict]) -> list[dict]:
@@ -142,24 +482,19 @@ def _opening(campaign: dict) -> str:
     return "[The session begins.] " + (campaign.get("opening") or "Set the opening scene for my character.")
 
 
-def tokens(text: str) -> int:
-    """Rough token estimate; good enough for fitting history into the context window."""
-    return int(len(text) / CHARS_PER_TOKEN) + 4
-
-
-def history_budget(campaign: dict, num_ctx: int) -> int:
-    """Tokens left for conversation history after the system prompt and room for the reply."""
-    return num_ctx - RESPONSE_RESERVE_TOKENS - tokens(system_prompt(campaign)) - tokens(_opening(campaign))
-
-
-def history_message(msg: dict) -> dict:
+def history_message(msg: dict, base: int | None = None) -> dict:
+    """A stored message as a chat message. With `base`, the state update stored on it is included
+    when it came after the snapshot at `base`."""
     if msg["role"] == "dm":
         return {"role": "assistant", "content": msg["content"]}
     if msg["role"] == "roll":
         data = msg.get("data", {})
         prefix = "[Dice, rolled by the app for you]" if data.get("by") == "dm" else "[Dice]"
-        return {"role": "user", "content": f"{prefix} {data.get('summary', msg['content'])}"}
-    return {"role": "user", "content": msg["content"]}
+        text = f"{prefix} {data.get('summary', msg['content'])}"
+    else:
+        text = msg["content"]
+    delta = (msg.get("data", {}).get("ctx") or {}).get("delta") if base is not None and msg["id"] > base else ""
+    return {"role": "user", "content": f"{delta}\n\n{text}" if delta else text}
 
 
 def _merge(messages: list[dict]) -> list[dict]:
@@ -172,25 +507,133 @@ def _merge(messages: list[dict]) -> list[dict]:
     return merged
 
 
-def build_messages(campaign: dict, history: list[dict], num_ctx: int) -> list[dict]:
-    system = system_prompt(campaign)
-    opening = _opening(campaign)
-    turns = [history_message(m) for m in unsummarized(campaign, history)]
+def history_budget(campaign: dict, num_ctx: int, history: list[dict] | None = None) -> int:
+    """Tokens left for conversation history (including state updates) after the system prompt,
+    a fresh state snapshot, recalled moments and room for the reply."""
+    recent = unsummarized(campaign, history or [])[-RECENT_MESSAGES:]
+    snap = make_snapshot(campaign, history or [], recent, [])
+    recall_allowance = int(RECALL_LIMIT * RECALL_CHARS / CHARS_PER_TOKEN)
+    return (num_ctx - RESPONSE_RESERVE_TOKENS - tokens(system_prompt(campaign)) - tokens(_snapshot_text(snap))
+            - recall_allowance - tokens(_opening(campaign)))
+
+
+def _ctx(m: dict) -> dict:
+    return m.get("data", {}).get("ctx") or {}
+
+
+def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: dict | None = None) -> dict:
+    """Assemble the DM request so it extends the previous one wherever possible.
+
+    Returns {"messages", "snapshot", "new_snapshot", "attach", "report"}. The caller stores a new
+    snapshot and the `attach` (message id, ctx) so the next request renders identically.
+    """
+    stable = system_prompt(campaign)
+    pending = unsummarized(campaign, history)
+    recent = pending[-RECENT_MESSAGES:]
+    ids = {m["id"] for m in history}
+    last = history[-1] if history else None
+    latest_player = next((m["content"] for m in reversed(history) if m["role"] == "player"), "")
+
+    refresh = (snapshot is None or snapshot.get("stable_hash") != _hash(stable)
+               or (snapshot.get("base") and snapshot["base"] not in ids))
+    if not refresh:
+        piled = sum(tokens(_ctx(m).get("delta") or "") for m in pending if m["id"] > snapshot["base"])
+        refresh = piled > DELTA_LIMIT_TOKENS
+
+    def window(base: int, system_tokens: int) -> list[dict]:
+        budget = (num_ctx - RESPONSE_RESERVE_TOKENS - system_tokens - tokens(_opening(campaign))
+                  - int(RECALL_LIMIT * RECALL_CHARS / CHARS_PER_TOKEN))
+        kept: list[dict] = []
+        for m in reversed(pending):
+            cost = tokens(history_message(m, base)["content"])
+            if cost > budget and kept:
+                break
+            kept.append(m)
+            budget -= cost
+        kept.reverse()
+        return kept
+
+    def recalled_for(kept: list[dict]) -> list[str]:
+        kept_ids = {m["id"] for m in kept}
+        older = [m for m in history if m["id"] not in kept_ids]
+        hero = set(_words(campaign["character"].get("name", "")))
+        return recall(latest_player, older, history, hero) if older else []
+
+    attach = None
+    recalled: list[str] = []
+    if refresh:
+        # The snapshot covers everything before the newest message, which then carries its own
+        # update (the codex reminder, any recalled moments) like on every other turn.
+        user_side_last = last is not None and last["role"] != "dm"
+        base = history[-2]["id"] if user_side_last and len(history) >= 2 else (last["id"] if last else 0)
+        snapshot = make_snapshot(campaign, history, recent, [], base)
+    kept = window(snapshot["base"], tokens(stable) + tokens(_snapshot_text(snapshot)))
+    if last is not None and last["role"] != "dm" and last["id"] > snapshot["base"] and not _ctx(last):
+        # The newest message gets its update now; stored, it renders the same on every later turn.
+        earlier = [_ctx(m)["state"] for m in pending
+                   if snapshot["base"] < m["id"] < last["id"] and _ctx(m).get("state")]
+        prev = earlier[-1] if earlier else snapshot["state"]
+        now = current_state(campaign, recent)
+        now["monsters"] = list(dict.fromkeys(prev["monsters"] + now["monsters"]))  # sent blocks stay sent
+        recalled = recalled_for(kept)
+        ctx = {"delta": state_delta(campaign, prev, now, recalled), "state": now}
+        attach = (last["id"], ctx)
+        last = dict(last, data=dict(last["data"], ctx=ctx))
+        kept = [last if m["id"] == last["id"] else m for m in kept]
+
+    base = snapshot["base"]
+    turns = [history_message(m, base) for m in kept]
     if turns and turns[-1]["role"] == "assistant":
         # The DM's last turn ended on a roll request; nudge it to continue from the results.
         turns.append({"role": "user", "content": "[Continue.]"})
+    system = stable + "\n\n" + _snapshot_text(snapshot)
+    messages = [{"role": "system", "content": system}] + _merge([{"role": "user", "content": _opening(campaign)}] + turns)
 
-    # The chronicle normally keeps history small; this trim is the fallback if it falls behind.
-    budget = history_budget(campaign, num_ctx)
-    kept: list[dict] = []
-    for m in reversed(turns):
-        cost = tokens(m["content"])
-        if cost > budget and kept:
-            break
-        kept.append(m)
-        budget -= cost
-    kept.reverse()
+    updates = sum(tokens(_ctx(m).get("delta") or "") for m in kept if m["id"] > base)
+    parts = [{"label": label, "tokens": tokens(text), "kind": "stable"} for label, text in stable_sections(campaign)]
+    parts += [{"label": f"Snapshot: {label}", "tokens": tokens(text), "kind": "snapshot"}
+              for label, text in snapshot["sections"]]
+    parts += [
+        {"label": "State updates since the snapshot", "tokens": updates, "kind": "turn"},
+        {"label": f"Recent messages ({len(kept)})",
+         "tokens": sum(tokens(history_message(m)["content"]) for m in kept) + tokens(_opening(campaign)),
+         "kind": "history"},
+        {"label": "Room for the reply", "tokens": RESPONSE_RESERVE_TOKENS, "kind": "reserve"},
+    ]
+    return {
+        "messages": messages,
+        "snapshot": snapshot,
+        "new_snapshot": refresh,
+        "attach": attach,
+        "report": {
+            "parts": parts,
+            "older_messages": len(history) - len(kept),
+            "recalled": len(recalled),
+            "updates_tokens": updates,
+            "snapshot_refresh_at": DELTA_LIMIT_TOKENS,
+        },
+    }
 
-    return [{"role": "system", "content": system}] + _merge(
-        [{"role": "user", "content": opening}] + kept
-    )
+
+def build_messages(campaign: dict, history: list[dict], num_ctx: int, snapshot: dict | None = None) -> list[dict]:
+    return build_request(campaign, history, num_ctx, snapshot)["messages"]
+
+
+def continuation(campaign: dict, history: list[dict], num_ctx: int, snapshot: dict | None, task: str) -> list[dict]:
+    """The DM's own conversation through its latest reply, plus a task message for the model.
+
+    Background calls (the post-turn keeper) are sent this way so they extend the DM's cached
+    prompt instead of replacing it in Ollama's single slot; the next DM turn then restores the
+    slot's checkpoint instead of re-reading everything. Pure: nothing is stored.
+    """
+    messages = build_request(campaign, history, num_ctx, snapshot)["messages"]
+    if messages[-1]["role"] == "user" and messages[-1]["content"] == "[Continue.]":
+        messages = messages[:-1]
+    return messages + [{"role": "user", "content": task}]
+
+
+def context_report(campaign: dict, history: list[dict], num_ctx: int, snapshot: dict | None = None) -> dict:
+    """Token cost of each part of the next DM request, for the context meter."""
+    report = build_request(campaign, history, num_ctx, snapshot)["report"]
+    used = sum(p["tokens"] for p in report["parts"])
+    return {"num_ctx": num_ctx, "used": used, **report}

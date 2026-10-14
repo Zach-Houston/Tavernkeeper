@@ -60,7 +60,8 @@ def campaign(tmp_path):
 
 def test_template_seeds_notebook_into_prompt(campaign):
     assert campaign["notebook"].startswith("Time: Day 1, dusk") and campaign["notebook_through"] == 0
-    assert "## Your private notebook" in prompts.system_prompt(campaign)
+    assert "## Your private notebook" not in prompts.system_prompt(campaign)  # changes every turn
+    assert "## Your private notebook" in prompts.build_messages(campaign, [], 32768)[0]["content"]
 
 
 def test_update_records_new_thread_and_rewinds(campaign, monkeypatch):
@@ -85,9 +86,13 @@ def test_update_records_new_thread_and_rewinds(campaign, monkeypatch):
     c = db.get_campaign(cid)
     assert c["notebook_through"] == dm["id"] and "Time: Day 1, night" in c["notebook"]
     assert "- The hooded stranger: Snitch in a cloak" in c["notebook"]
-    request = sent[0][1]["content"]
-    assert "Campaign secrets:" in request and "Corwin" in request
-    assert "PLAYER (Rowan Hale): I enter the Crooked Lantern." in request and "hooded stranger" in request
+    # The keeper continues the DM's own conversation (so it reuses the DM's cached prompt): the
+    # secrets come from the DM's system prompt and the task is the final message.
+    assert "## DM secrets" in sent[0][0]["content"] and "Corwin" in sent[0][0]["content"]
+    assert sent[0][-2] == {"role": "assistant", "content": dm["content"]}
+    task = sent[0][-1]["content"]
+    assert task.startswith("[A task from the app, not part of the story.")
+    assert "PLAYER (Rowan Hale): I enter the Crooked Lantern." in task and "hooded stranger" in task
 
     engine.rewind(cid, dm["id"])
     assert db.get_campaign(cid)["notebook"].startswith("Time: Day 1, dusk")  # back to the seeded plan
@@ -98,7 +103,7 @@ def test_turn_runs_notebook_in_background_and_next_turn_waits(tmp_path, monkeypa
     monkeypatch.setattr(main.db, "init", lambda *a, **k: None)
     replies = ["A hooded stranger watches you.", "The stranger slips out the back door."]
 
-    async def chat_stream(settings, messages, temperature=None, schema=None):
+    async def chat_stream(settings, messages, temperature=None, schema=None, stats=None):
         yield replies.pop(0)
 
     async def chat(settings, messages, temperature=None, schema=None):
@@ -144,7 +149,7 @@ def test_generate_streams_progress_and_creates_campaign(tmp_path, monkeypatch):
     db.init(tmp_path / "g.sqlite3")
     text = json.dumps(GENERATED)
 
-    async def chat_stream(settings, messages, temperature=None, schema=None):
+    async def chat_stream(settings, messages, temperature=None, schema=None, stats=None):
         assert schema["properties"]["monsters"]["items"]["enum"]
         assert "Premise: drowned sailors" in messages[1]["content"]
         for i in range(0, len(text), 25):
@@ -165,7 +170,7 @@ def test_generate_streams_progress_and_creates_campaign(tmp_path, monkeypatch):
 def test_generate_rejects_broken_output(tmp_path, monkeypatch):
     db.init(tmp_path / "g2.sqlite3")
 
-    async def chat_stream(settings, messages, temperature=None, schema=None):
+    async def chat_stream(settings, messages, temperature=None, schema=None, stats=None):
         yield '{"name": "Half a campaign", "setting": '
 
     monkeypatch.setattr(ollama, "chat_stream", chat_stream)

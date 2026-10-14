@@ -67,8 +67,10 @@ for one hero, including non-combat solutions); ### NPCs (6 to 8 named NPCs: role
 they want, what they hide); ### Rewards. 600 to 900 words.
 - notebook: the DM's private plan as play begins. time: the starting in-game day and time of day. \
 clocks: countdowns to what happens if the hero does nothing. threads: one entry per thread with its \
-hidden truth and next beat. offscreen: what each villain and key NPC is doing right now. foreshadowing: \
-2 or 3 hints to plant early and what each pays off.
+hidden truth and next beat. offscreen: what each villain and key NPC is doing right now. minds: one \
+entry per important NPC written as "Attitude: friendly, indifferent or hostile toward the hero. Knows: \
+... Believes: ... Wants: ..." (at the start, NPCs know nothing about the hero). foreshadowing: 2 or 3 \
+hints to plant early and what each pays off.
 - opening: 3 to 5 sentences directing the DM's first scene: where the hero is, the hook, and a situation \
 that ends by asking what the hero does. Never decide the hero's actions or words.
 

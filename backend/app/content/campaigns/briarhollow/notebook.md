@@ -12,6 +12,13 @@ Time: Day 1, dusk (three days before Lantern Night)
 - Corwin Ashby: delivering lamp oil around the village and visiting the barrow each night to continue the rite. Watching newcomers carefully but warmly.
 - Grukk Two-Teeth: holding Cragtooth Hollow with five goblins; sends Snitch to scout the village pens at night.
 - Sister Edda: preparing the Lantern Night procession; troubled by bad dreams of the barrow.
+## NPC minds
+- Corwin Ashby: Attitude: friendly (feigned). Knows: Bram was taken by goblins and Lissa is in the barrow because he took her; nothing yet about Rowan. Believes: no one suspects him. Wants: complete the ritual on Lantern Night and keep any outsider chasing goblins.
+- Marta Quell: Attitude: friendly toward anyone who helps. Knows: every village rumor; Bram and Lissa are missing; goblin tracks were found by the pens. Believes: goblins took both. Wants: her neighbors safe and the inn full.
+- Reeve Hollis Tamsworth: Attitude: indifferent but hopeful. Knows: the missing villagers, the reward he posted, the livestock losses. Believes: goblins are behind it all. Wants: someone capable to deal with it before Lantern Night.
+- Sister Edda Vane: Attitude: indifferent until trust is earned. Knows: the history of the barrow and the Lantern Night rite; the seal needs dawn-blessed oil. Believes: something in the Greywood is waking; she has had dreams of the barrow. Wants: Lantern Night performed properly.
+- Wren Calloway: Attitude: hostile toward outsiders. Knows: the Greywood's trails; she has seen dead things walking at the forest edge. Believes: the village won't listen to her. Wants: Bram found; she was his friend.
+- Grukk Two-Teeth: Attitude: hostile. Knows: the walking dead have killed a third of his tribe; Bram is his prisoner. Believes: a "grey leaf-man" from the village walks with the dead. Wants: the dead-maker stopped and his tribe fed.
 ## Foreshadowing
 - Lissa's dog howling at the forest: the dog smells the grave-dead and Lissa's trail toward the barrow path.
 - Lights in the Greywood at night: Corwin's lantern as he walks to and from the barrow.

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import { CampaignPanel } from "./components/CampaignPanel";
 import { CharacterPanel } from "./components/CharacterPanel";
+import { CodexPanel } from "./components/CodexPanel";
 import { ChatView } from "./components/ChatView";
 import { NewCampaignDialog, SettingsDialog } from "./components/Dialogs";
 import type { Campaign, CampaignSummary, Character, Status } from "./types";
@@ -30,7 +31,7 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [current, setCurrent] = useState<Campaign | null>(null);
-  const [tab, setTab] = useState<"character" | "campaign">("character");
+  const [tab, setTab] = useState<"character" | "codex" | "campaign">("character");
   const [dialog, setDialog] = useState<"new" | "settings" | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
@@ -138,23 +139,32 @@ export default function App() {
       {current && (
         <aside className="panel">
           <div className="tabs">
-            <button className={tab === "character" ? "active" : ""} onClick={() => setTab("character")}>Character</button>
-            <button
-              className={tab === "campaign" ? "active" : ""}
-              onClick={async () => {
-                setTab("campaign");
-                // The notebook updates in the background after turns; fetch the latest.
-                const fresh = await api.campaign(current.id);
-                setCurrent((c) => (c?.id === fresh.id ? fresh : c));
-              }}
-            >
-              Campaign
-            </button>
+            {(["character", "codex", "campaign"] as const).map((t) => (
+              <button
+                key={t}
+                className={tab === t ? "active" : ""}
+                onClick={async () => {
+                  setTab(t);
+                  if (t === "character") return;
+                  // The codex and notebook update in the background after turns; fetch the latest.
+                  const fresh = await api.campaign(current.id);
+                  setCurrent((c) => (c?.id === fresh.id ? fresh : c));
+                }}
+              >
+                {t.charAt(0).toUpperCase() + t.slice(1)}
+              </button>
+            ))}
             <button className="link only-narrow close" onClick={() => setPanelOpen(false)}>✕</button>
           </div>
           <div className="panel-body">
             {tab === "character" ? (
               <CharacterPanel character={current.character} onSave={saveCharacter} />
+            ) : tab === "codex" ? (
+              <CodexPanel
+                name={current.character.name}
+                codex={current.codex}
+                onSave={async (codex) => setCurrent(await api.updateCampaign(current.id, { codex }))}
+              />
             ) : (
               <CampaignPanel
                 key={current.id}
@@ -164,6 +174,7 @@ export default function App() {
                   setCurrent(fresh);
                   return fresh.chronicle_through !== current.chronicle_through;
                 }}
+                onAudit={async () => setCurrent(await api.audit(current.id))}
                 onSave={async (fields) => {
                   setCurrent(await api.updateCampaign(current.id, fields));
                   refreshList();

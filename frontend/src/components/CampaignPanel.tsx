@@ -50,16 +50,18 @@ interface Props {
   onSave: (fields: Partial<Fields>) => Promise<void>;
   /** Resolves true if anything was condensed. */
   onCondense: () => Promise<boolean>;
+  onAudit: () => Promise<void>;
   onDelete: () => void;
 }
 
-export function CampaignPanel({ campaign, onSave, onCondense, onDelete }: Props) {
+export function CampaignPanel({ campaign, onSave, onCondense, onAudit, onDelete }: Props) {
   const [draft, setDraft] = useState<Fields>(pick(campaign));
   const base = useRef<Fields>(pick(campaign));
   const [showSpoilers, setShowSpoilers] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [condensing, setCondensing] = useState(false);
+  const [auditing, setAuditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // The chronicle and notebook update in the background. Take new values for fields the
@@ -142,6 +144,23 @@ export function CampaignPanel({ campaign, onSave, onCondense, onDelete }: Props)
           )}
         </label>
       ))}
+      {showSpoilers && (
+        <AuditReport
+          audit={campaign.audit}
+          busy={auditing}
+          onRun={async () => {
+            setAuditing(true);
+            setError(null);
+            try {
+              await onAudit();
+            } catch (e) {
+              setError(String((e as Error).message));
+            } finally {
+              setAuditing(false);
+            }
+          }}
+        />
+      )}
       {error && <div className="error-banner">{error}</div>}
       <p className="muted small">
         Bestiary: {campaign.monsters.length ? campaign.monsters.join(", ") : "none"}
@@ -153,5 +172,55 @@ export function CampaignPanel({ campaign, onSave, onCondense, onDelete }: Props)
         </button>
       </div>
     </form>
+  );
+}
+
+interface Issue {
+  document: string;
+  section: string;
+  name: string;
+  problem: string;
+  action: string;
+  text: string;
+  applied?: boolean;
+}
+
+function AuditReport({ audit, busy, onRun }: { audit: string; busy: boolean; onRun: () => void }) {
+  let issues: Issue[] | null = null;
+  try {
+    issues = audit ? (JSON.parse(audit).issues as Issue[]) : null;
+  } catch {
+    issues = null;
+  }
+  return (
+    <div className="audit">
+      <div className="audit-head">
+        <span>Consistency check</span>
+        <button type="button" className="link" disabled={busy} onClick={onRun}>
+          {busy ? "Checking…" : "Check now"}
+        </button>
+      </div>
+      <small className="muted">
+        Every ten turns the model compares the notebook and codex against what actually happened and fixes
+        contradictions. Your hero's mistaken beliefs are left alone.
+      </small>
+      {issues === null ? (
+        <p className="muted small">Not run yet.</p>
+      ) : issues.length === 0 ? (
+        <p className="muted small">Last check found no contradictions.</p>
+      ) : (
+        <ul className="audit-issues">
+          {issues.map((i, n) => (
+            <li key={n} className={i.applied ? "" : "skipped"}>
+              <strong>{i.document === "codex" ? "Codex" : "Notebook"} · {i.name}</strong>
+              <span>{i.problem}</span>
+              <small className="muted">
+                {i.applied ? (i.action === "remove" ? "Removed." : `Rewritten: ${i.text}`) : "Not applied (entry not found)."}
+              </small>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

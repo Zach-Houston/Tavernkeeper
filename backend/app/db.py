@@ -21,6 +21,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "think": False,
     "bookkeeper": True,
     "notebook": True,
+    "audit": True,
 }
 
 SCHEMA = """
@@ -66,6 +67,33 @@ CREATE TABLE IF NOT EXISTS notebooks (
     created_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_notebooks_campaign ON notebooks(campaign_id, id);
+-- The hero's codex: what they know or believe about people, places, creatures and lore.
+CREATE TABLE IF NOT EXISTS codices (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id        INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    through_message_id INTEGER NOT NULL,
+    content            TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_codices_campaign ON codices(campaign_id, id);
+-- Consistency check reports (JSON), versioned so rewinding drops reports about undone turns.
+CREATE TABLE IF NOT EXISTS audits (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id        INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    through_message_id INTEGER NOT NULL,
+    content            TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audits_campaign ON audits(campaign_id, id);
+-- The DM prompt's campaign-state snapshot (JSON); see prompts.py. through_message_id is its base.
+CREATE TABLE IF NOT EXISTS prompt_snapshots (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id        INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    through_message_id INTEGER NOT NULL,
+    content            TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_snapshots_campaign ON prompt_snapshots(campaign_id, id);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -241,15 +269,20 @@ def delete_messages_from(campaign_id: int, message_id: int) -> int:
     return cur.rowcount
 
 
-# --- snapshots: chronicle and DM notebook ------------------------------------------
+# --- snapshots: chronicle, DM notebook and hero codex --------------------------------
 # Both are versioned per campaign. Each row covers play up to through_message_id, so
 # rewinding before that message drops the row and falls back to the previous version.
 
-SNAPSHOT_TABLES = {"chronicles": "chronicle", "notebooks": "notebook"}
+SNAPSHOT_TABLES = {"chronicles": "chronicle", "notebooks": "notebook", "codices": "codex", "audits": "audit"}
+
+
+# Versioned like the others but internal: the DM prompt's state snapshot (JSON). Not loaded onto
+# the campaign, since it's large and only the prompt builder needs it.
+INTERNAL_SNAPSHOT_TABLES = ("prompt_snapshots",)
 
 
 def _table(table: str) -> str:
-    if table not in SNAPSHOT_TABLES:
+    if table not in SNAPSHOT_TABLES and table not in INTERNAL_SNAPSHOT_TABLES:
         raise ValueError(f"Unknown snapshot table {table!r}")
     return table
 
@@ -283,7 +316,7 @@ def set_snapshot_text(table: str, campaign_id: int, content: str) -> None:
 def delete_snapshots_from(campaign_id: int, message_id: int) -> None:
     """Drop every snapshot that covers messages being deleted (rewinding before them)."""
     with connect() as conn:
-        for table in SNAPSHOT_TABLES:
+        for table in (*SNAPSHOT_TABLES, *INTERNAL_SNAPSHOT_TABLES):
             conn.execute(
                 f"DELETE FROM {table} WHERE campaign_id = ? AND through_message_id >= ?",
                 (campaign_id, message_id),

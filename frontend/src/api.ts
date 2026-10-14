@@ -2,6 +2,7 @@ import type {
   Campaign,
   CampaignSummary,
   Character,
+  ContextReport,
   GenerateEvent,
   Message,
   Settings,
@@ -41,7 +42,9 @@ export const api = {
     }),
   updateCampaign: (
     id: number,
-    patch: Partial<Omit<Campaign, "id" | "character" | "chronicle_through" | "notebook_through">> & {
+    patch: Partial<
+      Omit<Campaign, "id" | "character" | "chronicle_through" | "notebook_through" | "codex_through" | "audit" | "audit_through">
+    > & {
       character?: Character;
     },
   ) =>
@@ -51,10 +54,13 @@ export const api = {
     }),
   deleteCampaign: (id: number) => request<void>(`/campaigns/${id}`, { method: "DELETE" }),
   messages: (id: number) => request<Message[]>(`/campaigns/${id}/messages`),
+  context: (id: number) => request<ContextReport>(`/campaigns/${id}/context`),
+  settled: (id: number) => request<Campaign>(`/campaigns/${id}/settled`),
   rewind: (id: number, messageId: number) =>
     request<{ deleted: number }>(`/campaigns/${id}/messages/${messageId}`, {
       method: "DELETE",
     }),
+  audit: (id: number) => request<Campaign>(`/campaigns/${id}/audit`, { method: "POST" }),
   condense: (id: number) => request<Campaign>(`/campaigns/${id}/condense`, { method: "POST" }),
   roll: (id: number, expression: string) =>
     request<Message>(`/campaigns/${id}/roll`, {

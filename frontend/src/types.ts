@@ -96,6 +96,10 @@ export interface Campaign {
   chronicle_through: number;
   notebook: string;
   notebook_through: number;
+  codex: string;
+  codex_through: number;
+  audit: string;
+  audit_through: number;
 }
 
 export interface Template {
@@ -164,6 +168,7 @@ export interface Settings {
   think: boolean;
   bookkeeper: boolean;
   notebook: boolean;
+  audit: boolean;
 }
 
 export interface Status {
@@ -171,6 +176,21 @@ export interface Status {
   models: string[];
   model_available: boolean;
   settings: Settings;
+}
+
+export interface ContextReport {
+  num_ctx: number;
+  used: number;
+  parts: { label: string; tokens: number; kind: "stable" | "snapshot" | "turn" | "history" | "reserve" }[];
+  older_messages: number;
+  recalled: number;
+  last_reply: {
+    prompt_eval_count?: number;
+    prompt_eval_cached_count?: number;
+    prompt_eval_duration?: number;
+    eval_count?: number;
+    eval_duration?: number;
+  } | null;
 }
 
 export type TurnEvent =

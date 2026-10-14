@@ -74,10 +74,22 @@ async def chat(
         raise OllamaError(f"Ollama request failed: {e}") from e
 
 
+STAT_KEYS = ("prompt_eval_count", "prompt_eval_cached_count", "prompt_eval_duration", "eval_count",
+             "eval_duration", "total_duration")
+
+
 async def chat_stream(
-    settings: dict, messages: list[dict], temperature: float | None = None, schema: dict | None = None
+    settings: dict,
+    messages: list[dict],
+    temperature: float | None = None,
+    schema: dict | None = None,
+    stats: dict | None = None,
 ) -> AsyncIterator[str]:
-    """Stream assistant content chunks from /api/chat. `schema` forces JSON output matching it."""
+    """Stream assistant content chunks from /api/chat. `schema` forces JSON output matching it.
+
+    If `stats` is given, it's filled with Ollama's timing and prompt-cache counts when the reply
+    finishes (not if the caller stops reading early).
+    """
     base_url = settings["ollama_url"].rstrip("/")
     payload = await _payload(settings, messages, True, temperature, None if schema is None else False)
     if schema is not None:
@@ -98,6 +110,8 @@ async def chat_stream(
                     if content:
                         yield content
                     if chunk.get("done"):
+                        if stats is not None:
+                            stats.update({k: chunk[k] for k in STAT_KEYS if k in chunk})
                         break
     except httpx.ConnectError as e:
         raise OllamaError(f"Can't reach Ollama at {base_url}. Is it running?") from e

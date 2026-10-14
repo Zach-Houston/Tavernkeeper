@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, streamTurn } from "../api";
-import type { Campaign, Character, Message, TurnEvent } from "../types";
+import type { Campaign, Character, ContextReport, Message, TurnEvent } from "../types";
+import { ContextMeter } from "./ContextMeter";
 import { Narration } from "./Narration";
 import { RollCard } from "./RollCard";
 
@@ -19,6 +20,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [memoryBusy, setMemoryBusy] = useState(false);
+  const [context, setContext] = useState<ContextReport | null>(null);
   const [input, setInput] = useState("");
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -28,6 +30,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
   const load = useCallback(async () => {
     try {
       setMessages(await api.messages(campaign.id));
+      api.context(campaign.id).then(setContext).catch(() => setContext(null));
     } catch (e) {
       setError(String((e as Error).message));
     }
@@ -84,6 +87,11 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
       await load();
       onActivity();
       inputRef.current?.focus();
+      // The notebook, codex and sheet fixes finish in the background a few seconds later.
+      api.settled(campaign.id).then(() => {
+        load();
+        onActivity();
+      }).catch(() => {});
     }
   };
 
@@ -213,6 +221,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
       </div>
 
       <div className="composer">
+        <ContextMeter report={context} />
         <div className="dice-tray">
           {DICE.map((d) => (
             <button key={d} className="die" onClick={() => freeRoll(`1d${d}`)} title={`Roll 1d${d}`}>

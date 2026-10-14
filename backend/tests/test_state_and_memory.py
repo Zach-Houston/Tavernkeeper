@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 
@@ -78,7 +79,7 @@ def fake(monkeypatch):
     replies: list[str] = []
     summaries: list[list[dict]] = []
 
-    async def chat_stream(settings, messages):
+    async def chat_stream(settings, messages, temperature=None, schema=None, stats=None):
         yield replies.pop(0)
 
     async def chat(settings, messages, temperature=None):
@@ -139,15 +140,16 @@ def test_chronicle_folds_old_messages(campaign, fake):
 
 
 def test_bookkeeper_catches_untagged_changes(campaign, monkeypatch):
-    from app import bookkeeper
+    from app import notebook
 
     seen: list[list[dict]] = []
 
     async def chat(settings, messages, temperature=None, schema=None):
         seen.append(messages)
-        assert schema == bookkeeper.SCHEMA
+        assert schema == notebook.UPDATE_SCHEMA  # one keeper call handles the sheet too
         # One real miss, plus a removal of something not in the inventory (dropped, not applied).
-        return '{"tags": ["item remove Bram\'s letter", "[[item remove Vorpal Sword]]"]}'
+        return json.dumps({"time": "", "npcs_in_scene": [], "minds": [], "upserts": [], "removals": [],
+                           "codex": [], "sheet_tags": ["item remove Bram's letter", "[[item remove Vorpal Sword]]"]})
 
     monkeypatch.setattr(ollama, "chat", chat)
     cid = campaign["id"]
@@ -156,9 +158,8 @@ def test_bookkeeper_catches_untagged_changes(campaign, monkeypatch):
     data, _ = engine._apply_sheet_tags(db.get_campaign(cid), text)
     db.add_message(cid, "dm", text, data)
 
-    events = run(bookkeeper.reconcile(cid, start))
-    assert [e["type"] for e in events] == ["message", "character"]
-    assert "Already applied: -1 gp" in seen[0][1]["content"]
+    assert run_coro(notebook.update(cid, start))
+    assert len(seen) == 1 and "Already applied to the sheet: -1 gp" in seen[0][-1]["content"]
     c = db.get_campaign(cid)["character"]
     assert "Bram's letter" not in c["inventory"] and c["gold"] == 9
     dm = db.list_messages(cid)[-1]
@@ -180,3 +181,7 @@ def test_bookkeeper_never_duplicates_dm_changes():
         "heal 3", "item remove Set of bone dice", "condition add Frightened",
     ]
     assert bookkeeper.new_tags(proposed, applied) == ["item remove Set of bone dice", "condition add Frightened"]
+
+
+def run_coro(coro):
+    return asyncio.run(coro)

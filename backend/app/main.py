@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import bookkeeper, content, db, engine, generator, memory, notebook, ollama, rolls
+from . import consistency, content, db, engine, generator, memory, notebook, ollama, prompts, rolls
 from .character import Character
 from .dice import DiceError
 
@@ -70,6 +70,7 @@ class SettingsIn(BaseModel):
     think: bool | None = None
     bookkeeper: bool | None = None
     notebook: bool | None = None
+    audit: bool | None = None
 
 
 @app.get("/api/settings")
@@ -145,6 +146,7 @@ class CampaignPatch(BaseModel):
     opening: str | None = None
     chronicle: str | None = None
     notebook: str | None = None
+    codex: str | None = None
     monsters: list[str] | None = None
     character: Character | None = None
 
@@ -155,7 +157,7 @@ async def patch_campaign(campaign_id: int, body: CampaignPatch) -> dict:
     fields = body.model_dump(exclude_none=True)
     if body.character is not None:
         fields["character"] = body.character.dump()
-    if "chronicle" in fields or "notebook" in fields:
+    if any(key in fields for key in db.SNAPSHOT_TABLES.values()):
         await engine.wait_background(campaign_id)  # don't let a pending update overwrite the edit
     campaign = db.get_campaign(campaign_id)
     for table, key in db.SNAPSHOT_TABLES.items():
@@ -181,6 +183,22 @@ async def condense(campaign_id: int) -> dict:
     return db.get_campaign(campaign_id)  # type: ignore[return-value]
 
 
+@app.post("/api/campaigns/{campaign_id}/audit")
+async def audit(campaign_id: int) -> dict:
+    """Run the consistency check now and return the updated campaign."""
+    _campaign_or_404(campaign_id)
+    lock = engine.lock_for(campaign_id)
+    if lock.locked():
+        raise HTTPException(409, "The DM is still responding")
+    async with lock:
+        await engine.wait_background(campaign_id)
+        try:
+            await consistency.run(campaign_id)
+        except ollama.OllamaError as e:
+            raise HTTPException(502, str(e))
+    return db.get_campaign(campaign_id)  # type: ignore[return-value]
+
+
 @app.delete("/api/campaigns/{campaign_id}", status_code=204)
 def delete_campaign(campaign_id: int) -> None:
     if not db.delete_campaign(campaign_id):
@@ -188,6 +206,27 @@ def delete_campaign(campaign_id: int) -> None:
 
 
 # --- messages & turns ------------------------------------------------------------
+
+@app.get("/api/campaigns/{campaign_id}/settled")
+async def settled(campaign_id: int) -> dict:
+    """Wait for this campaign's background work (notebook, codex, sheet fixes) to finish, then
+    return the campaign so the UI can show the updated sheet and change chips."""
+    _campaign_or_404(campaign_id)
+    await engine.wait_background(campaign_id)
+    return db.get_campaign(campaign_id)  # type: ignore[return-value]
+
+
+@app.get("/api/campaigns/{campaign_id}/context")
+def context(campaign_id: int) -> dict:
+    """What the next DM request will contain, part by part, plus the last reply's Ollama stats."""
+    campaign = _campaign_or_404(campaign_id)
+    history = db.list_messages(campaign_id)
+    report = prompts.context_report(campaign, history, int(db.get_settings()["num_ctx"]),
+                                    engine.load_prompt_snapshot(campaign_id))
+    last = next((m for m in reversed(history) if m["role"] == "dm" and m["data"].get("stats")), None)
+    report["last_reply"] = last["data"]["stats"] if last else None
+    return report
+
 
 @app.get("/api/campaigns/{campaign_id}/messages")
 def messages(campaign_id: int) -> list[dict]:
@@ -230,16 +269,15 @@ def _stream(campaign_id: int, events: AsyncIterator[dict]) -> StreamingResponse:
                     yield line(event)
             except (engine.TurnError, ollama.OllamaError) as e:
                 yield line({"type": "error", "error": str(e)})
-            # After the narration: catch untagged sheet changes, then condense old history if needed.
-            async for event in bookkeeper.reconcile(campaign_id, start_id):
-                yield line(event)
+            # After the narration: condense old history if needed.
             async for event in memory.maybe_fold(campaign_id):
                 yield line(event)
-            # The notebook is hidden from the player, so update it after replying instead of
-            # making them wait. It runs every turn: improvised hints need a decided truth before
-            # the player can follow them up, which is often the very next turn.
-            if db.get_settings().get("notebook", True):
-                engine.run_in_background(campaign_id, notebook.update(campaign_id, start_id))
+            # One background call updates the notebook, NPC minds and codex and catches untagged
+            # sheet changes while the player reads; the UI refreshes via /settled. It runs every
+            # turn, since improvised hints need a decided truth before the player follows them up.
+            engine.run_in_background(campaign_id, notebook.update(campaign_id, start_id))
+            # Every ten DM turns (or after the chronicle condenses), check memory for contradictions.
+            engine.run_in_background(campaign_id, consistency.maybe_run(campaign_id))
             yield line({"type": "done"})
 
     return StreamingResponse(body(), media_type="application/x-ndjson")

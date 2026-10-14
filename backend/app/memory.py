@@ -23,18 +23,17 @@ Merge the new transcript into the existing chronicle and output only the complet
 in Markdown, with these sections:
 ## Story so far
 Chronological bullet points. Keep recent events detailed; compress older events into fewer bullets.
-## People
-One bullet per named character: who they are, their attitude toward {name}, what they know or want.
-## Places
-One bullet per location visited or learned about.
 ## Quests and leads
 Open goals, unanswered questions, and clues found. Mark resolved ones as resolved.
 ## Promises, debts and notable items
 Deals made, favors owed, rewards offered, and important items gained or lost.
 
+People, places, creatures and lore are tracked separately in {name}'s codex and the DM's notebook, so \
+don't add sections describing them; name them in the story only where the events need it.
+
 Rules: keep every name, number and unresolved thread. Record only what happened in the transcript or \
 the existing chronicle; never invent events. Note secrets {name} has actually uncovered. Write in past tense. \
-Stay under 900 words."""
+Stay under 700 words."""
 
 
 def _transcript(messages: list[dict], player_name: str) -> str:
@@ -56,7 +55,7 @@ def plan_fold(campaign: dict, messages: list[dict], num_ctx: int, force: bool = 
     pending = prompts.unsummarized(campaign, messages)
     if not pending:
         return []
-    budget = max(1, prompts.history_budget(campaign, num_ctx))
+    budget = max(1, prompts.history_budget(campaign, num_ctx, messages))
     costs = [prompts.tokens(prompts.history_message(m)["content"]) for m in pending]
     if not force and sum(costs) <= SUMMARIZE_AT * budget:
         return []
