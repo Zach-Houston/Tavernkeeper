@@ -33,6 +33,7 @@ CHARS_PER_TOKEN = 3.5
 RESPONSE_RESERVE_TOKENS = 2048
 RECENT_MESSAGES = 6  # how far back "recent" reaches for relevance matching
 FULL_CODEX_TOKENS = 1500  # below this the whole codex is sent; above it, only relevant entries
+CODEX_VIEW_FACTS = 2  # facts per codex entry (the latest) once the codex is too large to send whole
 FULL_MINDS_TOKENS = 600  # same for the notebook's NPC minds
 
 DM_ROLE = """\
@@ -314,18 +315,23 @@ def _codex_view(text: str, name: str, words: set[str], phrase: str, related: set
         return f"(empty: {name} knows only common knowledge so far)"
     if tokens(text) <= FULL_CODEX_TOKENS:
         return text
-    # Large codex: full entries for what the scene touches (by name, or by meaning when an
-    # embedding model is installed), names only for the rest.
+    # Large codex: summaries with only the latest facts; if that's still large, those for what the
+    # scene touches (by name, or by meaning when an embedding model is installed), names only for
+    # the rest.
     doc = notebook.parse_codex(text)
+    short = notebook.render_codex(doc, CODEX_VIEW_FACTS)
+    if tokens(short) <= FULL_CODEX_TOKENS:
+        return short
     lines = []
     for key, title in notebook.CODEX_SECTIONS.items():
         entries = doc.get(key) or {}
         keep, rest = _filter_entries(entries, words, phrase)
-        keep.update({n: t for n, t in entries.items() if n in related and n not in keep})
+        keep.update({n: e for n, e in entries.items() if n in related and n not in keep})
         rest = [n for n in rest if n not in keep]
         if keep or rest:
             lines.append(f"## {title}")
-            lines += [f"- {n}: {t}" if t else f"- {n}" for n, t in keep.items()]
+            for n, e in keep.items():
+                lines += notebook.codex_lines(n, e, CODEX_VIEW_FACTS)
             if rest:
                 lines.append("- Also known: " + ", ".join(rest))
     return "\n".join(lines)
@@ -417,6 +423,23 @@ def _diff_lines(old_doc: dict, new_doc: dict, sections: dict) -> list[str]:
     return lines
 
 
+def _codex_diff_lines(old_doc: dict, new_doc: dict) -> list[str]:
+    """Changed codex entries: the current summary and only the facts that are new."""
+    lines = []
+    for key, title in notebook.CODEX_SECTIONS.items():
+        old, new = old_doc.get(key) or {}, new_doc.get(key) or {}
+        for name, entry in new.items():
+            before = old.get(name)
+            if before == entry:
+                continue
+            head, *facts = notebook.codex_lines(name, entry)
+            lines.append(f"- [{title}] {head[2:]}")
+            known = set(notebook.codex_lines(name, before)[1:]) if before else set()
+            lines += [f for f in facts if f not in known]
+        lines += [f"- [{title}] {name}: (no longer applies)" for name in old if name not in new]
+    return lines
+
+
 def state_delta(campaign: dict, old: dict, new: dict, recalled: list[str]) -> str:
     """What changed between two states, as a <dm-update> block ("" if nothing did)."""
     name = campaign["character"].get("name", "the hero")
@@ -426,8 +449,7 @@ def state_delta(campaign: dict, old: dict, new: dict, recalled: list[str]) -> st
     nb_lines += _diff_lines(old_nb, new_nb, notebook.SECTIONS)
     if nb_lines:
         parts.append("## Notebook changes\n" + "\n".join(nb_lines))
-    cx_lines = _diff_lines(notebook.parse_codex(old["codex"]), notebook.parse_codex(new["codex"]),
-                           notebook.CODEX_SECTIONS)
+    cx_lines = _codex_diff_lines(notebook.parse_codex(old["codex"]), notebook.parse_codex(new["codex"]))
     if cx_lines:
         parts.append(f"## Codex changes (what {name} knows)\n" + "\n".join(cx_lines))
     if new["sheet"] != old["sheet"]:

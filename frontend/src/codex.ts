@@ -1,7 +1,15 @@
+export interface CodexFact {
+  source: string;
+  fact: string;
+}
+
+/** What the hero believes now (summary) and how they came to know it (facts, oldest first). */
 export interface CodexEntry {
   name: string;
-  text: string;
+  summary: string;
+  /** Only set for one-line entries in the older "- Name: text (Source: how.)" form. */
   source: string;
+  facts: CodexFact[];
   section: string;
 }
 
@@ -10,11 +18,13 @@ export const CODEX_SECTIONS: { key: string; title: string; hints: string[]; empt
   { key: "people", title: "People", hints: ["people", "person", "npc", "character"], empty: "Nobody yet." },
   { key: "places", title: "Places", hints: ["place", "location"], empty: "Nowhere yet." },
   { key: "creatures", title: "Creatures", hints: ["creature", "monster", "beast", "bestiary"], empty: "No creatures yet." },
+  { key: "items", title: "Items", hints: ["item", "artifact", "treasure"], empty: "No notable items yet." },
   { key: "lore", title: "Lore", hints: ["lore", "history", "knowledge"], empty: "No lore yet." },
 ];
 
-const SOURCE_RE = /\s*\(Source:\s*([\s\S]+?)\.?\)\s*$/i;
+const SOURCE_RE = /\s*\(Source:\s*([^)]*?)\.?\s*\)\s*$/i;
 
+/** Mirrors parse_codex in backend/app/notebook.py: indented "- source: fact" lines are an entry's history. */
 export function parseCodex(text: string): Record<string, CodexEntry[]> {
   const out: Record<string, CodexEntry[]> = Object.fromEntries(CODEX_SECTIONS.map((s) => [s.key, []]));
   let section: string | null = null;
@@ -29,26 +39,40 @@ export function parseCodex(text: string): Record<string, CodexEntry[]> {
       continue;
     }
     if (!section) continue;
-    if (line.startsWith("-") || line.startsWith("*")) {
+    const bullet = line.startsWith("-") || line.startsWith("*");
+    if (bullet && last && /^\s/.test(raw)) {
+      const body = line.slice(1).trim();
+      const colon = body.indexOf(":");
+      last.facts.push(colon >= 0
+        ? { source: body.slice(0, colon).trim(), fact: body.slice(colon + 1).trim() }
+        : { source: "", fact: body });
+    } else if (bullet) {
       const body = line.slice(1).trim();
       const colon = body.indexOf(":");
       const name = (colon >= 0 ? body.slice(0, colon) : body).replace(/\*/g, "").trim();
-      last = { name, text: colon >= 0 ? body.slice(colon + 1).trim() : "", source: "", section };
+      last = { name, summary: colon >= 0 ? body.slice(colon + 1).trim() : "", source: "", facts: [], section };
       out[section].push(last);
     } else if (last) {
-      last.text = `${last.text} ${line}`.trim();
+      const fact = last.facts[last.facts.length - 1];
+      if (fact) fact.fact = `${fact.fact} ${line}`.trim();
+      else last.summary = `${last.summary} ${line}`.trim();
     }
   }
   for (const entries of Object.values(out)) {
     for (const e of entries) {
-      const m = SOURCE_RE.exec(e.text);
+      const m = SOURCE_RE.exec(e.summary);
       if (m) {
         e.source = m[1];
-        e.text = e.text.slice(0, m.index).trim();
+        e.summary = e.summary.slice(0, m.index).trim();
       }
     }
   }
   return out;
+}
+
+/** An entry's history as one list, with a one-line entry's own source standing in for its first fact. */
+export function codexHistory(e: CodexEntry): CodexFact[] {
+  return e.facts.length || !e.source ? e.facts : [{ source: e.source, fact: "" }];
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

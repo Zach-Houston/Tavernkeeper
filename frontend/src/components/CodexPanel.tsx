@@ -1,10 +1,25 @@
 import { useEffect, useMemo, useState } from "react";
-import { CODEX_SECTIONS as SECTIONS, parseCodex, type CodexEntry as Entry } from "../codex";
+import { CODEX_SECTIONS as SECTIONS, codexHistory, parseCodex, type CodexEntry as Entry, type CodexFact } from "../codex";
 
 interface Props {
   name: string;
   codex: string;
   onSave: (codex: string) => Promise<void>;
+}
+
+/** How the hero learned about something, oldest first. */
+export function CodexFacts({ facts }: { facts: CodexFact[] }) {
+  if (facts.length === 0) return null;
+  return (
+    <ol className="codex-facts">
+      {facts.map((f, i) => (
+        <li key={i}>
+          {f.source && <span className="muted">{f.source}{f.fact ? ": " : ""}</span>}
+          {f.fact}
+        </li>
+      ))}
+    </ol>
+  );
 }
 
 export function CodexPanel({ name, codex, onSave }: Props) {
@@ -36,9 +51,10 @@ export function CodexPanel({ name, codex, onSave }: Props) {
         <label>
           Codex
           <small className="muted">
-            One entry per line under ## People, ## Places, ## Creatures or ## Lore, written as
-            "- Name: what {name} knows (Source: how they learned it.)". The DM treats this as {name}'s
-            knowledge, so whatever you write here, {name} knows.
+            One entry per line under ## People, ## Places, ## Creatures, ## Items or ## Lore, written as
+            "- Name: what {name} believes now", followed by indented "  - Day 1, told by Marta: what was
+            learned" lines, oldest first. The DM treats this as {name}'s knowledge, so whatever you write
+            here, {name} knows.
           </small>
           <textarea rows={24} value={draft} onChange={(e) => setDraft(e.target.value)} />
         </label>
@@ -51,7 +67,8 @@ export function CodexPanel({ name, codex, onSave }: Props) {
   }
 
   const q = query.trim().toLowerCase();
-  const matches = (e: Entry) => !q || `${e.name} ${e.text} ${e.source}`.toLowerCase().includes(q);
+  const matches = (e: Entry) =>
+    !q || [e.name, e.summary, e.source, ...e.facts.flatMap((f) => [f.source, f.fact])].join(" ").toLowerCase().includes(q);
 
   return (
     <div className="sheet codex">
@@ -81,13 +98,21 @@ export function CodexPanel({ name, codex, onSave }: Props) {
               <p className="muted small">{s.empty}</p>
             ) : (
               <ul className="codex-entries">
-                {entries.map((e) => (
-                  <li key={e.name}>
-                    <strong>{e.name}</strong>
-                    {e.text && <p>{e.text}</p>}
-                    {e.source && <small className="muted">{e.source}</small>}
-                  </li>
-                ))}
+                {entries.map((e) => {
+                  const history = codexHistory(e);
+                  return (
+                    <li key={e.name}>
+                      <strong>{e.name}</strong>
+                      {e.summary && <p>{e.summary}</p>}
+                      {history.length > 0 && (
+                        <details open={!!q && history.some((f) => `${f.source} ${f.fact}`.toLowerCase().includes(q))}>
+                          <summary className="muted small">How you know ({history.length})</summary>
+                          <CodexFacts facts={history} />
+                        </details>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>

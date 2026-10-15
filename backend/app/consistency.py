@@ -63,7 +63,9 @@ allowed to be wrong. A false belief is only an issue once events have already sh
 
 For each real issue return: document, section (the entry's section key), name (the exact existing \
 entry name), problem (one sentence), action ("rewrite" with the corrected full entry text, or \
-"remove"), and text ("" when removing). Return an empty list if everything is consistent. Never invent \
+"remove"), and text ("" when removing). A codex entry is a summary line followed by indented \
+"- source: fact" lines; a rewrite's text replaces the summary and keeps those lines, unless one of them \
+is wrong: then give the corrected summary followed by every fact line to keep, one per line. Return an empty list if everything is consistent. Never invent \
 problems, and never "fix" an entry by adding events that didn't happen."""
 
 
@@ -90,6 +92,8 @@ def _apply(issue: dict, nb: dict, codex: dict) -> bool:
     if issue.get("action") == "remove":
         del entries[existing]
         return True
+    if doc is codex:
+        return notebook.revise_codex(codex, issue["section"], existing, issue.get("text", ""))
     return notebook._upsert(doc, issue["section"], existing, issue.get("text", ""))
 
 

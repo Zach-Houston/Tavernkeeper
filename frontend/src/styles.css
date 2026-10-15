@@ -298,6 +298,9 @@ textarea { resize: vertical; }
 .codex-entries strong { color: var(--accent); font-family: var(--font-title); font-size: 13px; letter-spacing: 0.02em; }
 .codex-entries p { margin: 0; font-family: var(--font-story); font-size: 15px; line-height: 1.45; }
 .codex-entries small { font-size: 11px; font-style: italic; }
+.codex-entries details summary { cursor: pointer; font-size: 11px; font-style: italic; width: fit-content; }
+.codex-facts { margin: 4px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; font-size: 13px; line-height: 1.4; }
+.codex-facts .muted { font-style: italic; }
 
 /* ---------- context meter ---------- */
 .meter { position: relative; margin-bottom: 8px; outline: none; }

@@ -11,7 +11,7 @@ The notebook (hidden from the player): the DM's evolving plan.
 - story clocks (countdowns) and the in-game date and time.
 
 The codex (shown to the player): what the hero knows or believes about people, places,
-creatures and lore, including mistaken beliefs, and how they learned it. The DM reads it to
+creatures, items and lore, including mistaken beliefs, and how they learned it. The DM reads it to
 keep the hero's perceptions honest; the notebook holds the truth, the codex holds the hero's view.
 
 Both are stored as plain text in a fixed layout so people can edit them:
@@ -31,7 +31,7 @@ import re
 from . import bookkeeper, db, ollama, rolls, scene, state
 from .character import Character
 
-_SOURCE_SUFFIX = re.compile(r"(\s*\(Source:[^)]*\))+\s*$", re.IGNORECASE)
+_SOURCE_SUFFIX = re.compile(r"\s*\(Source:\s*([^)]*?)\.?\s*\)\s*$", re.IGNORECASE)
 
 SECTIONS = {
     "clocks": "Clocks",
@@ -44,13 +44,18 @@ _SECTION_HINTS = {
     "clock": "clocks", "thread": "threads", "off": "offscreen", "mind": "minds", "foreshadow": "foreshadowing",
 }
 
-CODEX_SECTIONS = {"people": "People", "places": "Places", "creatures": "Creatures", "lore": "Lore"}
+CODEX_SECTIONS = {"people": "People", "places": "Places", "creatures": "Creatures", "items": "Items", "lore": "Lore"}
 _CODEX_HINTS = {
     "people": "people", "person": "people", "npc": "people", "character": "people",
     "place": "places", "location": "places",
     "creature": "creatures", "monster": "creatures", "beast": "creatures", "bestiary": "creatures",
+    "item": "items", "artifact": "items", "treasure": "items",
     "lore": "lore", "history": "lore", "knowledge": "lore",
 }
+# A codex entry is the hero's current belief (the summary, rewritten as beliefs change) plus the
+# history of how they came to know it, one fact per line. The keeper sends only what's new; the
+# app appends it, because asked to rewrite whole entries the model dropped older facts.
+_CODEX_FIELDS = ("name", "section", "summary", "learned", "source")
 
 
 def _entry_schema(sections: dict, extra: dict | None = None) -> dict:
@@ -90,13 +95,23 @@ UPDATE_SCHEMA = {
                 "required": ["section", "name"],
             },
         },
-        "codex": {"type": "array", "items": _entry_schema(CODEX_SECTIONS, {"source": {"type": "string"}})},
+        "codex": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {f: {"type": "string", "enum": list(CODEX_SECTIONS)} if f == "section"
+                               else {"type": "string"} for f in _CODEX_FIELDS},
+                "required": list(_CODEX_FIELDS),
+            },
+        },
         "sheet_tags": {"type": "array", "items": {"type": "string"}},
         **scene.SCHEMA_PROPS,
     },
     "required": ["time", "npcs_in_scene", "minds", "upserts", "removals", "codex", "sheet_tags",
                  *scene.SCHEMA_PROPS],
 }
+
+KEEPER_FACTS = 3  # facts per codex entry the keeper sees; enough for it not to repeat them
 
 KEEPER = """\
 You are the Dungeon Master's private planner for a solo D&D 5e campaign starring {name}. You keep \
@@ -110,7 +125,7 @@ return only what changed:
 - "minds": one entry for EVERY name in npcs_in_scene (see NPC minds below).
 - "upserts": other notebook entries to add or rewrite. Use an existing entry's exact name to update it.
 - "removals": notebook entries that are finished or no longer true.
-- "codex": codex entries to add or rewrite, each with a "source" saying how {name} learned it.
+- "codex": codex entries for anything {name} learned about (see Codex below).
 - "sheet_tags": sheet changes the DM narrated but didn't record (see Sheet bookkeeping below).
 
 Notebook sections (the "upserts" list):
@@ -135,9 +150,15 @@ An NPC learns something ONLY if they were present for it, were told about it, or
 screen. Never give an NPC knowledge of events they didn't witness. NPCs not in the scene keep their \
 entries unchanged unless an upsert under "offscreen" says they learned something.
 
-Codex sections (strictly {name}'s point of view):
-- people, places, creatures, lore: add or update entries for anyone or anything {name} met, saw, was \
-told about, or recalled with a successful check in this exchange.
+Codex (the "codex" list, strictly {name}'s point of view): one entry for each person, place, \
+creature, item or piece of lore {name} met, saw, was told about, or recalled with a successful check \
+in this exchange. Use an existing entry's exact name to update it.
+- section: people, places, creatures, items (notable or magical items, keys, letters, maps, \
+artifacts; not ordinary gear) or lore.
+- summary: what {name} currently believes about it, in one or two sentences. Repeat the existing \
+summary unless this exchange changed or added to {name}'s view; then rewrite it.
+- learned: ONLY what {name} newly learned about it in this exchange, as one short fact. Don't repeat \
+what the entry already says; earlier facts are kept automatically. Write "" if nothing new.
 - Record what {name} believes, even when it is wrong. If villagers say the goblins took someone, write \
 that belief, not the truth from the secrets. Correct an entry only when {name} learns better on screen.
 - Never put anything in the codex that {name} hasn't actually seen, heard, been told, or worked out.
@@ -203,12 +224,92 @@ def render(doc: dict, sections: dict = SECTIONS, with_time: bool = True) -> str:
     return "\n".join(lines)
 
 
+def _split_source(text: str) -> tuple[str, str]:
+    """Split "Text (Source: how.)", the one-line entry format from before facts were kept, into
+    ("Text", "how")."""
+    source = ""
+    while m := _SOURCE_SUFFIX.search(text):
+        source = source or m.group(1).strip()
+        text = text[:m.start()].strip()
+    return text, source
+
+
 def parse_codex(text: str) -> dict:
-    return parse(text, CODEX_SECTIONS, _CODEX_HINTS)
+    """Parse the codex into {section: {name: entry}}, where an entry is
+    {"summary": str, "source": str, "facts": [{"source": str, "fact": str}]}:
+
+        ## People
+        - Marta Quell: Innkeeper at the Crooked Lantern; thinks goblins took Lissa.
+          - Day 1, at the Crooked Lantern: Runs the inn.
+          - Told by Marta, Day 1: She thinks goblins took Lissa.
+
+    "source" is only set for entries still in the older one-line "- Name: text (Source: how.)" form.
+    """
+    doc: dict = {k: {} for k in CODEX_SECTIONS}
+    section = None
+    last: dict | None = None
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            title = line.lstrip("#").strip().lower()
+            section = next((k for hint, k in _CODEX_HINTS.items() if hint in title), None)
+            last = None
+            continue
+        if section is None:
+            continue
+        bullet = line.startswith(("-", "*"))
+        if bullet and last is not None and raw[:1] in (" ", "\t"):  # an indented fact line
+            source, sep, fact = line[1:].strip().partition(":")
+            if not sep:
+                source, fact = "", source
+            last["facts"].append({"source": source.strip(), "fact": fact.strip()})
+        elif bullet:
+            body = line[1:].strip()
+            name, sep, rest = body.partition(":")
+            if not sep:
+                name, rest = body, ""
+            name = name.strip().strip("*").strip()
+            last = {"summary": rest.strip(), "source": "", "facts": []}
+            doc[section][name] = last
+        elif last is not None:  # continuation of the previous line
+            if last["facts"]:
+                last["facts"][-1]["fact"] = (last["facts"][-1]["fact"] + " " + line).strip()
+            else:
+                last["summary"] = (last["summary"] + " " + line).strip()
+    for entries in doc.values():
+        for e in entries.values():
+            e["summary"], e["source"] = _split_source(e["summary"])
+    return doc
 
 
-def render_codex(doc: dict) -> str:
-    return render(doc, CODEX_SECTIONS, with_time=False)
+def codex_lines(name: str, entry: dict, max_facts: int | None = None) -> list[str]:
+    """One entry as text; max_facts keeps only the latest facts (for prompts)."""
+    head = entry["summary"]
+    if entry.get("source"):
+        head = f"{head} (Source: {entry['source']}.)".strip()
+    lines = [f"- {name}: {head}" if head else f"- {name}"]
+    facts = entry["facts"] if max_facts is None else entry["facts"][-max_facts:] if max_facts else []
+    lines += [f"  - {f['source']}: {f['fact']}" if f["source"] else f"  - {f['fact']}" for f in facts]
+    return lines
+
+
+def codex_text(entry: dict, max_facts: int | None = None) -> str:
+    """An entry's text without its name: the summary, then one fact per line."""
+    head, *facts = codex_lines("", entry, max_facts)
+    return "\n".join([head[len("- : "):], *facts]).strip()
+
+
+def render_codex(doc: dict, max_facts: int | None = None) -> str:
+    lines = []
+    for key, title in CODEX_SECTIONS.items():
+        entries = doc.get(key) or {}
+        if entries:
+            lines.append(f"## {title}")
+            for name, entry in entries.items():
+                lines += codex_lines(name, entry, max_facts)
+    return "\n".join(lines)
 
 
 def _match(entries: dict, name: str) -> str | None:
@@ -292,19 +393,89 @@ def _update_mind(nb: dict, m: dict) -> bool:
     return _upsert(nb, "minds", existing or name, text)
 
 
-def apply_codex(codex: dict, updates: dict) -> bool:
-    """Apply the codex part of a keeper diff in place. Returns True if anything changed."""
+def _strip_name(text: str, *names: str) -> str:
+    """Drop a "- Name:" prefix the model sometimes copies into a value."""
+    text = re.sub(r"^[-*]\s*", "", text.strip())
+    for prefix in names:
+        if prefix and text.lower().startswith(prefix.lower() + ":"):
+            text = text[len(prefix) + 1:].strip()
+    return text
+
+
+def _codex_value(value: object, *names: str) -> str:
+    """One line of keeper output, without a copied "- Name:" prefix or "(Source: ...)" suffix."""
+    return _split_source(_strip_name(" ".join(str(value or "").split()), *names))[0]
+
+
+def _update_codex_entry(codex: dict, u: dict, when: str) -> bool:
+    entries = codex.get(u.get("section"))
+    name = " ".join(str(u.get("name") or "").split()).strip("*").strip()
+    if not isinstance(entries, dict) or not name:
+        return False
+    existing = _match(entries, name)
+    summary = _codex_value(u.get("summary") or u.get("text"), name, existing or "")
+    learned = _codex_value(u.get("learned"), name, existing or "")
+    # The source goes before a colon on its fact line, so it can't contain one.
+    source = " ".join(str(u.get("source") or "").split()).rstrip(".").replace(":", ",") or when or "Learned"
+    if existing is None:
+        if not (summary or learned):
+            return False
+        entries[name] = {"summary": summary or learned, "source": "",
+                         "facts": [{"source": source, "fact": learned or summary}]}
+        return True
+    entry = entries[existing]
+    before = codex_text(entry)
+    known = [f["fact"] for f in entry["facts"]] or [entry["summary"]]
+    new_fact = bool(learned) and not any(learned.lower().rstrip(".") in k.lower() for k in known)
+    revised = bool(summary) and summary != entry["summary"]
+    if (new_fact or revised) and not entry["facts"] and entry["summary"]:
+        # A one-line entry (seeded, typed by hand, or from an older version): what it said becomes
+        # the first fact, so a new summary doesn't lose it.
+        entry["facts"].append({"source": entry["source"] or "Earlier", "fact": entry["summary"]})
+        entry["source"] = ""
+    if new_fact:
+        entry["facts"].append({"source": source, "fact": learned})
+    if revised:
+        entry["summary"] = summary
+    return codex_text(entry) != before
+
+
+def apply_codex(codex: dict, updates: dict, when: str = "") -> bool:
+    """Apply the codex part of a keeper diff in place: replace each entry's summary and append
+    newly learned facts to its history. `when` (the in-game time) stands in for a missing source.
+    Returns True if anything changed."""
     changed = False
     for u in updates.get("codex") or []:
-        text = " ".join((u.get("text") or "").split())
-        source = " ".join((u.get("source") or "").split()).rstrip(".")
-        if source:
-            # The model sometimes copies the "(Source: ...)" suffix into the text as well.
-            text = _SOURCE_SUFFIX.sub("", text).strip()
-        if text and source:
-            text = f"{text} (Source: {source}.)"
-        changed |= _upsert(codex, u.get("section"), u.get("name", ""), text)
+        if isinstance(u, dict):
+            changed |= _update_codex_entry(codex, u, when)
     return changed
+
+
+def revise_codex(codex: dict, section: str, name: str, text: str) -> bool:
+    """Correct an existing entry (the consistency check). `text` replaces the summary; if it also
+    has "  - source: fact" lines, they replace the entry's facts. Returns True if anything changed."""
+    entries = codex.get(section)
+    existing = _match(entries, name) if isinstance(entries, dict) else None
+    if existing is None:
+        return False
+    first, *rest = (text or "").strip().splitlines() or [""]
+    first = _strip_name(first, name, existing)
+    body = "\n".join([f"- {existing}: {first}", *("  " + line.strip() for line in rest if line.strip())])
+    parsed = next(iter(parse_codex(f"## {CODEX_SECTIONS[section]}\n{body}")[section].values()), None)
+    if parsed is None or not (parsed["summary"] or parsed["facts"]):
+        return False
+    entry = entries[existing]
+    before = codex_text(entry)
+    if parsed["facts"]:
+        entry["facts"] = parsed["facts"]
+    if parsed["source"]:
+        if entry["facts"]:
+            entry["facts"].append({"source": parsed["source"], "fact": parsed["summary"]})
+        else:
+            entry["source"] = parsed["source"]
+    if parsed["summary"]:
+        entry["summary"] = parsed["summary"]
+    return codex_text(entry) != before
 
 
 # --- keeper ----------------------------------------------------------------------------
@@ -356,7 +527,8 @@ async def update(campaign_id: int, after_message_id: int) -> bool:
         + KEEPER.format(name=name) + "\n\n" + bookkeeper.RULES.format(name=name) + "\n\n"
         + scene.KEEPER_RULES.format(name=name) + "\n\n"
         f"Current notebook:\n{render(nb)}\n\n"
-        f"Current codex ({name}'s knowledge):\n{render_codex(codex) or '(empty)'}\n\n"
+        f"Current codex ({name}'s knowledge, latest facts only):\n"
+        f"{render_codex(codex, KEEPER_FACTS) or '(empty)'}\n\n"
         f"Current scene and locations:\n{scene.render(atlas) or '(nothing recorded yet)'}\n\n"
         f"{name}'s sheet now (already includes applied changes):\n{bookkeeper.sheet_line(character)}\n"
         f"Already applied to the sheet: {'; '.join(applied) or 'nothing'}\n\n"
@@ -384,7 +556,7 @@ async def update(campaign_id: int, after_message_id: int) -> bool:
         if apply_updates(nb, updates):
             db.add_snapshot("notebooks", campaign_id, through, render(nb))
             changed = True
-        if apply_codex(codex, updates):
+        if apply_codex(codex, updates, nb.get("time") or ""):
             db.add_snapshot("codices", campaign_id, through, render_codex(codex))
             changed = True
         if scene.apply(atlas, updates):

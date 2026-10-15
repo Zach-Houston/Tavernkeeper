@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, streamTurn } from "../api";
-import { codexIndex, CODEX_SECTIONS, type CodexEntry } from "../codex";
+import { codexHistory, codexIndex, CODEX_SECTIONS, type CodexEntry } from "../codex";
+import { CodexFacts } from "./CodexPanel";
 import type { Campaign, Character, CombatState, ContextReport, Message, TurnEvent } from "../types";
 import { ContextMeter } from "./ContextMeter";
 import { Narration, type CodexLinks } from "./Narration";
@@ -359,7 +360,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
             className="codex-popover"
             role="dialog"
             aria-label={popover.entry.name}
-            style={{ left: Math.min(popover.x, window.innerWidth - 340), top: Math.min(popover.y, window.innerHeight - 220) }}
+            style={{ left: Math.min(popover.x, window.innerWidth - 340), top: Math.min(popover.y, window.innerHeight - 300) }}
           >
             <div className="codex-popover-head">
               <span className="muted small">
@@ -368,8 +369,11 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
               <button className="link" onClick={() => setPopover(null)} aria-label="Close">✕</button>
             </div>
             <strong>{popover.entry.name}</strong>
-            {popover.entry.text && <p>{popover.entry.text}</p>}
-            {popover.entry.source && <small className="muted">{popover.entry.source}</small>}
+            {popover.entry.summary && <p>{popover.entry.summary}</p>}
+            <CodexFacts facts={codexHistory(popover.entry).slice(-2)} />
+            {codexHistory(popover.entry).length > 2 && (
+              <small className="muted">and {codexHistory(popover.entry).length - 2} earlier, in the codex tab</small>
+            )}
             <button
               className="link align-start"
               onClick={() => {

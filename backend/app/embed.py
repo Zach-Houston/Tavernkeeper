@@ -90,8 +90,8 @@ def _documents(campaign: dict, messages: list[dict]) -> dict[str, str]:
                 docs[f"message:{m['id']}"] = text[:MAX_CHARS]
     codex = notebook.parse_codex(campaign.get("codex") or "")
     for section in notebook.CODEX_SECTIONS:
-        for name, text in (codex.get(section) or {}).items():
-            docs[f"codex:{name}"] = f"{name}: {text}"
+        for name, entry in (codex.get(section) or {}).items():
+            docs[f"codex:{name}"] = f"{name}: {notebook.codex_text(entry)}"[:MAX_CHARS]
     return docs
 
 
