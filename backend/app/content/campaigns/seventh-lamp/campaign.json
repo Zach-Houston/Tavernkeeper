@@ -1,0 +1,116 @@
+{
+  "name": "The Seventh Lamp",
+  "description": "A city adventure for a young wizard. In the vast river city of Caldreth, a hungry scholarship student at the Collegium of the Seventh Lamp hears a voice in the sealed stacks, just as students start disappearing and the Lantern Examinations draw near. Knowledge has a price.",
+  "monsters": [
+    "commoner",
+    "guard",
+    "bandit",
+    "bandit-captain",
+    "scout",
+    "cultist",
+    "cult-fanatic",
+    "giant-rat",
+    "skeleton",
+    "zombie",
+    "shadow",
+    "ghoul",
+    "giant-spider"
+  ],
+  "character": {
+    "name": "Cassian Vell",
+    "race": "Human",
+    "class": "Wizard",
+    "level": 1,
+    "xp": 0,
+    "background": "Scholarship Student",
+    "alignment": "True Neutral",
+    "abilities": {
+      "strength": 9,
+      "dexterity": 15,
+      "constitution": 14,
+      "intelligence": 16,
+      "wisdom": 13,
+      "charisma": 11
+    },
+    "max_hp": 8,
+    "hp": 8,
+    "temp_hp": 0,
+    "ac": 12,
+    "speed": 30,
+    "hit_dice": "1d6",
+    "skill_proficiencies": [
+      "arcana",
+      "investigation",
+      "history",
+      "deception"
+    ],
+    "skill_expertise": [],
+    "save_proficiencies": [
+      "intelligence",
+      "wisdom"
+    ],
+    "attacks": [
+      {
+        "name": "Quarterstaff",
+        "to_hit": 1,
+        "damage": "1d6-1",
+        "damage_type": "bludgeoning",
+        "notes": "versatile, 1d8-1 two-handed"
+      },
+      {
+        "name": "Dagger",
+        "to_hit": 4,
+        "damage": "1d4+2",
+        "damage_type": "piercing",
+        "notes": "finesse, light, thrown, range 20/60 ft."
+      },
+      {
+        "name": "Fire Bolt",
+        "to_hit": 5,
+        "damage": "1d10",
+        "damage_type": "fire",
+        "notes": "spell attack"
+      }
+    ],
+    "features": [
+      "Versatile: +1 to every ability score",
+      "Arcane Recovery: once per day after a short rest, recover spell slots with combined levels up to half your wizard level (rounded up)",
+      "Spellcasting (Intelligence): spell save DC 13, spell attack +5; 1st-level slots: 2 (regain on a long rest); prepare 4 spells from your spellbook each day"
+    ],
+    "spells": [
+      "Fire Bolt (cantrip): Ranged spell attack, 120 ft.: 1d10 fire; ignites unattended flammable objects.",
+      "Mage Hand (cantrip): A spectral hand within 30 ft. can manipulate objects up to 10 pounds for 1 minute.",
+      "Minor Illusion (cantrip): Create a sound or a small still image within 30 ft. for 1 minute; an Investigation check reveals it.",
+      "Magic Missile (level 1, in spellbook): Three darts that never miss, 120 ft.: 1d4 + 1 force each.",
+      "Shield (level 1, in spellbook): Reaction when hit: +5 AC until your next turn, and Magic Missile can't hurt you.",
+      "Sleep (level 1, in spellbook): Creatures with a combined 5d8 hit points within a 20 ft. radius fall asleep, weakest first, for 1 minute.",
+      "Detect Magic (level 1, in spellbook): Sense magic within 30 ft. and see its aura and school (concentration, 10 minutes).",
+      "Comprehend Languages (level 1, in spellbook): Understand any spoken or written language for 1 hour.",
+      "Burning Hands (level 1, in spellbook): 15 ft. cone: Dexterity save or 3d6 fire, half on a success."
+    ],
+    "inventory": [
+      "Quarterstaff",
+      "Dagger",
+      "Component pouch",
+      "Spellbook",
+      "Backpack",
+      "Book of lore",
+      "Ink bottle",
+      "Ink pen",
+      "Parchment (10 sheets)",
+      "Little bag of sand",
+      "Small knife",
+      "Belt pouch",
+      "Collegium student robes (grey, one lamp-stitch on the cuff)",
+      "Scholarship token of the Collegium",
+      "A torn page copied from a restricted book, hidden inside your spellbook's cover"
+    ],
+    "gold": 4,
+    "languages": [
+      "Common",
+      "Draconic"
+    ],
+    "conditions": [],
+    "backstory": "Fifteen years old, born in the Low Wards of Caldreth to a laundress mother and no father worth naming. Talent got him a charity scholarship to the Collegium of the Seventh Lamp two years ago; the noble-born students have never let him forget it. He studies harder than anyone, sleeps little, and has started reading things students aren't allowed to read. He wants power enough that nobody can ever look down on him again, and he wants to know everything the masters are keeping from him."
+  }
+}

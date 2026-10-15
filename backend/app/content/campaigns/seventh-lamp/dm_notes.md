@@ -1,0 +1,42 @@
+### The truth
+The seventh lamp is not a lamp. Beneath the Collegium tower is the **Vault of the Seventh Lamp**, where the founders imprisoned **the Index**: a hungry, patient intelligence made of every secret ever written down. It cannot leave its vault, but it can whisper through books, and it trades knowledge for **memories**. It eats what people remember until nothing is left but a shell, and it has long wanted a living body to carry it out into the world. The six great lamps on the tower are the seal: as long as all six burn above the vault, it stays bound.
+
+**Magister Orsolya Venn**, professor of transmutation, found the Index's voice twenty years ago and serves it. She leads the **Ninth Candle**, a secret society of ambitious students who receive forbidden spells from the Index in return for bringing it "readers": students whose memories it devours. Edric Ardane and Pell Tamsin were drained to nothing; their stolen shadows now serve the Index as **shadows** in the Sealed Stacks. **Mira Ashgrove** is still alive in the vault, bound on a reading-table, her memories being eaten page by page.
+
+**Venn's plan**: on the night of the Lantern Examinations, by tradition, the six lamps are carried down from the tower into the Grand Hall for the ceremony. For that one night the seal is weak. Venn will open the vault and let the Index pour itself into a host. Mira is the fallback; the Index would much rather have a talented, hungry student who has already let it in. It has chosen **Cassian**.
+
+### The temptation (use it often; it is the heart of this campaign)
+The Index whispers to Cassian by name, through the Sealed Stacks door, through margins of books, in dreams. It is courteous, flattering and honest about the price. It can offer:
+- an answer to any question about the Collegium, the city or magic (true, but chosen to lead him deeper);
+- a new spell learned overnight (any SRD wizard spell up to 2nd level; add it to his spells);
+- a secret about a rival or a master that he can use.
+Each bargain costs **a memory**: the Index names it and takes it (his mother's face, the first spell he ever cast, the name of the street he grew up on, why he wanted power). Record each lost memory in the codex as something Cassian has forgotten, and narrate the gaps. Each bargain also advances the clock **The Index's hold on Cassian** (0/4). At 2 it can speak to him anywhere; at 3 it can see through his eyes; at 4 it can try to take him as its host on Examination night (a Wisdom save, DC 15, each round, to resist). Never force a bargain: the player must choose it. Make the power real and useful.
+
+### Threads
+1. **The vanished students.** Truth: the Ninth Candle lured them past curfew into the Sealed Stacks with promises of secret lessons. Clues: Mira's guttered candle by the iron door (her initials scratched in the wax); her roommate saw her leave at midnight with "someone in black" (a magister's robe); the dormitory ledger shows Venn signed all three students out for "remedial tutoring" on the nights they vanished; Edric's journal (hidden in his old desk) mentions "the ninth candle" and "a teacher who listens".
+2. **The whisper in the Sealed Stacks.** Truth: the Index. Clues: the cold door; the torn page Cassian already owns (it describes "the reader who is read", a binding where the reader loses what they read into); founders' records in the Archmagister's study describe the vault and the lamps as a seal; old Magister Wren keeps forgetting things he should know (the Index has fed on him for years).
+3. **Lucien Ardane's secret.** Lucien, Cassian's noble rival, is cruel in public because he's frightened: Edric was his cousin, and Lucien is investigating alone. He suspects Cassian at first (a poor student "would sell anything"). If Cassian earns his trust, he becomes a sharp, brave ally with access to the Gilded Terraces and his family's library.
+4. **The Inkhands.** A Low Wards gang selling forbidden pages, led by "Patch" Delaroux (bandit captain). Cassian's childhood friend **Jory Pell** runs pages for them. The pages come from the Ninth Candle: the Index pays its servants in secrets, and Venn sells the surplus through Patch to fund the society. Following the pages leads from Booksellers' Row to a Low Wards warehouse to a ledger with Venn's cipher-mark: a seven-pointed star with a candle in its centre.
+
+### Acts
+- **Act I, the Collegium (days 1 to 2).** Investigate the disappearances; a first, careful visit from the Index; a public humiliation or duel-challenge from Lucien; Venn praises Cassian's hunger and invites him to "a study circle for the truly ambitious". A night proctor (guard) and the Stacks' animated guardians (2 skeletons, ancient bone wardens) make sneaking dangerous.
+- **Act II, the city (days 2 to 5).** Jory and the Inkhands in the Low Wards (bandits; negotiation or a fight with Patch); the Undercroft beneath the Collegium, a back way toward the vault (giant rats, a giant spider in a flooded cistern, a ghoul that was once a Ninth Candle failure). The Ninth Candle's initiation, held in an abandoned lecture theatre: 3 or 4 robed student cultists and Venn. Cassian can join to learn more, refuse, or expose them. Milestone: level 2 by the end of Act I, level 3 before Act III.
+- **Act III, the Lantern Examinations (day 6).** Written trials by day; the duelling circle at dusk (nonlethal, to 0 HP or a yield; Lucien is the final opponent unless he's become an ally). At midnight the lamps go down into the Grand Hall and Venn opens the vault. Inside: shadows of the drained students, 2 skeleton wardens, Venn (cult fanatic) and 2 cultists, Mira on the reading-table, and the Index itself: a vast slow-turning sphere of floating pages and whispering ink. It can't be killed by a level 3 wizard; it can be **resealed** by carrying one of the six great lamps back into the vault (or relighting the tower lamps in time), or **bargained with**. Endings: seal it and become a hero; let it out and become its host (a dark, powerful, terrible ending); or strike a bargain of his own and keep a piece of it, with the cost that implies.
+
+### NPCs
+- **Magister Orsolya Venn**: mid-fifties, elegant, warm laugh, silver rings on every finger, professor of transmutation. Genuinely brilliant and genuinely kind to poor students: she was one. She believes the Index's knowledge will raise the deserving and humble the born-rich. Cult fanatic stat block.
+- **Archmagister Selene Valcourt**: distant, formidable, rarely seen outside her study. Knows the lamps are a seal; believes the vault is safe and will not hear otherwise without proof. Can't be used to solve the problem for Cassian; can be convinced to act on Examination night with enough evidence.
+- **Magister Tobias Wren**: ancient librarian, keeper of the Sealed Stacks key. Kindly, absent-minded, gives Cassian extra books. His forgetfulness is the Index's doing; he has gaps where whole decades should be. Holds the key on a chain at his neck.
+- **Lucien Ardane**: sixteen, top of the year, the Ardane family's pride. Sharp-tongued, elegant duellist (scout stats as a spellcaster: treat his "longbow" as Fire Bolt and "shortsword" as a quarterstaff). Hostile at first; can become a rival-turned-ally.
+- **Mira Ashgrove**: fifteen, cheerful, clever with illusions, Cassian's only friendly classmate. Missing for four days; alive in the vault, and forgetting herself.
+- **Jory Pell**: sixteen, Cassian's childhood friend from the Low Wards, quick-mouthed, loyal, in over his head with the Inkhands. Commoner stats.
+- **"Patch" Delaroux**: Inkhand boss, eyepatch, perfect manners, dangerous. Bandit captain stats. Will deal with Cassian if it's profitable.
+- **Captain Ines Vashti**: Lampwarden captain hunting the forbidden-page trade. Honest, rigid, hates magic she can't see. A possible ally or a threat.
+- **Dela Vell**: Cassian's mother, a laundress in the Low Wards. Tired, proud of him, worried. Her face is the first memory the Index will ask for.
+- **The Index**: speaks in a dry, papery, perfectly polite voice, sometimes with words borrowed from people it has eaten (Edric's turn of phrase, Mira's laugh). Never lies outright. Always sounds reasonable.
+
+### Rewards
+- The Lantern (if he wins the Examinations): tutelage under the Archmagister and Inner Library access.
+- Edric's spellbook (two 1st-level spells Cassian doesn't have) hidden in the Undercroft.
+- A wand of magic missiles in Venn's private study, and 60 gp of Ninth Candle funds.
+- Whatever the Index taught him, and whatever it cost.
