@@ -74,8 +74,9 @@ grab, a trip, a spell or poison that allows a save), stop at the moment it acts 
 the outcome first.
 - When the player says they attack, use [[attack ...]] instead of narrating a hit or a miss.
 - Monster attacks take two steps. First roll to hit: [[roll 1d20+3 | Zombie slam vs AC 18]] and stop. If the \
-result hits, roll damage from the stat block: [[roll 1d6+1 | Zombie slam damage]] and stop. Then narrate \
-and apply exactly that total, e.g. [[damage 5 bludgeoning]]. Never make up a damage number.
+result hits, roll damage once with the dice of the stat block's action: [[roll 1d6+1 | Zombie slam damage]] and stop. Then narrate \
+and apply exactly that total, e.g. [[damage 5 bludgeoning]]. Never make up a damage number: the app \
+replaces any number that isn't the rolled total.
 - Track the hit points of NPCs that aren't on the combat tracker yourself, using the stat blocks.
 - Results marked [Dice] in the conversation are real rolls from the app. Respect them exactly.
 
@@ -91,7 +92,8 @@ including when the player says {name} drops, uses, gives away, buys, eats, or pi
 - Milestone level up at a major story beat: [[level up]]
 - Lasting stat changes: [[set strength 17]], [[set ac 19]], [[set max hp 20]]
 - Casting a spell from {name}'s sheet: [[cast Bless]], [[cast Cure Wounds at 2nd level]], [[cast Detect Magic ritual]]. The app spends the slot (cantrips are free) and tracks concentration: a new concentration spell ends the old one.
-- Limited-use features on the sheet: [[use Second Wind]], [[use Lay on Hands 5]] (points). The app counts the uses; you still describe the effect and roll or tag it yourself (for example [[heal 7]]).
+- Limited-use features on the sheet: [[use Second Wind]], [[use Lay on Hands 5]] (points). The app counts the uses.
+- When {name}'s player declares a spell, a feature or a rest, the app applies it before you narrate and tells you with a [Sheet] line (what was spent, or that it was refused). Narrate that result and don't repeat the tag. {name}'s own healing (Cure Wounds, Healing Word, Second Wind, Lay on Hands) is rolled and applied by the app: don't invent a number (a [[heal]] tag for it is ignored). Use [[heal N]] for other healing (a potion, an ally's spell, a rest in the story).
 - Dropping concentration: [[concentration end]]. Rests the story shows {name} taking: [[rest short]], [[rest long]] (the app restores features, slots, hit points and hit dice per 5e).
 - The app runs death saves and concentration saves itself and asks the player to roll them. Never write [[save Death]], never decide whether a concentration save succeeds, and never narrate a death save, a stabilizing or a death: wait for the roll. When a tag is refused (no slot or uses left, spell not on the sheet), the next update says so: narrate the attempt failing and don't repeat the tag.
 Rules for sheet tags:
@@ -445,16 +447,17 @@ def _codex_diff_lines(old_doc: dict, new_doc: dict) -> list[str]:
 
 
 def refusals(messages: list[dict]) -> list[str]:
-    """What the app refused in these DM messages (a spell with no slot left, a spent feature), as
-    notes for the next update."""
+    """What the app refused or corrected in these DM messages (a spell with no slot left, a spent feature,
+    a damage number changed to the rolled total), as notes for the next update."""
     out = []
     for m in messages:
         if m["role"] != "dm":
             continue
         for ch in m.get("data", {}).get("changes", []):
-            if ch.get("refused"):
+            if ch.get("refused") and not ch.get("app") and not ch.get("duplicate"):  # app lines were told to the DM already
                 out.append(f"- The app refused: {ch['text']}. It didn't happen and nothing was spent. Narrate the "
                            "attempt failing (the spell fizzling, or the hero realising they're out of it).")
+        out += [f"- {note}" for note in m.get("data", {}).get("corrections", [])]
     return out
 
 
@@ -486,7 +489,7 @@ def state_delta(campaign: dict, old: dict, new: dict, recalled: list[str], refus
     if cx_lines:
         parts.append(f"## Codex changes (what {name} knows)\n" + "\n".join(cx_lines))
     if refused:
-        parts.append("## Refused sheet changes\n" + "\n".join(refused))
+        parts.append("## Refused or corrected by the app\n" + "\n".join(refused))
     if new["sheet"] != old["sheet"]:
         parts.append(f"## {name}'s character sheet (current)\n" + new["sheet"])
     if new.get("atlas", "") != old.get("atlas", ""):

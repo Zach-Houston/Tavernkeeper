@@ -6,6 +6,9 @@ roll first, so this runs a short structured call on each player action and rules
 - check:   an ability check against a DC (searching, sneaking, persuading...)
 - contest: an opposed roll against a specific creature (grapple, shove, trip, wrestling free)
 - attack:  an attack on someone; they go on the combat tracker so the app knows their AC and HP
+It also reports what the player's hero spends or does (a spell cast, a limited-use feature, a rest, and
+the advantage or disadvantage the situation gives an attack); declared.py applies those to the sheet
+before the DM narrates, so the app, not the DM, owns the resources and the numbers.
 The app posts the request (with a Roll button) before any narration, and the DM narrates the
 outcome from the real result.
 
@@ -18,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import combat, db, ollama, prompts, rolls
+from . import combat, db, ollama, prompts, rolls, rules
 from .character import Character, resolve_ability, resolve_skill
 
 KINDS = ("none", "check", "contest", "attack")
@@ -36,10 +39,18 @@ SCHEMA = {
         "opponent_ac": {"type": "integer"},
         "opponent_hp": {"type": "integer"},
         "weapon": {"type": "string"},
+        "attack_mode": {"type": "string", "enum": ["normal", "advantage", "disadvantage"]},
+        "spell": {"type": "string"},
+        "spell_level": {"type": "integer"},
+        "feature": {"type": "string"},
+        "feature_amount": {"type": "integer"},
+        "heals_self": {"type": "boolean"},
+        "rest": {"type": "string", "enum": ["", "short", "long"]},
         "reason": {"type": "string"},
     },
     "required": ["kind", "skill", "dc", "opponent", "opponent_skill", "opponent_bonus", "creature",
-                 "opponent_ac", "opponent_hp", "weapon", "reason"],
+                 "opponent_ac", "opponent_hp", "weapon", "attack_mode", "spell", "spell_level", "feature",
+                 "feature_amount", "heals_self", "rest", "reason"],
 }
 
 TASK = """\
@@ -68,9 +79,24 @@ out-of-character questions, or if the DM's last message already asked for the ro
 reason: what {name} attempts, in under ten words, from the player's point of view ("Grab the guard by \
 the throat"). Fill unused fields with "" or 0.
 
+Also report what {name} spends or does, whatever kind you chose (these are independent of "kind"):
+- spell: the spell {name} says they cast now, even if it isn't on the sheet (sheet spells: {spells}); \
+spell_level: the slot level the player names, else 0. Not for a spell merely mentioned or planned.
+- feature: a limited-use feature {name} says they use now ({features}), e.g. Second Wind, Rage, Channel \
+Divinity, Lay on Hands; feature_amount: the points the player names for a pool like Lay on Hands, else 0.
+- heals_self: false only if a healing spell or feature is aimed at someone else, otherwise true.
+- rest: "long" if {name} sleeps or rests for the night (about eight hours), "short" for resting about an \
+hour, otherwise "".
+- attack_mode (only when {name} attacks): "advantage" if the target is prone and within 5 feet, \
+restrained, paralyzed, stunned or unconscious, or can't see {name} (unaware of them, {name} hidden in \
+shadow, or invisible); "disadvantage" if the target is prone and farther than 5 feet, or {name} shoots \
+with a hostile creature within 5 feet; otherwise "normal". Ignore {name}'s own conditions: the app \
+handles those.
+
 Answer as JSON, e.g. {{"kind": "contest", "skill": "Athletics", "dc": 0, "opponent": "Gate guard", \
 "opponent_skill": "Athletics", "opponent_bonus": 1, "creature": "Guard", "opponent_ac": 0, "opponent_hp": 0, \
-"weapon": "", "reason": "Grab the guard by the throat"}}."""
+"weapon": "", "attack_mode": "normal", "spell": "", "spell_level": 0, "feature": "", "feature_amount": 0, \
+"heals_self": true, "rest": "", "reason": "Grab the guard by the throat"}}."""
 
 # Actions that are never adjudicated: out-of-character remarks and "look closer" requests.
 _SKIP_RE = re.compile(r"^\s*(\(|ooc\b|\[look\])", re.IGNORECASE)
@@ -94,6 +120,31 @@ def _int(value: object, default: int = 0) -> int:
 def _skill(name: str) -> str | None:
     found = resolve_skill(name) or resolve_ability(name)
     return found.title() if found else None
+
+
+def parse_declared(raw: str) -> dict:
+    """What the player's hero declared they spend or do ({} if nothing): spell (+ spell_level, heals_self),
+    feature (+ amount) and rest. Attack mode is read by parse_ruling."""
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict = {}
+    if spell := _clean(data.get("spell"), 60):
+        out["spell"] = spell
+        if 1 <= _int(data.get("spell_level")) <= 9:
+            out["spell_level"] = _int(data.get("spell_level"))
+    if feature := _clean(data.get("feature"), 60):
+        out["feature"] = feature
+        if _int(data.get("feature_amount")) > 0:
+            out["amount"] = _int(data.get("feature_amount"))
+    if str(data.get("rest") or "").strip().lower() in ("short", "long"):
+        out["rest"] = str(data["rest"]).strip().lower()
+    if out and data.get("heals_self") is False:
+        out["heals_self"] = False
+    return out
 
 
 def parse_ruling(raw: str) -> dict | None:
@@ -127,20 +178,25 @@ def parse_ruling(raw: str) -> dict | None:
         opponent = _clean(data.get("opponent"))
         if not opponent:
             return None
+        mode = str(data.get("attack_mode") or "").strip().lower()
         return {"kind": "attack", "weapon": _clean(data.get("weapon")) or "Unarmed strike", "opponent": opponent,
                 "creature": _clean(data.get("creature")), "ac": max(5, min(25, _int(data.get("opponent_ac"), 12) or 12)),
-                "hp": max(1, min(300, _int(data.get("opponent_hp"), 10) or 10)), "reason": reason}
+                "hp": max(1, min(300, _int(data.get("opponent_hp"), 10) or 10)), "reason": reason,
+                "mode": mode if mode in ("advantage", "disadvantage") else "normal"}
     return None
 
 
-async def rule(campaign: dict, history: list[dict], snapshot: dict | None) -> dict | None:
+async def rule(campaign: dict, history: list[dict], snapshot: dict | None) -> tuple[dict | None, dict]:
+    """(the roll the action needs or None, what the hero declared they spend or do)."""
     settings = db.get_settings()
     c = Character.model_validate(campaign["character"])
     attacks = ", ".join(a.name for a in c.attacks) or "none"
+    spells = ", ".join(s.name for s in rules.sheet_spells(c)) or "none"
+    features = ", ".join(r.name for r in c.resources) or "none"
     request = prompts.continuation(campaign, history, int(settings["num_ctx"]), snapshot,
-                                   TASK.format(name=c.name, attacks=attacks))
+                                   TASK.format(name=c.name, attacks=attacks, spells=spells, features=features))
     raw = await ollama.chat(settings, request, temperature=0, schema=SCHEMA)
-    return parse_ruling(raw)
+    return parse_ruling(raw), parse_declared(raw)
 
 
 def request_text(ruling: dict, fight: dict | None = None) -> str:
@@ -166,7 +222,8 @@ def request_text(ruling: dict, fight: dict | None = None) -> str:
         spawn = f" [[spawn {ruling['creature']} as {name}]]"
     else:
         spawn = f" [[spawn {name} hp {ruling['hp']} ac {ruling['ac']}]]"
-    return f"{lead}{spawn} [[attack {ruling['weapon']} vs {name}]]"
+    mode = {"advantage": " adv", "disadvantage": " dis"}.get(ruling.get("mode", ""), "")
+    return f"{lead}{spawn} [[attack {ruling['weapon']} vs {name}{mode}]]"
 
 
 def pending_requests(text: str) -> list[dict]:

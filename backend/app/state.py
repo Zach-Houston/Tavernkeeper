@@ -203,7 +203,7 @@ def _cast(c: Character, body: str) -> dict:
         return msg + (f". Concentration on {old} ends" if old else "") + f". Concentrating on {spell.name}"
 
     if spell.level == 0:
-        return {"kind": "cast", "text": start_concentration(f"Cast {spell.name}"), "ok": True}
+        return {"kind": "cast", "text": start_concentration(f"Cast {spell.name}"), "ok": True, "spell": spell.name}
     if spell.racial:  # a racial leveled spell is a once-per-long-rest feature, not a slot spell
         name = f"{spell.name} (racial)"
         res = rules.find_resource(c, name)
@@ -213,11 +213,13 @@ def _cast(c: Character, body: str) -> dict:
         if res.remaining < 1:
             return _refuse("cast", f"Can't cast {spell.name}: already used since the last long rest")
         res.remaining -= 1
-        return {"kind": "cast", "text": start_concentration(f"Cast {spell.name} (racial, once per long rest)"), "ok": True}
+        return {"kind": "cast", "text": start_concentration(f"Cast {spell.name} (racial, once per long rest)"), "ok": True,
+                "spell": spell.name, "slot_level": spell.level}
     if ritual:
         if not spell.ritual:
             return _refuse("cast", f"Can't cast {spell.name} as a ritual: it isn't a ritual spell")
-        return {"kind": "cast", "text": start_concentration(f"Cast {spell.name} as a ritual (no slot)"), "ok": True}
+        return {"kind": "cast", "text": start_concentration(f"Cast {spell.name} as a ritual (no slot)"), "ok": True,
+                "spell": spell.name}
     level = max(want or spell.level, spell.level)
     if want is not None:
         slot = next((s for s in c.spell_slots if s.level == level and s.remaining > 0), None)
@@ -229,7 +231,7 @@ def _cast(c: Character, body: str) -> dict:
     slot.remaining -= 1
     msg = f"Cast {spell.name}" + (f" at {rules.ordinal(slot.level)} level" if slot.level != spell.level else "")
     msg += f" ({rules.ordinal(slot.level)}-level slot, {slot.remaining}/{slot.max} left)"
-    return {"kind": "cast", "text": start_concentration(msg), "ok": True}
+    return {"kind": "cast", "text": start_concentration(msg), "ok": True, "spell": spell.name, "slot_level": slot.level}
 
 
 def _use(c: Character, body: str) -> dict:
@@ -251,7 +253,8 @@ def _use(c: Character, body: str) -> dict:
                        + (f" for {amount}" if res.pool else "") + f": only {res.remaining} {unit} left")
     res.remaining -= amount
     unit = f"{amount} point{'s' if amount != 1 else ''} of " if res.pool else ""
-    return {"kind": "use", "text": f"Used {unit}{res.name} ({res.remaining}/{res.max} left)", "ok": True}
+    return {"kind": "use", "text": f"Used {unit}{res.name} ({res.remaining}/{res.max} left)", "ok": True,
+            "resource": res.name, "amount": amount}
 
 
 def _rest(c: Character, body: str) -> dict:
@@ -267,6 +270,37 @@ def _rest(c: Character, body: str) -> dict:
         notes = rules.long_rest(c)
         return {"kind": "rest", "text": "Long rest" + (": " + ", ".join(notes) if notes else ""), "ok": True}
     return {"kind": "rest", "text": f"Unknown rest: {body}", "ok": False}
+
+
+def _cast_spell_key(c: Character, body: str) -> str:
+    text = _CAST_RITUAL_RE.sub("", body.strip())
+    text = _CAST_LEVEL_RE.sub("", text)
+    spell = rules.find_sheet_spell(c, re.sub(r"^\s*(?:the\s+spell\s+)?", "", text).strip())
+    return rules.spell_key(spell.name) if spell else rules.spell_key(text)
+
+
+def _use_resource_key(c: Character, body: str) -> str:
+    m = re.match(r"^(.*?)(?:\s+(?:x\s*)?(\d+))?\s*$", body.strip(), re.IGNORECASE)
+    name = m.group(1).strip() if m else body.strip()
+    res = rules.find_resource(c, name) or rules.find_resource(c, body)
+    return rules.spell_key(res.name if res else name)
+
+
+def duplicate_of(kind: str, body: str, c: Character, skip: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """The `skip` entry this tag repeats, if any. `skip` holds what the app already did for the player's
+    declared action this turn: ("cast", spell key), ("use", feature key), ("rest", "short"/"long"),
+    ("heal", "once") for a heal the app rolled, ("heal", "all") when a healing cast or use was refused."""
+    if kind == "cast":
+        key = ("cast", _cast_spell_key(c, body))
+    elif kind == "use":
+        key = ("use", _use_resource_key(c, body))
+    elif kind == "rest":
+        key = ("rest", "short" if body.strip().lower().startswith("short") else "long")
+    elif kind == "heal":
+        return next((s for s in skip if s == ("heal", "all")), None) or next((s for s in skip if s == ("heal", "once")), None)
+    else:
+        return None
+    return key if key in skip else None
 
 
 def _apply_one(kind: str, body: str, c: Character) -> dict:
@@ -425,8 +459,20 @@ def item_key(body: str) -> tuple[str, str]:
     return verb, _norm(name)
 
 
-def apply_tags(text: str, character: Character) -> tuple[Character, list[dict]]:
-    """Apply every sheet tag in the DM's text. Returns the updated copy and a change log."""
+def apply_tags(text: str, character: Character, skip: list[tuple[str, str]] | None = None) -> tuple[Character, list[dict]]:
+    """Apply every sheet tag in the DM's text. Returns the updated copy and a change log.
+
+    Tags that repeat something the app already did for the player's declared action (see `duplicate_of`)
+    are not applied again; they show up in the log as {"duplicate": True, "ok": False}."""
     c = character.model_copy(deep=True)
-    changes = [_apply_one(kind, body, c) for kind, body in parse_tags(text)]
+    pending = list(skip or [])
+    changes = []
+    for kind, body in parse_tags(text):
+        hit = duplicate_of(kind, body, c, pending) if pending else None
+        if hit is not None:
+            if hit != ("heal", "all"):
+                pending.remove(hit)
+            changes.append({"kind": kind, "text": f"{kind} {body}".strip(), "ok": False, "duplicate": True})
+            continue
+        changes.append(_apply_one(kind, body, c))
     return c, changes

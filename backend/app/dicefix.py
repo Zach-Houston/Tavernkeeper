@@ -1,0 +1,200 @@
+"""Keeps the DM's numbers on the app's dice.
+
+Left alone the DM rolls a monster's damage with the wrong dice (1d8+4 for a greatclub that does 2d8+4),
+rolls it twice, or skips the roll and writes an invented [[damage 13]]. Before a DM reply is saved the
+app corrects what it can from the bestiary and the rolls already made:
+
+- a monster's attack or damage [[roll]] tag gets the dice of its stat block action, and an identical
+  repeated damage roll for a creature without Multiattack is dropped;
+- a [[damage N]] for the hero uses the total of the monster damage roll made for it (or, when the DM
+  skipped the roll after a hit, a roll the app makes from the stat block now);
+- a [[heal N]] that repeats a heal the app already rolled for the hero's spell or feature carries the
+  app's number (state.apply_tags then ignores it).
+
+Every correction returns a note for the DM's next update.
+"""
+
+from __future__ import annotations
+
+import random
+import re
+
+from . import combat, content, dice, rolls
+from .character import Character
+
+_ROLL_TAG_RE = re.compile(r"\[\[\s*roll\b\s*(.*?)\]\]", re.IGNORECASE | re.DOTALL)
+_DAMAGE_TAG_RE = re.compile(r"\[\[\s*damage\b\s*(.*?)\]\]", re.IGNORECASE | re.DOTALL)
+_HEAL_TAG_RE = re.compile(r"(\[\[\s*heal\b\s*)(\d+(?:\.\d+)?)(.*?\]\])", re.IGNORECASE | re.DOTALL)
+_ATTACK_LINE_RE = re.compile(r"([+-]\d+)\b.*?Hit: \d+ \((\d+d\d+(?:\s*[+-]\s*\d+)?)\)")
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9 ]+", " ", text.lower()).strip()
+
+
+def _find_monster(label: str, campaign: dict) -> dict | None:
+    """The bestiary creature a roll label names ("Goblin 2 scimitar attack"): the creatures in this
+    scene first, then the whole bestiary; the longest name wins."""
+    words = f" {_norm(label)} "
+    known = content.monsters()
+    scene_ids = [c.get("monster") for c in (campaign.get("combat") or {}).get("combatants", []) if c.get("monster")]
+    scene_ids += list(campaign.get("monsters") or [])
+    for pool in ([known[i] for i in dict.fromkeys(scene_ids) if i in known], list(known.values())):
+        hits = [m for m in pool if f" {_norm(m['name'])} " in words]
+        if hits:
+            return max(hits, key=lambda m: len(m["name"]))
+    return None
+
+
+def stat_block_attack(label: str, campaign: dict) -> tuple[dict, dict, int, str] | None:
+    """(monster, action, attack bonus, damage dice) for a label such as "Ogre greatclub damage"."""
+    monster = _find_monster(label, campaign)
+    if monster is None:
+        return None
+    words = f" {_norm(label)} "
+    for action in monster.get("actions", []):
+        if f" {_norm(action['name'])} " in words and (m := _ATTACK_LINE_RE.search(action["text"])):
+            return monster, action, int(m.group(1)), re.sub(r"\s+", "", m.group(2))
+    return None
+
+
+def _has_multiattack(monster: dict) -> bool:
+    return any(a["name"].lower() == "multiattack" for a in monster.get("actions", []))
+
+
+def _tag_label(tag: str) -> tuple[str, str]:
+    expr, _, label = _ROLL_TAG_RE.match(tag).group(1).partition("|")
+    return expr.strip(), label.strip()
+
+
+def fix_monster_rolls(text: str, campaign: dict) -> tuple[str, list[str]]:
+    """Give a monster's attack and damage [[roll]] tags the dice of its stat block, and drop an identical
+    repeated damage roll (unless the creature has Multiattack)."""
+    notes: list[str] = []
+    seen: set[str] = set()
+
+    def fix(m: re.Match) -> str:
+        tag = m.group(0)
+        expr, label = _tag_label(tag)
+        low = label.lower()
+        if "damage" not in low and "attack" not in low:
+            return tag
+        block = stat_block_attack(label, campaign)
+        if block is None:
+            return tag
+        monster, action, bonus, dmg = block
+        want = dice.normalize(dmg) if "damage" in low else dice.normalize(f"1d20{bonus:+d}")
+        key = f"{want}|{label.lower()}"
+        if "damage" in low and key in seen and not _has_multiattack(monster):
+            notes.append(f"The app dropped a repeated {monster['name']} {action['name']} damage roll: one hit means one damage roll.")
+            return ""
+        seen.add(key)
+        try:
+            same = dice.normalize(expr) == want
+        except dice.DiceError:
+            same = False
+        if same:
+            return tag
+        notes.append(f"The app rolled {monster['name']}'s {action['name']} {'damage' if 'damage' in low else 'attack'} as "
+                     f"{want} (its stat block), not {expr}.")
+        return f"[[roll {want} | {label}]]"
+
+    return _ROLL_TAG_RE.sub(fix, text), notes
+
+
+def _window(messages: list[dict]) -> list[dict]:
+    """The monster dice rolled since the hero last acted and since damage was last applied to the hero."""
+    window: list[dict] = []
+    for m in reversed(messages):
+        d = m.get("data") or {}
+        if m["role"] == "player" or (m["role"] == "roll" and d.get("by") == "player"):
+            break
+        if m["role"] == "dm" and not d.get("referee") and any(
+                c.get("kind") == "damage" and c.get("ok") for c in d.get("changes", [])):
+            break  # an earlier reply already applied the damage these rolls were for
+        if m["role"] == "roll" and d.get("by") == "dm" and d.get("roll"):
+            window.append(m)
+    window.reverse()
+    return window
+
+
+def _hits(roll: dict, hero: Character) -> bool:
+    nat = roll.get("natural")
+    return nat == 20 or (nat != 1 and roll["total"] >= hero.ac)
+
+
+def fix_hero_damage(text: str, campaign: dict, messages: list[dict], hero: Character,
+                    rng: random.Random | None = None) -> tuple[str, list[dict], list[str]]:
+    """Make [[damage N]] for the hero equal the monster damage that was rolled. Returns (text, damage
+    rolls the app made itself, notes); the caller records those rolls before the reply."""
+    tags = list(_DAMAGE_TAG_RE.finditer(text))
+    if not tags or any(True for _ in _ROLL_TAG_RE.finditer(text)):
+        return text, [], []  # nothing to fix, or the reply still has dice to roll before it can apply damage
+    window = [m["data"] for m in _window(messages)]
+    damage_rolls = [r for r in window if "damage" in str(r.get("label", "")).lower()]
+    attacks = [r for r in window if "damage" not in str(r.get("label", "")).lower() and "attack" in str(r.get("label", "")).lower()]
+    made: list[dict] = []
+    totals = [int(r["total"]) for r in damage_rolls]
+
+    if not totals:  # the DM skipped the damage roll after a hit: roll it from the stat block now
+        for atk in attacks:
+            if not _hits(atk, hero):
+                continue
+            block = stat_block_attack(str(atk["label"]), campaign)
+            if block is None:
+                continue
+            monster, action, _, dmg = block
+            crit = atk.get("natural") == 20
+            expr = dice.double_dice(dmg) if crit else dmg
+            label = f"{monster['name']} {action['name']} damage"
+            result = rolls.resolve_dm(rolls.RollRequest(kind="roll", raw="", expression=dice.normalize(expr), label=label), rng)
+            made.append(result)
+        totals = [int(r["total"]) for r in made]
+    if not totals:
+        return text, [], []
+
+    n = len(tags)
+    wanted = [sum(totals)] if n == 1 and len(totals) > 1 else totals[:n]
+    notes: list[str] = []
+    out, last = [], 0
+    for i, m in enumerate(tags):
+        out.append(text[last:m.start()])
+        body = m.group(1)
+        if i < len(wanted):
+            num = re.search(r"\d+", body)
+            if num and int(num.group()) != wanted[i]:
+                body = body[:num.start()] + str(wanted[i]) + body[num.end():]
+                notes.append(f"The app changed your [[damage {num.group()}]] to {wanted[i]}, the total of the monster damage "
+                             "roll. Use the rolled totals exactly.")
+            elif not num:
+                body = f"{wanted[i]} {body}".strip()
+        out.append(f"[[damage {body.strip()}]]")
+        last = m.end()
+    out.append(text[last:])
+    if made:
+        notes.append("The app rolled the monster's damage from its stat block because your reply skipped the damage roll.")
+    return "".join(out), made, notes
+
+
+def fix_heal_tag(text: str, total: int) -> str:
+    """Put the app's rolled total into the DM's first [[heal N]] tag (the app ignores that tag anyway)."""
+    return _HEAL_TAG_RE.sub(lambda m: f"{m.group(1)}{total}{m.group(3)}", text, count=1)
+
+
+_RIDER_SAVE_RE = re.compile(r"DC (\d+) (Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma) sav", re.IGNORECASE)
+
+
+def rider_save(text: str, campaign: dict, messages: list[dict], made: list[dict]) -> tuple[str, int] | None:
+    """(ability, DC) of the save a monster's action forces on a hit (a ghoul's claws), when this reply applies
+    that action's damage to the hero: the app asks for it, so the DM can't skip it."""
+    if not _DAMAGE_TAG_RE.search(text):
+        return None
+    rolls_seen = [m["data"] for m in _window(messages)] + list(made)
+    for r in reversed(rolls_seen):
+        label = str(r.get("label", ""))
+        if "damage" not in label.lower():
+            continue
+        block = stat_block_attack(label, campaign)
+        if block and (m := _RIDER_SAVE_RE.search(block[1]["text"])):
+            return m.group(2).title(), int(m.group(1))
+    return None

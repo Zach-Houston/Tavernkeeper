@@ -48,13 +48,24 @@ def _cha_mod(c: Character) -> int:
     return ability_mod(int(c.abilities.get("charisma", 10)))
 
 
+SPELL_ABILITY = {"bard": "charisma", "cleric": "wisdom", "druid": "wisdom", "paladin": "charisma", "ranger": "wisdom",
+                 "sorcerer": "charisma", "warlock": "charisma", "wizard": "intelligence"}
+
+
+def spellcasting_mod(c: Character) -> int:
+    """The class's spellcasting ability modifier (0 for a class that doesn't cast)."""
+    ability = SPELL_ABILITY.get(c.char_class.strip().lower())
+    return ability_mod(int(c.abilities.get(ability, 10))) if ability else 0
+
+
 def class_resources(c: Character) -> list[dict]:
     """The limited-use features this class has at this level: dicts of name, max, recharge, pool."""
     cls, lvl = c.char_class.strip().lower(), c.level
     out: list[dict] = []
 
-    def add(name: str, mx: int, recharge: str, pool: bool = False) -> None:
-        out.append({"name": name, "max": mx, "recharge": recharge, "pool": pool})
+    def add(name: str, mx: int, recharge: str, pool: bool = False, heal: str = "") -> None:
+        # `heal`: what the feature restores when used on oneself: a dice expression, or "points" for a pool
+        out.append({"name": name, "max": mx, "recharge": recharge, "pool": pool, "heal": heal})
 
     if cls == "barbarian":
         mx = 2 if lvl < 3 else 3 if lvl < 6 else 4 if lvl < 12 else 5 if lvl < 17 else 6 if lvl < 20 else UNLIMITED
@@ -66,7 +77,7 @@ def class_resources(c: Character) -> list[dict]:
     elif cls == "druid" and lvl >= 2:
         add("Wild Shape", 2, "short")
     elif cls == "fighter":
-        add("Second Wind", 1, "short")
+        add("Second Wind", 1, "short", heal=f"1d10+{lvl}")
         if lvl >= 2:
             add("Action Surge", 2 if lvl >= 17 else 1, "short")
         if lvl >= 9:
@@ -75,7 +86,7 @@ def class_resources(c: Character) -> list[dict]:
         add("Ki", lvl, "short")
     elif cls == "paladin":
         add("Divine Sense", 1 + max(0, _cha_mod(c)), "long")
-        add("Lay on Hands", 5 * lvl, "long", pool=True)
+        add("Lay on Hands", 5 * lvl, "long", pool=True, heal="points")
     elif cls == "sorcerer" and lvl >= 2:
         add("Sorcery Points", lvl, "long")
     elif cls == "wizard":
@@ -116,6 +127,10 @@ def ensure_resources(c: Character) -> None:
 def sync_level(c: Character) -> list[str]:
     """After a level-up: raise the maxima to the new level's. New slots and uses arrive full."""
     notes: list[str] = []
+    m = re.fullmatch(r"\s*(\d+)d(\d+)\s*", c.hit_dice)
+    if m and int(m.group(1)) != c.level:  # one hit die per level (keep the die size)
+        c.hit_dice = f"{c.level}d{m.group(2)}"
+        c.hit_dice_spent = min(c.hit_dice_spent, c.level)
     slots, pact = class_slots(c)
     if slots:
         c.pact_magic = pact
@@ -246,6 +261,31 @@ def find_sheet_spell(c: Character, name: str) -> SheetSpell | None:
         if len(close) == 1:
             return close[0]
     return None
+
+
+def spell_heal_expression(c: Character, spell_name: str, slot_level: int) -> str | None:
+    """The dice for a healing spell cast at `slot_level` (Cure Wounds 1d8 + the spellcasting modifier,
+    +1d8 per slot level above 1st), from the spell's "heal" entry in the SRD data; None if it doesn't heal."""
+    heal = srd_spells().get(spell_key(spell_name), {}).get("heal")
+    if not heal:
+        return None
+    m = re.fullmatch(r"(\d+)d(\d+)", heal["dice"])
+    if not m:
+        return None
+    base = int(srd_spells()[spell_key(spell_name)]["level"])
+    extra = max(0, slot_level - base) if slot_level else 0
+    count = int(m.group(1)) + extra * int(heal.get("per_level", 0))
+    return dice.with_modifier(f"{count}d{m.group(2)}", spellcasting_mod(c) if heal.get("modifier") == "spellcasting" else 0)
+
+
+def feature_heal(c: Character, resource_name: str) -> str:
+    """What a limited-use feature restores to the hero who uses it: a dice expression (Second Wind is
+    1d10 + fighter level), "points" for a pool such as Lay on Hands (the points spent), or ""."""
+    want = re.sub(r"[^a-z0-9]", "", resource_name.lower())
+    for r in class_resources(c):
+        if re.sub(r"[^a-z0-9]", "", r["name"].lower()) == want:
+            return r.get("heal", "")
+    return ""
 
 
 # --- resources -------------------------------------------------------------------------------
