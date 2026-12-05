@@ -270,9 +270,9 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
                   )}
                 </div>
               )}
-              {m.role === "dm" && (!!m.data.changes?.length || !!m.data.combat_notes?.length) && (
+              {m.role === "dm" && (!!m.data.changes?.some((c) => !c.app && !c.duplicate) || !!m.data.combat_notes?.length) && (
                 <div className="changes">
-                  {(m.data.changes ?? []).map((c, i) => (
+                  {(m.data.changes ?? []).filter((c) => !c.app && !c.duplicate).map((c, i) => (
                     <span key={i} className={`change change-${c.kind.replace(/\s+/g, "-")} ${c.ok ? "" : "failed"}`} title={c.ok ? "Applied to your sheet" : "Not applied"}>
                       {c.text}
                     </span>

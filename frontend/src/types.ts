@@ -213,6 +213,10 @@ export interface SheetChange {
   kind: string;
   text: string;
   ok: boolean;
+  /** Shown on the DM's reply for the record only: the chat already has it as a sheet line. */
+  app?: boolean;
+  /** The DM repeated something the app had already done; the app ignored it. */
+  duplicate?: boolean;
 }
 
 export interface Message {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { CampaignPanel } from "./components/CampaignPanel";
 import { CharacterPanel } from "./components/CharacterPanel";
@@ -77,23 +77,46 @@ export default function App() {
     return () => clearInterval(t);
   }, [refreshStatus, refreshList, open]);
 
-  const saveCharacter = async (character: Character) => {
-    if (!current) return;
-    setCurrent(await api.updateCampaign(current.id, { character }));
-    refreshList();
+  // Sheet writes (a pip click, a sheet action, an edit) run one at a time, and a quick edit is applied to
+  // the character as the server has it now, so a click made right after a sheet action or a DM turn can't
+  // save an old copy over the damage, slots or conditions that changed in between.
+  const sheetQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const [sheetPending, setSheetPending] = useState(0);
+  const enqueueSheet = <T,>(work: () => Promise<T>): Promise<T> => {
+    setSheetPending((n) => n + 1);
+    const run = sheetQueue.current.then(work, work);
+    sheetQueue.current = run.catch(() => undefined).finally(() => setSheetPending((n) => n - 1));
+    return run;
   };
 
-  /** Rests, hit dice and concentration from the sheet: the app does the rules and the chat gets a line. */
-  const sheetAction = async (body: SheetActionBody): Promise<SheetActionResult> => {
-    if (!current) throw new Error("No campaign is open");
-    const out = await api.sheetAction(current.id, body);
-    if (out.ok) {
-      setCurrent((c) => (c?.id === current.id ? { ...c, character: out.character } : c));
-      setChatReload((n) => n + 1);
+  /** `base` is the character the edit was made from: only the fields that differ from it are written. */
+  const saveCharacter = (character: Character, base?: Character) =>
+    enqueueSheet(async () => {
+      if (!current) return;
+      let next = character;
+      if (base) {
+        const latest = (await api.campaign(current.id)).character;
+        const changed = (Object.keys(character) as (keyof Character)[]).filter(
+          (k) => JSON.stringify(character[k]) !== JSON.stringify(base[k]),
+        );
+        next = changed.reduce((acc, k) => ({ ...acc, [k]: character[k] }), latest);
+      }
+      setCurrent(await api.updateCampaign(current.id, { character: next }));
       refreshList();
-    }
-    return out;
-  };
+    });
+
+  /** Rests, hit dice and concentration from the sheet: the app does the rules and the chat gets a line. */
+  const sheetAction = (body: SheetActionBody): Promise<SheetActionResult> =>
+    enqueueSheet(async () => {
+      if (!current) throw new Error("No campaign is open");
+      const out = await api.sheetAction(current.id, body);
+      if (out.ok) {
+        setCurrent((c) => (c?.id === current.id ? { ...c, character: out.character } : c));
+        setChatReload((n) => n + 1);
+        refreshList();
+      }
+      return out;
+    });
 
   const ready = !!status?.ollama && !!status?.model_available;
 
@@ -187,7 +210,7 @@ export default function App() {
           <div className="panel-body">
             <ErrorBoundary key={`${current.id}:${tab}`} label={`${tab} panel`}>
             {tab === "character" ? (
-              <CharacterPanel character={current.character} onSave={saveCharacter} onSheetAction={sheetAction} />
+              <CharacterPanel character={current.character} onSave={saveCharacter} onSheetAction={sheetAction} locked={sheetPending > 0} />
             ) : tab === "codex" ? (
               <CodexPanel
                 name={current.character.name}

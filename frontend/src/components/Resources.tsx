@@ -74,18 +74,19 @@ function Pips({ max, left, onChange, kind = "", square, noun = "left" }: {
   );
 }
 
-function Stepper({ value, min = 0, max, onChange, label }: {
+function Stepper({ value, min = 0, max, onChange, label, disabled = false }: {
   value: number;
   min?: number;
   max?: number;
   onChange: (n: number) => void;
   label: string;
+  disabled?: boolean;
 }) {
   return (
     <span className="cnt">
-      <button type="button" className="step" aria-label={`Decrease ${label}`} disabled={value <= min} onClick={() => onChange(value - 1)}>−</button>
+      <button type="button" className="step" aria-label={`Decrease ${label}`} disabled={disabled || value <= min} onClick={() => onChange(value - 1)}>−</button>
       <strong>{value}</strong>
-      <button type="button" className="step" aria-label={`Increase ${label}`} disabled={max !== undefined && value >= max} onClick={() => onChange(value + 1)}>+</button>
+      <button type="button" className="step" aria-label={`Increase ${label}`} disabled={disabled || (max !== undefined && value >= max)} onClick={() => onChange(value + 1)}>+</button>
     </span>
   );
 }
@@ -105,7 +106,7 @@ export function HitDiceRow({ c, onSave }: { c: Character; onSave?: (c: Character
 }
 
 /** The HP box's death-save section: dying dots, a stable note, or a dead line. */
-export function DeathSaves({ c, onSave }: { c: Character; onSave: (c: Character) => void }) {
+export function DeathSaves({ c, onSave }: { c: Character; onSave?: (c: Character) => void }) {
   if (c.dead) return <div className="small muted">{c.name} has died. Rewind still works.</div>;
   if (c.hp > 0) return null;
   if (c.stable) return <div className="small muted">Unconscious but not dying. Healing brings them back.</div>;
@@ -113,14 +114,14 @@ export function DeathSaves({ c, onSave }: { c: Character; onSave: (c: Character)
   return (
     <div className="ds">
       <span>Successes</span>
-      <Pips max={3} left={ds.successes} kind="s" noun="successes" onChange={(n) => onSave(
-        n >= 3 ? { ...c, stable: true, death_saves: { successes: 0, failures: 0 } } : { ...c, death_saves: { ...ds, successes: n } })} />
+      <Pips max={3} left={ds.successes} kind="s" noun="successes" onChange={onSave && ((n) => onSave(
+        n >= 3 ? { ...c, stable: true, death_saves: { successes: 0, failures: 0 } } : { ...c, death_saves: { ...ds, successes: n } }))} />
       <span>Failures</span>
-      <Pips max={3} left={ds.failures} kind="f" noun="failures" onChange={(n) => onSave(
+      <Pips max={3} left={ds.failures} kind="f" noun="failures" onChange={onSave && ((n) => onSave(
         n >= 3
           ? { ...c, dead: true, stable: false, concentration: "", death_saves: { ...ds, failures: 3 },
               conditions: c.conditions.includes("Unconscious") ? c.conditions : [...c.conditions, "Unconscious"] }
-          : { ...c, death_saves: { ...ds, failures: n } })} />
+          : { ...c, death_saves: { ...ds, failures: n } }))} />
     </div>
   );
 }
@@ -131,7 +132,7 @@ export function StateTag({ c }: { c: Character }) {
   return c.stable ? <span className="tag stable">STABLE</span> : <span className="tag">DYING</span>;
 }
 
-function ResourceLine({ r, onChange }: { r: Resource; onChange: (n: number) => void }) {
+function ResourceLine({ r, onChange, disabled = false }: { r: Resource; onChange: (n: number) => void; disabled?: boolean }) {
   const recharge = <i>{r.recharge} rest</i>;
   if (r.max >= UNLIMITED) {
     return <div className="res-line"><span className="lbl">{r.name}<i>unlimited</i></span><span className="num">∞</span></div>;
@@ -143,9 +144,9 @@ function ResourceLine({ r, onChange }: { r: Resource; onChange: (n: number) => v
         <span className="lbl" title={`${r.name}, ${r.recharge} rest`} style={{ flex: "none" }}>{r.name}</span>
         <span className="pool" title={`${r.remaining} of ${r.max}`}><div style={{ width: `${pct}%` }} /></span>
         <span className="cnt">
-          <button type="button" className="step" aria-label={`Spend ${r.name}`} disabled={r.remaining <= 0} onClick={() => onChange(r.remaining - 1)}>−</button>
+          <button type="button" className="step" aria-label={`Spend ${r.name}`} disabled={disabled || r.remaining <= 0} onClick={() => onChange(r.remaining - 1)}>−</button>
           <strong>{r.remaining}/{r.max}</strong>
-          <button type="button" className="step" aria-label={`Restore ${r.name}`} disabled={r.remaining >= r.max} onClick={() => onChange(r.remaining + 1)}>+</button>
+          <button type="button" className="step" aria-label={`Restore ${r.name}`} disabled={disabled || r.remaining >= r.max} onClick={() => onChange(r.remaining + 1)}>+</button>
         </span>
       </div>
     );
@@ -153,7 +154,7 @@ function ResourceLine({ r, onChange }: { r: Resource; onChange: (n: number) => v
   return (
     <div className="res-line">
       <span className="lbl">{r.name}{recharge}</span>
-      <Pips max={r.max} left={r.remaining} square onChange={onChange} />
+      <Pips max={r.max} left={r.remaining} square onChange={disabled ? undefined : onChange} />
       <span className="num">{r.remaining}/{r.max}</span>
     </div>
   );
@@ -208,14 +209,14 @@ export function ResourcesBlock({ c, onSave, run, busy, onRest }: BlockProps) {
             {slots.map((s) => (
               <div className="res-line" key={s.level}>
                 <span className="lbl lvl">{ordinal(s.level)}</span>
-                <Pips max={s.max} left={s.remaining} onChange={(n) => setSlot(s.level, n)} noun={`${ordinal(s.level)}-level slots left`} />
+                <Pips max={s.max} left={s.remaining} onChange={busy ? undefined : (n) => setSlot(s.level, n)} noun={`${ordinal(s.level)}-level slots left`} />
                 <span className="num" style={{ marginLeft: "auto" }}>{s.remaining}/{s.max}</span>
               </div>
             ))}
           </>
         )}
         {slots.length > 0 && resources.length > 0 && <div className="sep" />}
-        {resources.map((r, i) => <ResourceLine key={i} r={r} onChange={(n) => setRes(i, n)} />)}
+        {resources.map((r, i) => <ResourceLine key={i} r={r} disabled={busy} onChange={(n) => setRes(i, n)} />)}
         {slots.length === 0 && resources.length === 0 && !c.concentration && (
           <div className="small muted">No spell slots or limited-use features. Rests still restore HP and hit dice.</div>
         )}

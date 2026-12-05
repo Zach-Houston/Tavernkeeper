@@ -34,11 +34,14 @@ function saveMod(c: Character, a: Ability) {
 
 interface Props {
   character: Character;
-  onSave: (c: Character) => Promise<void>;
+  /** `base` is the character the edit was made from, so only what it changed is written over the latest sheet. */
+  onSave: (c: Character, base?: Character) => Promise<void>;
   onSheetAction: SheetRunner;
+  /** A sheet write is in flight somewhere: quick edits wait so they can't build on an old copy. */
+  locked?: boolean;
 }
 
-export function CharacterPanel({ character, onSave, onSheetAction }: Props) {
+export function CharacterPanel({ character, onSave, onSheetAction, locked = false }: Props) {
   const [editing, setEditing] = useState(false);
   const [rest, setRest] = useState<"short" | "long" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -48,7 +51,7 @@ export function CharacterPanel({ character, onSave, onSheetAction }: Props) {
 
   const adjustHp = (sign: 1 | -1) => {
     const n = parseInt(amount, 10);
-    if (!n || n < 0) return;
+    if (!n || n < 0 || wait) return;
     setAmount("");
     // The backend applies the same rules as the DM's damage and heal tags (death saves, massive damage).
     run({ action: sign < 0 ? "damage" : "heal", amount: n }).catch(() => undefined);
@@ -68,17 +71,19 @@ export function CharacterPanel({ character, onSave, onSheetAction }: Props) {
   };
   // One save at a time: a second click while one is in flight would build on a stale sheet.
   const [saving, setSaving] = useState(false);
+  const wait = saving || locked;
   const save = (next: Character) => {
+    if (wait) return;
     setError(null);
     setSaving(true);
-    onSave(next)
+    onSave(next, c)
       .catch((e) => setError(String((e as Error).message)))
       .finally(() => setSaving(false));
   };
 
   const toggleCondition = (name: string) => {
     const has = c.conditions.includes(name);
-    onSave({ ...c, conditions: has ? c.conditions.filter((x) => x !== name) : [...c.conditions, name] });
+    save({ ...c, conditions: has ? c.conditions.filter((x) => x !== name) : [...c.conditions, name] });
   };
 
   if (editing) {
@@ -142,10 +147,10 @@ export function CharacterPanel({ character, onSave, onSheetAction }: Props) {
           </strong>
         </div>
         <div className="hp-bar"><div style={{ width: `${hpPct}%` }} className={hpPct <= 25 ? "low" : ""} /></div>
-        <DeathSaves c={c} onSave={save} />
+        <DeathSaves c={c} onSave={wait ? undefined : save} />
         {!c.dead && (
         <div className="hp-controls">
-          <button onClick={() => adjustHp(-1)} disabled={!amount}>Damage</button>
+          <button onClick={() => adjustHp(-1)} disabled={!amount || wait}>Damage</button>
           <input
             type="number"
             min={0}
@@ -154,13 +159,13 @@ export function CharacterPanel({ character, onSave, onSheetAction }: Props) {
             onKeyDown={(e) => e.key === "Enter" && adjustHp(-1)}
             placeholder="0"
           />
-          <button onClick={() => adjustHp(1)} disabled={!amount}>Heal</button>
+          <button onClick={() => adjustHp(1)} disabled={!amount || wait}>Heal</button>
         </div>
         )}
-        <HitDiceRow c={c} onSave={save} />
+        <HitDiceRow c={c} onSave={wait ? undefined : save} />
       </div>
       {error && <div className="error-banner small">{error}</div>}
-      <ResourcesBlock c={c} onSave={save} run={run} busy={false} onRest={setRest} />
+      <ResourcesBlock c={c} onSave={save} run={run} busy={wait} onRest={setRest} />
       {rest === "short" && <ShortRestDialog c={c} run={run} onClose={() => setRest(null)} />}
       {rest === "long" && <LongRestDialog c={c} run={run} onClose={() => setRest(null)} />}
 
@@ -208,7 +213,7 @@ export function CharacterPanel({ character, onSave, onSheetAction }: Props) {
         <h4>Conditions</h4>
         <span className="small muted cnt">
           Exhaustion
-          <Stepper value={c.exhaustion ?? 0} max={6} label="exhaustion" onChange={(n) => save({ ...c, exhaustion: n })} />
+          <Stepper value={c.exhaustion ?? 0} max={6} label="exhaustion" disabled={wait} onChange={(n) => save({ ...c, exhaustion: n })} />
         </span>
       </div>
       <div className="conditions">
@@ -216,6 +221,7 @@ export function CharacterPanel({ character, onSave, onSheetAction }: Props) {
           <button
             key={name}
             className={`chip ${c.conditions.includes(name) ? "on" : ""}`}
+            disabled={wait}
             onClick={() => toggleCondition(name)}
           >
             {name}
