@@ -7,6 +7,8 @@ import type {
   GenerateEvent,
   Message,
   Settings,
+  SheetActionBody,
+  SheetActionResult,
   Status,
   Template,
   TurnEvent,
@@ -66,6 +68,8 @@ export const api = {
     }),
   audit: (id: number) => request<Campaign>(`/campaigns/${id}/audit`, { method: "POST" }),
   condense: (id: number) => request<Campaign>(`/campaigns/${id}/condense`, { method: "POST" }),
+  sheetAction: (id: number, body: SheetActionBody) =>
+    request<SheetActionResult>(`/campaigns/${id}/sheet-action`, { method: "POST", body: JSON.stringify(body) }),
   roll: (id: number, expression: string) =>
     request<Message>(`/campaigns/${id}/roll`, {
       method: "POST",

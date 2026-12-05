@@ -4,11 +4,13 @@ export function RollCard({ message }: { message: Message }) {
   const d = message.data;
   if (d.kind === "sheet") {
     return (
-      <div className="roll-card by-player">
+      <div className="roll-card by-player sheet-card">
         {(d.changes ?? []).length === 0 && message.content}
-        {(d.changes ?? []).map((c, i) => (
-          <span key={i} className={`chip ${c.ok ? "" : "bad"}`}>{c.text}</span>
-        ))}
+        <div className="changes">
+          {(d.changes ?? []).map((c, i) => (
+            <span key={i} className={`change ${c.ok ? "" : "failed"}`}>{c.text}</span>
+          ))}
+        </div>
       </div>
     );
   }

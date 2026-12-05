@@ -79,6 +79,7 @@ export interface Character {
   stable: boolean;
   dead: boolean;
   exhaustion: number;
+  arcane_budget?: number;
   rules_init: boolean;
 }
 
@@ -191,6 +192,21 @@ export interface RollData {
   note?: string;
   damage?: { roll: DiceRoll; total: number; type: string };
   summary: string;
+}
+
+export interface SheetActionBody {
+  action: "short_rest" | "long_rest" | "spend_hit_die" | "use" | "restore" | "end_concentration" | "arcane_recovery" | "damage" | "heal";
+  name?: string;
+  amount?: number;
+  level?: number;
+  levels?: number[];
+}
+
+export interface SheetActionResult {
+  ok: boolean;
+  text: string;
+  message: Message | null;
+  character: Character;
 }
 
 export interface SheetChange {

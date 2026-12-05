@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, computed_field, model_validator
 
 ABILITIES = ["strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"]
 
@@ -103,8 +104,20 @@ class Character(BaseModel):
 
     model_config = {"populate_by_name": True}
 
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def arcane_budget(self) -> int:
+        """Wizard Arcane Recovery: combined slot levels recoverable (half the level, rounded up)."""
+        return (max(1, self.level) + 1) // 2
+
     @model_validator(mode="after")
     def _fill_rules_state(self) -> "Character":
+        # Older sheets kept exhaustion as a condition ("Exhaustion" or "Exhaustion 2").
+        legacy = [x for x in self.conditions if re.fullmatch(r"\s*exhaustion(?:\s+(\d))?\s*", x, re.IGNORECASE)]
+        if legacy:
+            levels = [int(m.group(1) or 1) for x in legacy if (m := re.fullmatch(r"\s*exhaustion(?:\s+(\d))?\s*", x, re.IGNORECASE))]
+            self.exhaustion = min(6, max(self.exhaustion, *levels))
+            self.conditions = [x for x in self.conditions if x not in legacy]
         if not self.rules_init:
             from . import rules  # local: rules imports this module
 

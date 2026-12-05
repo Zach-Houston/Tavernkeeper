@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
 import { CharacterWizard } from "./CharacterWizard";
-import { ABILITIES, SKILLS, type Ability, type Attack, type Character } from "../types";
+import { ABILITIES, SKILLS, type Ability, type Attack, type Character, type Resource, type SpellSlots } from "../types";
+import {
+  DeathSaves, HitDiceRow, LongRestDialog, ResourcesBlock, ShortRestDialog, StateTag, Stepper, slotsOf, resourcesOf,
+  type SheetRunner,
+} from "./Resources";
 
 const CONDITIONS = [
-  "Blinded", "Charmed", "Deafened", "Exhaustion", "Frightened", "Grappled", "Incapacitated",
+  "Blinded", "Charmed", "Deafened", "Frightened", "Grappled", "Incapacitated",
   "Invisible", "Paralyzed", "Petrified", "Poisoned", "Prone", "Restrained", "Stunned", "Unconscious",
 ];
 
@@ -31,10 +35,13 @@ function saveMod(c: Character, a: Ability) {
 interface Props {
   character: Character;
   onSave: (c: Character) => Promise<void>;
+  onSheetAction: SheetRunner;
 }
 
-export function CharacterPanel({ character, onSave }: Props) {
+export function CharacterPanel({ character, onSave, onSheetAction }: Props) {
   const [editing, setEditing] = useState(false);
+  const [rest, setRest] = useState<"short" | "long" | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [amount, setAmount] = useState("");
   const c = character;
@@ -42,16 +49,31 @@ export function CharacterPanel({ character, onSave }: Props) {
   const adjustHp = (sign: 1 | -1) => {
     const n = parseInt(amount, 10);
     if (!n || n < 0) return;
-    let { hp, temp_hp } = c;
-    if (sign < 0) {
-      const absorbed = Math.min(temp_hp, n);
-      temp_hp -= absorbed;
-      hp = Math.max(0, hp - (n - absorbed));
-    } else {
-      hp = Math.min(c.max_hp, hp + n);
-    }
     setAmount("");
-    onSave({ ...c, hp, temp_hp });
+    // The backend applies the same rules as the DM's damage and heal tags (death saves, massive damage).
+    run({ action: sign < 0 ? "damage" : "heal", amount: n }).catch(() => undefined);
+  };
+
+  /** Sheet actions that fail (the DM is mid-reply, say) show a line instead of closing silently. */
+  const run: SheetRunner = async (body) => {
+    setError(null);
+    try {
+      const out = await onSheetAction(body);
+      if (!out.ok) setError(out.text);
+      return out;
+    } catch (e) {
+      setError(String((e as Error).message));
+      throw e;
+    }
+  };
+  // One save at a time: a second click while one is in flight would build on a stale sheet.
+  const [saving, setSaving] = useState(false);
+  const save = (next: Character) => {
+    setError(null);
+    setSaving(true);
+    onSave(next)
+      .catch((e) => setError(String((e as Error).message)))
+      .finally(() => setSaving(false));
   };
 
   const toggleCondition = (name: string) => {
@@ -75,7 +97,7 @@ export function CharacterPanel({ character, onSave }: Props) {
   const hpPct = Math.max(0, Math.min(100, (c.hp / Math.max(1, c.max_hp)) * 100));
 
   return (
-    <div className="sheet">
+    <div className={`sheet ${saving ? "saving" : ""}`}>
       <div className="sheet-head">
         <div>
           <h3>{c.name}</h3>
@@ -111,15 +133,17 @@ export function CharacterPanel({ character, onSave }: Props) {
         <div className="vital"><span>Init</span><strong>{fmt(mod(c.abilities.dexterity))}</strong></div>
       </div>
 
-      <div className="hp-box">
+      <div className={`hp-box ${c.hp <= 0 || c.dead ? "dying" : ""} ${c.hp <= 0 && c.stable && !c.dead ? "stable" : ""}`}>
         <div className="hp-row">
-          <span className="hp-label">HP</span>
+          <span className="hp-label">HP <StateTag c={c} /></span>
           <strong className="hp-value">
             {c.hp} / {c.max_hp}
             {c.temp_hp > 0 && <span className="temp"> +{c.temp_hp}</span>}
           </strong>
         </div>
         <div className="hp-bar"><div style={{ width: `${hpPct}%` }} className={hpPct <= 25 ? "low" : ""} /></div>
+        <DeathSaves c={c} onSave={save} />
+        {!c.dead && (
         <div className="hp-controls">
           <button onClick={() => adjustHp(-1)} disabled={!amount}>Damage</button>
           <input
@@ -132,7 +156,13 @@ export function CharacterPanel({ character, onSave }: Props) {
           />
           <button onClick={() => adjustHp(1)} disabled={!amount}>Heal</button>
         </div>
+        )}
+        <HitDiceRow c={c} onSave={save} />
       </div>
+      {error && <div className="error-banner small">{error}</div>}
+      <ResourcesBlock c={c} onSave={save} run={run} busy={false} onRest={setRest} />
+      {rest === "short" && <ShortRestDialog c={c} run={run} onClose={() => setRest(null)} />}
+      {rest === "long" && <LongRestDialog c={c} run={run} onClose={() => setRest(null)} />}
 
       <div className="abilities">
         {ABILITIES.map((a) => (
@@ -174,7 +204,13 @@ export function CharacterPanel({ character, onSave }: Props) {
         ))}
       </ul>
 
-      <h4>Conditions</h4>
+      <div className="res-head">
+        <h4>Conditions</h4>
+        <span className="small muted cnt">
+          Exhaustion
+          <Stepper value={c.exhaustion ?? 0} max={6} label="exhaustion" onChange={(n) => save({ ...c, exhaustion: n })} />
+        </span>
+      </div>
       <div className="conditions">
         {CONDITIONS.map((name) => (
           <button
@@ -212,6 +248,15 @@ export function CharacterPanel({ character, onSave }: Props) {
   );
 }
 
+/** Set one level's slot maximum; remaining is clamped to it (a new level starts full). */
+function withSlotMax(slots: SpellSlots[], level: number, max: number): SpellSlots[] {
+  const rest = slots.filter((s) => s.level !== level);
+  if (max <= 0) return rest;
+  const had = slots.find((s) => s.level === level);
+  const next = { level, max, remaining: had ? Math.min(max, had.remaining + Math.max(0, max - had.max)) : max };
+  return [...rest, next].sort((a, b) => a.level - b.level);
+}
+
 const lines = (xs: string[]) => xs.join("\n");
 const unlines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
 
@@ -232,6 +277,15 @@ function CharacterEditor({
   const num = (v: string) => (v === "" ? 0 : parseInt(v, 10) || 0);
   const toggle = (k: "skill_proficiencies" | "save_proficiencies", v: string) =>
     set(k, c[k].includes(v) ? c[k].filter((x) => x !== v) : [...c[k], v]);
+  const setRes = (i: number, patch: Partial<Resource>) =>
+    setC((p) => ({
+      ...p,
+      resources: resourcesOf(p).map((r, j) => {
+        if (j !== i) return r;
+        const next = { ...r, ...patch };
+        return { ...next, remaining: patch.max !== undefined && patch.max > r.max ? next.remaining + (patch.max - r.max) : Math.min(next.remaining, next.max) };
+      }),
+    }));
   const setAttack = (i: number, patch: Partial<Attack>) =>
     set("attacks", c.attacks.map((a, j) => (j === i ? { ...a, ...patch } : a)));
 
@@ -273,7 +327,56 @@ function CharacterEditor({
         <label>Speed<input type="number" value={c.speed} onChange={(e) => set("speed", num(e.target.value))} /></label>
         <label>Gold<input type="number" step="0.1" value={c.gold} onChange={(e) => set("gold", parseFloat(e.target.value) || 0)} /></label>
       </div>
-      <label>Hit dice<input value={c.hit_dice} onChange={(e) => set("hit_dice", e.target.value)} /></label>
+      <div className="grid3">
+        <label>Hit dice<input value={c.hit_dice} onChange={(e) => set("hit_dice", e.target.value)} /></label>
+        <label>Dice spent<input type="number" min={0} value={c.hit_dice_spent ?? 0} onChange={(e) => set("hit_dice_spent", Math.max(0, num(e.target.value)))} /></label>
+        <label>Exhaustion<input type="number" min={0} max={6} value={c.exhaustion ?? 0} onChange={(e) => set("exhaustion", Math.min(6, Math.max(0, num(e.target.value))))} /></label>
+      </div>
+      <div className="checks">
+        <label className="check"><input type="checkbox" checked={!!c.stable} onChange={(e) => set("stable", e.target.checked)} /> Stable at 0 HP</label>
+        <label className="check"><input type="checkbox" checked={!!c.dead} onChange={(e) => set("dead", e.target.checked)} /> Dead</label>
+      </div>
+
+      <h4>Resources</h4>
+      <div className="small muted">Spell slots (max per level, 1st to 9th)</div>
+      <div className="slot-grid">
+        {Array.from({ length: 9 }, (_, i) => i + 1).map((lv) => (
+          <input
+            key={lv}
+            type="number"
+            min={0}
+            max={9}
+            aria-label={`Level ${lv} slots`}
+            title={`Level ${lv} slots`}
+            value={slotsOf(c).find((s) => s.level === lv)?.max ?? ""}
+            onChange={(e) => set("spell_slots", withSlotMax(slotsOf(c), lv, num(e.target.value)))}
+          />
+        ))}
+      </div>
+      <label className="check">
+        <input type="checkbox" checked={!!c.pact_magic} onChange={(e) => set("pact_magic", e.target.checked)} />
+        Pact magic (slots recharge on a short rest)
+      </label>
+      <div className="small muted">Limited-use features (name, max, recharge, pool)</div>
+      {resourcesOf(c).map((r, i) => (
+        <div key={i} className="resource-row">
+          <input value={r.name} placeholder="Name" onChange={(e) => setRes(i, { name: e.target.value })} />
+          <input type="number" min={0} value={r.max} title="Max" onChange={(e) => setRes(i, { max: Math.max(0, num(e.target.value)) })} />
+          <select value={r.recharge} title="Recharges on" onChange={(e) => setRes(i, { recharge: e.target.value as Resource["recharge"] })}>
+            <option value="short">short</option>
+            <option value="long">long</option>
+          </select>
+          <label className="check"><input type="checkbox" checked={r.pool} onChange={(e) => setRes(i, { pool: e.target.checked })} />pool</label>
+          <button type="button" className="link" onClick={() => set("resources", resourcesOf(c).filter((_, j) => j !== i))}>✕</button>
+        </div>
+      ))}
+      <button
+        type="button"
+        className="link"
+        onClick={() => set("resources", [...resourcesOf(c), { name: "", max: 1, remaining: 1, recharge: "long", pool: false }])}
+      >
+        + Add feature
+      </button>
 
       <h4>Saving throw proficiencies</h4>
       <div className="checks">
