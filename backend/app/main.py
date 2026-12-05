@@ -329,10 +329,11 @@ async def regenerate(campaign_id: int) -> StreamingResponse:
 
 
 class SheetActionIn(BaseModel):
-    action: str  # short_rest | long_rest | spend_hit_die | use | restore | end_concentration
+    action: str  # short_rest | long_rest | spend_hit_die | use | restore | end_concentration | arcane_recovery
     name: str = ""  # the feature for use / restore
     amount: int = Field(1, ge=1, le=999)
     level: int | None = Field(None, ge=1, le=9)  # restore: a spell slot level
+    levels: list[int] = Field(default_factory=list, max_length=9)  # arcane_recovery (or a short rest): slot levels to recover
 
 
 @app.post("/api/campaigns/{campaign_id}/sheet-action")
@@ -347,7 +348,7 @@ async def sheet_action(campaign_id: int, body: SheetActionIn) -> dict:
     async with lock:
         await engine.wait_background(campaign_id)
         try:
-            return engine.sheet_action(db.get_campaign(campaign_id), body.action, body.name, body.amount, body.level)
+            return engine.sheet_action(db.get_campaign(campaign_id), body.action, body.name, body.amount, body.level, levels=body.levels)
         except engine.TurnError as e:
             raise HTTPException(400, str(e))
 

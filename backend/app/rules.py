@@ -281,6 +281,43 @@ def short_rest(c: Character) -> list[str]:
     return notes
 
 
+def arcane_recovery_budget(c: Character) -> int:
+    """Wizard Arcane Recovery: combined slot levels you can recover, half your wizard level rounded up."""
+    return (max(1, c.level) + 1) // 2
+
+
+def arcane_recovery(c: Character, levels: list[int]) -> tuple[bool, str]:
+    """Wizard Arcane Recovery (SRD 5.1): once per day, when finishing a short rest, recover expended
+    spell slots whose combined level is at most half the wizard level rounded up, none 6th level or
+    higher. `levels` lists the slot levels to recover (one entry per slot). Changes nothing unless ok."""
+    if c.char_class.strip().lower() != "wizard":
+        return False, "Only a wizard has Arcane Recovery"
+    res = find_resource(c, "Arcane Recovery")
+    if res is None or res.remaining < 1:
+        return False, "Arcane Recovery is already used (it comes back after a long rest)"
+    if c.pact_magic:
+        return False, "Arcane Recovery doesn't restore pact magic slots"
+    picked = [int(n) for n in levels]
+    if not picked:
+        return False, "Choose which spell slots to recover"
+    if any(n < 1 or n > 5 for n in picked):
+        return False, "Arcane Recovery can't restore slots of 6th level or higher"
+    budget = arcane_recovery_budget(c)
+    if sum(picked) > budget:
+        return False, f"Those slots add up to level {sum(picked)}; Arcane Recovery allows at most {budget}"
+    by_level = {s.level: s for s in c.spell_slots}
+    for lv in sorted(set(picked)):
+        slot = by_level.get(lv)
+        want = picked.count(lv)
+        if slot is None or slot.max - slot.remaining < want:
+            return False, f"Not enough expended {ordinal(lv)}-level slots to recover {want}"
+    for lv in picked:
+        by_level[lv].remaining += 1
+    res.remaining -= 1
+    parts = [f"{picked.count(lv)} {ordinal(lv)}-level" for lv in sorted(set(picked))]
+    return True, "Arcane Recovery: recovered " + ", ".join(parts) + f" slot{'s' if len(picked) != 1 else ''}"
+
+
 def long_rest(c: Character) -> list[str]:
     """Full HP, half the hit dice back, all slots and features, death saves and concentration reset."""
     notes = []

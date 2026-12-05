@@ -343,11 +343,11 @@ async def player_turn(campaign_id: int, text: str | None = None, resolve: dict |
         yield event
 
 
-SHEET_ACTIONS = ("short_rest", "long_rest", "spend_hit_die", "use", "restore", "end_concentration")
+SHEET_ACTIONS = ("short_rest", "long_rest", "spend_hit_die", "use", "restore", "end_concentration", "arcane_recovery")
 
 
 def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, level: int | None = None,
-                 rng: random.Random | None = None) -> dict:
+                 rng: random.Random | None = None, levels: list[int] | None = None) -> dict:
     """A sheet action from the UI: rests, spending a hit die, using or restoring a feature or slot,
     dropping concentration. The result is recorded as a message so the DM sees it in its next update
     (and so Rewind can undo it). Returns {"ok", "text", "message", "character"}; refused actions record nothing."""
@@ -363,8 +363,24 @@ def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, l
         if c.dead:
             ok, refused, text = False, True, "Can't rest: the character is dead"
         else:
-            notes = rules.short_rest(c)
-            text = f"{who} takes a short rest" + (": " + ", ".join(notes) if notes else "")
+            notes: list[str] = []
+            if levels:  # a wizard's Arcane Recovery at the end of the rest; refused as a whole if invalid
+                ok, msg = rules.arcane_recovery(c, levels)
+                refused = not ok
+                if ok:
+                    notes.append(msg.removeprefix("Arcane Recovery: "))
+                else:
+                    text = msg
+            if ok:
+                notes += rules.short_rest(c)
+                text = f"{who} takes a short rest" + (": " + ", ".join(notes) if notes else "")
+    elif action == "arcane_recovery":
+        if c.dead:
+            ok, refused, text = False, True, "Can't use Arcane Recovery: the character is dead"
+        else:
+            ok, msg = rules.arcane_recovery(c, levels or [])
+            refused = not ok
+            text = f"{who}: {msg}" if ok else msg
     elif action == "long_rest":
         if c.dead or c.hp <= 0:
             ok, refused, text = False, True, "Can't take a long rest at 0 HP" if not c.dead else "Can't rest: the character is dead"
