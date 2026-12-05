@@ -1,6 +1,10 @@
 """Evaluator for the model-in-the-loop rules scenarios.
 
-From backend/:  python -m tests.rules_eval --runs 3 [--model gemma4:31b] [--only <substring>] [--out file.json]
+From backend/:  python -m tests.rules_eval --runs 3 [--model gemma4:31b] [--set original|heldout|all] [--only <substring>] [--out file.json]
+
+The scenarios come in two sets: the original ones (rules_scenarios.py) and the held-out ones (rules_scenarios_heldout.py,
+names starting `heldout.`), written without looking at how the app passes the originals. Compare the two accuracies to see
+whether the app's score on the originals is real. --set picks one (default all); --only still filters by name on top of it.
 
 Runs every scenario N times against the live Ollama through the real engine and prints a per-scenario table, the
 accuracy of each run and the average. It uses a fresh temp database per scenario (AIDND_DATA_DIR points at a temp
@@ -29,10 +33,23 @@ from app import builder, db, dice, embed, engine, ollama, rolls
 from app.character import Character
 from app.content import load_template
 
+from . import rules_scenarios_heldout  # noqa: F401  (registers the held-out scenarios into SCENARIOS)
 from .rules_scenarios import SCENARIOS, SETTING, Dice, Outcome, Scenario, Story
 
 REPORT_DIR = Path(__file__).resolve().parents[2] / "data" / "rules-eval"
 SCENARIO_TIMEOUT = 900
+
+
+SETS = ("original", "heldout", "all")
+
+
+def scenario_set(sc: Scenario) -> str:
+    """"heldout" for scenarios named heldout.*, "original" for the rest."""
+    return "heldout" if sc.name.startswith("heldout.") else "original"
+
+
+def select(scenarios: list[Scenario], which: str = "all", only: str | None = None) -> list[Scenario]:
+    return [s for s in scenarios if (which == "all" or scenario_set(s) == which) and (not only or only in s.name)]
 
 
 class HarnessError(RuntimeError):
@@ -140,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--model", default=None)
+    ap.add_argument("--set", dest="which", choices=SETS, default="all",
+                    help="original: the first scenarios; heldout: the held-out ones; all (default): both")
     ap.add_argument("--only", default=None, help="run scenarios whose name contains this text")
     ap.add_argument("--out", default=None, help="JSON report path (default: data/rules-eval/<timestamp>.json)")
     args = ap.parse_args(argv)
@@ -148,13 +167,13 @@ def main(argv: list[str] | None = None) -> int:
         return False
     embed.available = no_embeddings
 
-    scenarios = [s for s in SCENARIOS if not args.only or args.only in s.name]
+    scenarios = select(SCENARIOS, args.which, args.only)
     if not scenarios:
-        raise SystemExit("No scenario matches --only")
+        raise SystemExit("No scenario matches --set/--only")
     db.init(Path(tempfile.mkdtemp(prefix="aidnd-rules-eval-")) / "preflight.sqlite3")
     model = _preflight(args.model)
     workdir = Path(tempfile.mkdtemp(prefix="aidnd-rules-eval-"))
-    print(f"Model {model}; {len(scenarios)} scenarios x {args.runs} runs; data dir {db.DATA_DIR}", flush=True)
+    print(f"Model {model}; set {args.which}; {len(scenarios)} scenarios x {args.runs} runs; data dir {db.DATA_DIR}", flush=True)
 
     results: dict[str, list[dict]] = {s.name: [] for s in scenarios}
     for run in range(args.runs):
@@ -172,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     for sc in scenarios:
         rs = results[sc.name]
         passes = sum(1 for r in rs if r.get("passed"))
-        print(f"{sc.name:46s} {passes}/{len(rs)}  [{sc.category}]")
+        print(f"{sc.name:46s} {passes}/{len(rs)}  [{scenario_set(sc)}: {sc.category}]")
         for i, r in enumerate(rs):
             if not r.get("passed"):
                 print(f"      run {i + 1}: {r.get('reason') or r.get('error')}")
@@ -186,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out) if args.out else REPORT_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"model": model, "runs": args.runs, "per_run_accuracy": per_run, "average": avg,
+                               "set": args.which, "accuracy_by_set": by_set,
+                               "scenarios": {sc.name: {"set": scenario_set(sc), "category": sc.category} for sc in scenarios},
                                "results": results}, indent=1), encoding="utf-8")
     print(f"Report: {out}")
     return 0
