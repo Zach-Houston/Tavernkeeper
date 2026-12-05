@@ -264,6 +264,8 @@ def _rest(c: Character, body: str) -> dict:
     if c.dead:
         return _refuse("rest", "Can't rest: the character is dead")
     if word.startswith("short"):
+        if rules.is_dying(c):
+            return _refuse("rest", "Can't take a short rest while dying: stabilize the character first")
         notes = rules.short_rest(c)
         return {"kind": "rest", "text": "Short rest" + (": " + ", ".join(notes) if notes else ""), "ok": True}
     if word.startswith("long"):

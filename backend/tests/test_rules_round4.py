@@ -245,3 +245,80 @@ def test_rules_eval_report_is_built_from_results_without_a_model():
     assert report["accuracy_by_set"]["heldout"]["per_run_accuracy"] == [1.0, 0.0]  # the errored run is not scored
     assert report["scenarios"][held.name]["set"] == "heldout"
     json.dumps(report)  # serializable
+
+
+# --- E. round 4 review fixes -----------------------------------------------------------------------------------
+
+def test_rules_a_crit_on_another_creature_does_not_double_the_next_damage(game):
+    cid, _, _ = game
+    set_hero(cid, fighter())
+    ogre_story(cid)
+    dm_roll(cid, "[[roll 1d20+6 | Ogre greatclub attack vs Bram]]", 20)
+    dm_roll(cid, "[[roll 2d8+4 | Ogre greatclub damage vs Bram]]", 3, 3)
+    dm_roll(cid, ATTACK, 15)  # misses the hero's AC 18
+    assert crit_of(cid, DAMAGE) == "2d8+4"
+
+
+def test_rules_a_crit_on_the_hero_still_doubles_its_damage(game):
+    cid, _, _ = game
+    set_hero(cid, fighter())
+    ogre_story(cid)
+    dm_roll(cid, ATTACK, 20)
+    assert crit_of(cid, DAMAGE) == "4d8+4"
+    dm_roll(cid, "[[roll 2d8+4 | Ogre greatclub damage vs Bram]]", 3, 3)  # someone else's damage takes no pairing
+    assert crit_of(cid, DAMAGE) == "4d8+4"
+
+
+def test_rules_a_miss_on_another_creature_does_not_hide_a_hit_on_the_hero():
+    hero_c = fighter()
+    window = [{"label": "Ogre greatclub attack vs AC 18", "total": 25, "natural": 19},
+              {"label": "Ogre greatclub attack vs Bram", "total": 3, "natural": 1},
+              {"label": "Ogre greatclub damage", "total": 12}]
+    assert [r["total"] for r in dicefix._damage_on_hero(window, hero_c)] == [12]
+
+
+def test_rules_dm_short_rest_tag_is_refused_for_a_dying_hero_but_not_a_stable_one():
+    c = fighter(hp=0)
+    _, changes = state.apply_tags("[[rest short]]", c)
+    assert changes[0]["refused"] and not changes[0]["ok"]
+    c = fighter(hp=0, stable=True)
+    _, changes = state.apply_tags("[[rest short]]", c)
+    assert changes[0]["ok"]
+
+
+def test_rules_a_monster_spawned_in_the_same_reply_can_crit(game, monkeypatch):
+    cid, replies, _ = game
+    set_hero(cid, fighter(hp=40, max_hp=40))
+    db.update_campaign(cid, {"monsters": [], "combat": {"active": True, "hero_init": 12, "combatants": []}})
+    db.add_message(cid, "player", "I hold my ground.")
+    rigged = Scripted(5, 20, 1, 1, 1, 1)
+    monkeypatch.setattr(dice, "random", types.SimpleNamespace(SystemRandom=lambda: rigged))
+    replies += [f"An ogre lumbers in. [[spawn Ogre]] {ATTACK} {DAMAGE}", "It lands. [[damage 8 bludgeoning]] What now?"]
+    run(engine.run_dm(cid))
+    damage_roll = [m for m in db.list_messages(cid) if m["role"] == "roll" and "damage" in m["data"].get("label", "")][0]
+    assert damage_roll["data"]["roll"]["expression"] == "4d8+4"
+
+
+def test_rules_damage_doubling_is_flagged_as_crit_damage_not_crit(game, monkeypatch):
+    cid, replies, _ = game
+    set_hero(cid, fighter(hp=40, max_hp=40))
+    ogre_story(cid)
+    dm_roll(cid, ATTACK, 20)
+    replies += [f"The club comes down. {DAMAGE}", "Rubble flies. [[damage 8 bludgeoning]] What do you do?"]
+    run(engine.run_dm(cid))
+    last = [m for m in db.list_messages(cid) if m["role"] == "roll" and "damage" in m["data"].get("label", "")][0]["data"]
+    assert last["crit_damage"] and "crit" not in last and last["roll"]["expression"] == "4d8+4"
+
+
+def test_rules_eval_report_counts_unscored_passes_and_scores_them_as_failures():
+    original = next(s for s in SCENARIOS if not s.name.startswith("heldout."))
+    held = next(s for s in SCENARIOS if s.name.startswith("heldout."))
+    results = {original.name: [{"passed": True, "seconds": 1.0, "reason": ""}, {"passed": True, "seconds": 1.0, "reason": ""}],
+               held.name: [{"passed": True, "seconds": 1.0, "reason": "unscored: no attack roll was requested"},
+                           {"passed": True, "seconds": 1.0, "reason": ""}]}
+    report = rules_eval.build_report("fake:1b", 2, "all", [original, held], results)
+    assert report["average"] == 1.0  # the checkers' decision is unchanged
+    assert report["accuracy_by_set"]["original"]["unscored"] == 0
+    assert report["accuracy_by_set"]["heldout"]["unscored"] == 1
+    assert report["accuracy_by_set"]["heldout"]["scored_accuracy"] == 0.5
+    assert report["unscored"] == 1 and report["scored_accuracy"] == 0.75

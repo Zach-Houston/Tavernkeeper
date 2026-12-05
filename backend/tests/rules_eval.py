@@ -162,14 +162,27 @@ def build_report(model: str, runs: int, which: str, scenarios: list[Scenario], r
             per.append(sum(bool(r["passed"]) for r in scored) / len(scored) if scored else 0.0)
         return per
 
+    def is_unscored(r: dict) -> bool:
+        return bool(r.get("passed")) and "error" not in r and str(r.get("reason") or r.get("note") or "").lower().startswith("unscored")
+
+    def unscored(chosen: list[Scenario]) -> int:
+        return sum(is_unscored(r) for s in chosen for r in results[s.name][:runs])
+
+    def scored_accuracy(chosen: list[Scenario]) -> float:
+        """Accuracy where a pass noted "unscored" (no roll was ever requested) counts as a failure."""
+        rs = [r for s in chosen for r in results[s.name][:runs] if "error" not in r]
+        return sum(bool(r["passed"]) and not is_unscored(r) for r in rs) / len(rs) if rs else 0.0
+
     per_run = accuracy(scenarios)
     by_set = {}
     for name in ("original", "heldout"):
         chosen = [s for s in scenarios if scenario_set(s) == name]
         if chosen:
             per = accuracy(chosen)
-            by_set[name] = {"scenarios": len(chosen), "per_run_accuracy": per, "average": sum(per) / len(per) if per else 0.0}
+            by_set[name] = {"scenarios": len(chosen), "per_run_accuracy": per, "average": sum(per) / len(per) if per else 0.0,
+                            "unscored": unscored(chosen), "scored_accuracy": scored_accuracy(chosen)}
     return {"model": model, "runs": runs, "per_run_accuracy": per_run, "average": sum(per_run) / len(per_run) if per_run else 0.0,
+            "unscored": unscored(scenarios), "scored_accuracy": scored_accuracy(scenarios),
             "set": which, "accuracy_by_set": by_set,
             "scenarios": {sc.name: {"set": scenario_set(sc), "category": sc.category} for sc in scenarios},
             "results": results}
@@ -217,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"      run {i + 1}: {r.get('reason') or r.get('error')}")
     print("\nAccuracy per run: " + ", ".join(f"{a:.1%}" for a in per_run))
     print(f"Average over {args.runs} runs: {avg:.1%}")
+    print(f"Scored accuracy (unscored passes count as failures): {report['scored_accuracy']:.1%}")
+    for name, st in report["accuracy_by_set"].items():
+        print(f"  {name}: unscored {st['unscored']}, scored accuracy {st['scored_accuracy']:.1%}")
     errors = sum(1 for rs in results.values() for r in rs if "error" in r)
     if errors:
         print(f"{errors} runs ended in harness/Ollama errors and are excluded from accuracy")

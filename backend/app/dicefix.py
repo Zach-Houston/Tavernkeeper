@@ -126,23 +126,35 @@ def _hits(roll: dict, hero: Character) -> bool:
 _OTHER_TARGET_RE = re.compile(r"\b(?:vs\.?|against|on|at)\s+(.+)$", re.IGNORECASE)
 
 
+_AC_CLAUSE_RE = re.compile(r"\b(?:vs\.?|against|at)\s+AC\s*\d+", re.IGNORECASE)
+
+
+def _hero_names(hero: Character) -> set[str]:
+    return {w for w in re.findall(r"[a-z]+", hero.name.lower()) if len(w) > 2} | {"you", "hero"}
+
+
+def _aimed_elsewhere(label: str, names: set[str]) -> bool:
+    """True when a roll label names a target other than the hero ("... damage vs Bram"); "vs AC 18" is not one."""
+    other = _OTHER_TARGET_RE.search(_AC_CLAUSE_RE.sub("", label))
+    return bool(other and not names & set(re.findall(r"[a-z]+", other.group(1).lower())))
+
+
 def _damage_on_hero(window: list[dict], hero: Character) -> list[dict]:
     """The damage rolls in `window` that land on the hero: not damage after an attack that missed, and not
     damage whose label names another target ("Ogre greatclub damage vs Bram")."""
-    names = {w for w in re.findall(r"[a-z]+", hero.name.lower()) if len(w) > 2} | {"you", "hero"}
+    names = _hero_names(hero)
     out: list[dict] = []
     last_attack_hit: bool | None = None
     for r in window:
         label = str(r.get("label", ""))
         low = label.lower()
         if "damage" in low:
-            other = _OTHER_TARGET_RE.search(label)
-            if other and not names & set(re.findall(r"[a-z]+", other.group(1).lower())):
+            if _aimed_elsewhere(label, names):
                 continue
             if last_attack_hit is False:
                 continue
             out.append(r)
-        elif "attack" in low:
+        elif "attack" in low and not _aimed_elsewhere(label, names):  # an attack on someone else says nothing here
             last_attack_hit = _hits(r, hero)
     return out
 
@@ -163,11 +175,10 @@ def crit_request(req: rolls.RollRequest, campaign: dict, messages: list[dict], h
             return req  # not the stat-block dice (an unknown action or a deliberate change): leave it
     except dice.DiceError:
         return req
-    names = {w for w in re.findall(r"[a-z]+", hero.name.lower()) if len(w) > 2} | {"you", "hero"}
+    names = _hero_names(hero)
 
     def aimed_elsewhere(text: str) -> bool:
-        other = _OTHER_TARGET_RE.search(text)
-        return bool(other and not names & set(re.findall(r"[a-z]+", other.group(1).lower())))
+        return _aimed_elsewhere(text, names)
 
     def key(text: str) -> tuple[str, str] | None:
         b = stat_block_attack(text, campaign)
@@ -186,7 +197,7 @@ def crit_request(req: rolls.RollRequest, campaign: dict, messages: list[dict], h
             idx = next((i for i, a in enumerate(pending) if key(str(a["label"])) == k), None)
             if idx is not None:
                 pending.pop(idx)
-        elif "attack" in low and _hits(r, hero):
+        elif "attack" in low and not aimed_elsewhere(text) and _hits(r, hero):
             pending.append(r)
     if aimed_elsewhere(label):
         return req
