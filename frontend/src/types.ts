@@ -193,6 +193,21 @@ export interface RollData {
   summary: string;
 }
 
+export interface SheetActionBody {
+  action: "short_rest" | "long_rest" | "spend_hit_die" | "use" | "restore" | "end_concentration" | "arcane_recovery";
+  name?: string;
+  amount?: number;
+  level?: number;
+  levels?: number[];
+}
+
+export interface SheetActionResult {
+  ok: boolean;
+  text: string;
+  message: Message | null;
+  character: Character;
+}
+
 export interface SheetChange {
   kind: string;
   text: string;

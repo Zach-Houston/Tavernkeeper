@@ -6,6 +6,7 @@ import type { Campaign, Character, CombatState, ContextReport, Message, TurnEven
 import { ContextMeter } from "./ContextMeter";
 import { Narration, type CodexLinks } from "./Narration";
 import { RollCard } from "./RollCard";
+import { StatusStrip, type SheetRunner } from "./Resources";
 import { CombatTracker, SceneCard } from "./WorldBar";
 
 const DICE = [4, 6, 8, 10, 12, 20, 100];
@@ -17,6 +18,9 @@ interface Props {
   ready: boolean;
   onActivity: () => void;
   onCharacter: (c: Character) => void;
+  /** Bumped when something outside the chat added a message (a rest from the sheet). */
+  reloadKey: number;
+  onSheetAction: SheetRunner;
 }
 
 interface Popover {
@@ -25,7 +29,7 @@ interface Popover {
   y: number;
 }
 
-export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
+export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, onSheetAction }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [streaming, setStreaming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -76,6 +80,10 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
     stickRef.current = true;
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (reloadKey) void load();
+  }, [reloadKey, load]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -211,6 +219,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter }: Props) {
     <section className="chat">
       <div className="world-bar">
         <SceneCard atlas={campaign.atlas || ""} />
+        <StatusStrip c={campaign.character} run={onSheetAction} />
         <CombatTracker combat={combat} hero={name} heroHp={campaign.character.hp} heroMaxHp={campaign.character.max_hp} />
       </div>
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll} onMouseUp={onSelect} onKeyUp={onSelect}>

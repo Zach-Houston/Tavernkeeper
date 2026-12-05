@@ -6,7 +6,7 @@ import { CodexPanel } from "./components/CodexPanel";
 import { ChatView } from "./components/ChatView";
 import { NewCampaignDialog, SettingsDialog } from "./components/Dialogs";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import type { Campaign, CampaignSummary, Character, Status } from "./types";
+import type { Campaign, CampaignSummary, Character, SheetActionBody, SheetActionResult, Status } from "./types";
 
 const LAST_KEY = "aidnd.lastCampaign";
 
@@ -36,6 +36,7 @@ export default function App() {
   const [dialog, setDialog] = useState<"new" | "settings" | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
+  const [chatReload, setChatReload] = useState(0);
 
   const refreshStatus = useCallback(() => {
     api.status().then(setStatus).catch(() => setStatus(null));
@@ -80,6 +81,18 @@ export default function App() {
     if (!current) return;
     setCurrent(await api.updateCampaign(current.id, { character }));
     refreshList();
+  };
+
+  /** Rests, hit dice and concentration from the sheet: the app does the rules and the chat gets a line. */
+  const sheetAction = async (body: SheetActionBody): Promise<SheetActionResult> => {
+    if (!current) throw new Error("No campaign is open");
+    const out = await api.sheetAction(current.id, body);
+    if (out.ok) {
+      setCurrent((c) => (c?.id === current.id ? { ...c, character: out.character } : c));
+      setChatReload((n) => n + 1);
+      refreshList();
+    }
+    return out;
   };
 
   const ready = !!status?.ollama && !!status?.model_available;
@@ -138,6 +151,8 @@ export default function App() {
                 setCurrent((c) => (c?.id === fresh.id ? fresh : c));
               }}
               onCharacter={(character) => setCurrent((c) => (c ? { ...c, character } : c))}
+              reloadKey={chatReload}
+              onSheetAction={sheetAction}
             />
           </ErrorBoundary>
         ) : (
@@ -172,7 +187,7 @@ export default function App() {
           <div className="panel-body">
             <ErrorBoundary key={`${current.id}:${tab}`} label={`${tab} panel`}>
             {tab === "character" ? (
-              <CharacterPanel character={current.character} onSave={saveCharacter} />
+              <CharacterPanel character={current.character} onSave={saveCharacter} onSheetAction={sheetAction} />
             ) : tab === "codex" ? (
               <CodexPanel
                 name={current.character.name}
