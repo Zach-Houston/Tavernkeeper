@@ -110,6 +110,14 @@ The DM writes these inline. They don't pause the story:
 | `[[condition add Poisoned]]`, `[[condition remove Poisoned]]` | Conditions |
 | `[[xp 50]]`, `[[level up]]` | XP, and automatic level-ups at the 5e thresholds (+ average hit die + CON to max HP) |
 | `[[set strength 17]]`, `[[set ac +1]]`, `[[set max hp 20]]` | Lasting stat changes |
+| `[[cast Bless]]`, `[[cast Cure Wounds at 2nd level]]`, `[[cast Detect Magic ritual]]` | Spends a spell slot (cantrips and rituals are free) and tracks concentration; a new concentration spell ends the old one. A spell that isn't on the sheet, or with no slot left, is refused: nothing is spent and the DM is told next turn |
+| `[[use Second Wind]]`, `[[use Lay on Hands 5]]` | Spends a limited-use feature (Rage, Channel Divinity, Ki, Bardic Inspiration...) or points from a pool; refused when none are left |
+| `[[concentration end]]` | Drops concentration |
+| `[[rest short]]`, `[[rest long]]` | Restores features, slots, HP and hit dice per 5e (SRD 5.1): short rests refill short-rest features and warlock slots; long rests refill everything, restore all HP and half your hit dice, and need at least 1 HP |
+
+Spell slots, limited-use features, hit dice and concentration live on the sheet and are shown to the DM. Damage follows 5e: 0 HP means unconscious and dying, damage at 0 HP is a failed death save (two on a critical hit), and massive damage kills outright. **The app runs death saves and concentration saves, not the DM.** When a DM turn ends with your hero at 0 HP, a **Death saving throw** button appears (10+ succeeds, a natural 1 counts as two failures, a natural 20 brings the hero back with 1 HP; three successes make them stable, three failures kill). Damage to a concentrating hero adds a **Concentration save** button (Constitution, DC 10 or half the damage, whichever is higher); failing it ends the spell. Both roll back with Rewind and Regenerate. The hero's conditions change their rolls automatically (Poisoned, Prone, Restrained and so on give disadvantage, Invisible gives advantage; Paralyzed and similar conditions fail Strength and Dexterity saves), and advantage and disadvantage cancel instead of stacking.
+
+The sheet also has actions the UI can call (`POST /api/campaigns/{id}/sheet-action` with `short_rest`, `long_rest`, `spend_hit_die`, `use`, `restore` or `end_concentration`). They are recorded in the story so the DM sees them. Older campaigns get slots and class features filled in from their class and level the first time they load.
 
 After each turn, the **bookkeeper** (part of the single background update described under the DM notebook) applies any item, gold or condition change the DM narrated but didn't tag. Its changes appear a few seconds after the reply, are deduplicated against the DM's own tags, and never touch HP, XP or stats. Turn it off in Settings if you prefer.
 
@@ -167,7 +175,8 @@ backend/app/
   engine.py       Turn loop: stream DM, roll its dice, chain until the player acts
   prompts.py      DM request: fixed prompt, state snapshot, per-message updates, relevance filtering, recall
   rolls.py        Roll-tag parsing and resolution against the character sheet
-  state.py        Character sheet tags (damage, items, gold, conditions, XP, stats)
+  state.py        Character sheet tags (damage, items, gold, conditions, XP, stats, spells, features, rests)
+  rules.py        SRD 5.1 tables and rules: spell slots, class features, rests, death saves, condition effects on rolls
   bookkeeper.py   Filters and applies sheet changes the DM forgot to tag (found by the keeper call)
   memory.py       Chronicle: summarizes older messages into long-term memory
   consistency.py  Periodic check that fixes contradictions in the notebook and codex
@@ -190,7 +199,6 @@ frontend/src/     React + TypeScript UI
 ## Roadmap
 
 - Level-up choices in the wizard (subclasses, new spells, ability score improvements)
-- Spell slot and limited-use feature tracking on the sheet
 - Maps or room sketches drawn from the scene record
 
 ## License notes

@@ -70,6 +70,30 @@ export interface Character {
   languages: string[];
   conditions: string[];
   backstory: string;
+  spell_slots: SpellSlots[];
+  pact_magic: boolean;
+  resources: Resource[];
+  concentration: string;
+  hit_dice_spent: number;
+  death_saves: { successes: number; failures: number };
+  stable: boolean;
+  dead: boolean;
+  exhaustion: number;
+  rules_init: boolean;
+}
+
+export interface SpellSlots {
+  level: number;
+  max: number;
+  remaining: number;
+}
+
+export interface Resource {
+  name: string;
+  max: number;
+  remaining: number;
+  recharge: "short" | "long";
+  pool: boolean;
 }
 
 export interface CampaignSummary {
@@ -134,6 +158,8 @@ export interface RollRequest {
   dc: number | null;
   ac: number | null;
   mode: "normal" | "advantage" | "disadvantage";
+  purpose?: string; // "concentration" for the app's own concentration save
+  spell?: string;
   resolved?: number;
   button?: string;
 }
