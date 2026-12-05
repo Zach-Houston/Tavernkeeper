@@ -324,6 +324,30 @@ async def regenerate(campaign_id: int) -> StreamingResponse:
     return _stream(campaign_id, engine.run_dm(campaign_id))
 
 
+class SheetActionIn(BaseModel):
+    action: str  # short_rest | long_rest | spend_hit_die | use | restore | end_concentration
+    name: str = ""  # the feature for use / restore
+    amount: int = Field(1, ge=1, le=999)
+    level: int | None = Field(None, ge=1, le=9)  # restore: a spell slot level
+
+
+@app.post("/api/campaigns/{campaign_id}/sheet-action")
+async def sheet_action(campaign_id: int, body: SheetActionIn) -> dict:
+    """Rests, hit dice, feature use and concentration from the character sheet. The app does the
+    rules; the result is recorded in the story so the DM sees it. A refused action returns ok false
+    and changes nothing."""
+    _campaign_or_404(campaign_id)
+    lock = engine.lock_for(campaign_id)
+    if lock.locked():
+        raise HTTPException(409, "The DM is still responding")
+    async with lock:
+        await engine.wait_background(campaign_id)
+        try:
+            return engine.sheet_action(db.get_campaign(campaign_id), body.action, body.name, body.amount, body.level)
+        except engine.TurnError as e:
+            raise HTTPException(400, str(e))
+
+
 class RollIn(BaseModel):
     expression: str
 

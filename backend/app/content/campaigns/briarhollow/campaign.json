@@ -42,6 +42,10 @@
     "gold": 10,
     "languages": ["Common", "Elvish"],
     "conditions": [],
+    "resources": [
+      {"name": "Second Wind", "max": 1, "remaining": 1, "recharge": "short"}
+    ],
+    "rules_init": true,
     "backstory": "A veteran of the Ashmere Border Watch. Bram Holt, the shield-brother who carried Rowan off a battlefield years ago, retired to Briarhollow as a woodcutter. A month ago his letter arrived: strange things in the Greywood, livestock gone, and a request to come. Rowan set out at once."
   }
 }

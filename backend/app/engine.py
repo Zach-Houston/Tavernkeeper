@@ -6,9 +6,10 @@ import asyncio
 import copy
 import json
 import logging
+import random
 from typing import AsyncIterator, Awaitable
 
-from . import agency, combat, db, embed, ollama, prompts, referee, rolls, state
+from . import agency, combat, db, embed, ollama, prompts, referee, rolls, rules, state
 from .character import Character
 
 log = logging.getLogger(__name__)
@@ -79,7 +80,30 @@ def _pending_requests(text: str) -> list[dict]:
     return [r.to_dict() for r in rolls.parse_tags(text) if r.kind in rolls.PLAYER_KINDS]
 
 
-def resolve_pending(campaign: dict, message_id: int, index: int) -> dict:
+def app_requests(character: dict | Character, changes: list[dict], existing: list[dict],
+                 turn_ends: bool = True) -> list[dict]:
+    """Roll requests the app adds itself, so the DM never decides them: a Constitution save to keep
+    concentrating after damage, and (when the turn ends) the death save of a hero at 0 HP."""
+    c = character if isinstance(character, Character) else Character.model_validate(character)
+    out = []
+    for ch in changes:
+        if ch.get("ok") and (cs := ch.get("concentration_save")):
+            out.append(rolls.RollRequest(
+                kind="save", raw=f"[[save Constitution DC {cs['dc']}]]", target="Constitution", dc=cs["dc"],
+                purpose="concentration", spell=cs["spell"]).to_dict())
+    if turn_ends and rules.is_dying(c) and not any(
+            r["kind"] == "save" and rolls.is_death_save(r.get("target", "")) and not r.get("resolved")
+            for r in existing):
+        out.append(rolls.RollRequest(kind="save", raw="[[save Death]]", target="Death").to_dict())
+    return out
+
+
+def _requests_for(text: str, character: dict | Character, changes: list[dict], turn_ends: bool = True) -> list[dict]:
+    existing = _pending_requests(text)
+    return existing + app_requests(character, changes, existing, turn_ends)
+
+
+def resolve_pending(campaign: dict, message_id: int, index: int, rng: random.Random | None = None) -> dict:
     """Roll a player request from a DM message and record the result. Returns the roll message."""
     msg = db.get_message(message_id)
     if not msg or msg["campaign_id"] != campaign["id"] or msg["role"] != "dm":
@@ -97,7 +121,8 @@ def resolve_pending(campaign: dict, message_id: int, index: int) -> dict:
     foe = combat.find(fight, request.foe) if request.foe and combat.is_active(fight) else None
     if foe is not None and request.ac is None:
         request.ac = foe["ac"]
-    result = rolls.resolve_player(request, character)
+    sheet_before = campaign["character"]
+    result = rolls.resolve_player(request, character, rng)
 
     new_fight = None
     if foe is not None and result.get("damage"):
@@ -107,6 +132,10 @@ def resolve_pending(campaign: dict, message_id: int, index: int) -> dict:
         result["summary"] += f". {note}"
     elif result.get("label") == "Initiative check" and combat.is_active(fight):
         new_fight = combat.set_hero_initiative(fight, result["total"])
+    if result.pop("sheet_changed", False):
+        # Death and concentration saves change the sheet; keep the old one so Rewind can restore it.
+        result["state_before"] = sheet_before
+        db.update_campaign(campaign["id"], {"character": character.dump()})
     roll_msg = db.add_message(campaign["id"], "roll", result["summary"], result)
     if new_fight is not None:
         db.add_snapshot("encounters", campaign["id"], roll_msg["id"], json.dumps(new_fight))
@@ -211,7 +240,9 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
                 yield {"type": "error", "error": "The model returned an empty response. Try regenerating."}
                 return
             data, character = _apply_sheet_tags(campaign, text)
-            data["requests"] = _pending_requests(text)
+            dm_rolls_now = [r for r in rolls.parse_tags(text) if r.kind == "roll"]
+            data["requests"] = _requests_for(text, character or campaign["character"], data.get("changes", []),
+                                             turn_ends=not dm_rolls_now)
             if stats:
                 data["stats"] = stats  # shown on the context meter
             dm_msg = db.add_message(campaign_id, "dm", text, data)
@@ -303,9 +334,77 @@ async def player_turn(campaign_id: int, text: str | None = None, resolve: dict |
                     yield {"type": "combat", "combat": fight}
                 return  # the player rolls first; the DM narrates from the result
     if resolve:
-        yield {"type": "message", "message": resolve_pending(campaign, int(resolve["message_id"]), int(resolve["index"]))}
+        roll_msg = resolve_pending(campaign, int(resolve["message_id"]), int(resolve["index"]))
+        yield {"type": "message", "message": roll_msg}
+        if roll_msg["data"].get("state_before"):  # a death or concentration save changed the sheet
+            yield {"type": "character", "character": db.get_campaign(campaign_id)["character"]}
     async for event in run_dm(campaign_id):
         yield event
+
+
+SHEET_ACTIONS = ("short_rest", "long_rest", "spend_hit_die", "use", "restore", "end_concentration")
+
+
+def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, level: int | None = None,
+                 rng: random.Random | None = None) -> dict:
+    """A sheet action from the UI: rests, spending a hit die, using or restoring a feature or slot,
+    dropping concentration. The result is recorded as a message so the DM sees it in its next update
+    (and so Rewind can undo it). Returns {"ok", "text", "message", "character"}; refused actions record nothing."""
+    if action not in SHEET_ACTIONS:
+        raise TurnError(f"Unknown sheet action: {action}")
+    before = campaign["character"]
+    c = Character.model_validate(before)
+    who = c.name
+    ok, refused, text = True, False, ""
+    amount = max(1, int(amount or 1))
+
+    if action == "short_rest":
+        if c.dead:
+            ok, refused, text = False, True, "Can't rest: the character is dead"
+        else:
+            notes = rules.short_rest(c)
+            text = f"{who} takes a short rest" + (": " + ", ".join(notes) if notes else "")
+    elif action == "long_rest":
+        if c.dead or c.hp <= 0:
+            ok, refused, text = False, True, "Can't take a long rest at 0 HP" if not c.dead else "Can't rest: the character is dead"
+        else:
+            notes = rules.long_rest(c)
+            text = f"{who} takes a long rest" + (": " + ", ".join(notes) if notes else "")
+    elif action == "spend_hit_die":
+        ok, msg, _ = rules.spend_hit_die(c, rng)
+        refused = not ok
+        text = f"{who}: {msg}"
+    elif action == "use":
+        res = rules.find_resource(c, name)
+        change = state._use(c, f"{name} {amount}" if amount > 1 or (res is not None and res.pool) else name)
+        ok, refused, text = change["ok"], bool(change.get("refused")), change["text"]
+    elif action == "restore":
+        slot = next((s for s in c.spell_slots if s.level == level), None) if level else None
+        res = rules.find_resource(c, name) if name else None
+        if slot is not None:
+            gained = min(amount, slot.max - slot.remaining)
+            slot.remaining += gained
+            text = f"Restored {gained} {rules.ordinal(slot.level)}-level slot" + ("s" if gained != 1 else "")
+        elif res is not None:
+            gained = min(amount, res.max - res.remaining)
+            res.remaining += gained
+            text = f"Restored {gained} {'point' if res.pool else 'use'}{'s' if gained != 1 else ''} of {res.name}"
+        else:
+            ok, refused, text = False, True, f"Nothing to restore: {name or 'unknown'}"
+    else:  # end_concentration
+        ended = rules.end_concentration(c)
+        ok = bool(ended)
+        text = f"{who} stops concentrating on {ended}" if ended else "Not concentrating on anything"
+
+    out: dict = {"ok": ok, "text": text, "message": None, "character": campaign["character"]}
+    if not ok:
+        return out
+    data = {"by": "player", "kind": "sheet", "summary": text,
+            "changes": [{"kind": action.replace("_", " "), "text": text, "ok": True}], "state_before": before}
+    db.update_campaign(campaign["id"], {"character": c.dump()})
+    out["message"] = db.add_message(campaign["id"], "roll", text, data)
+    out["character"] = db.get_campaign(campaign["id"])["character"]
+    return out
 
 
 def rewind(campaign_id: int, message_id: int) -> int:
@@ -315,6 +414,13 @@ def rewind(campaign_id: int, message_id: int) -> int:
     if snapshot is not None:
         db.update_campaign(campaign_id, {"character": snapshot})
     db.delete_snapshots_from(campaign_id, message_id)
+    for m in db.list_messages(campaign_id):  # a roll that's gone can be rolled again
+        reqs = m["data"].get("requests") or []
+        if m["id"] < message_id and any(isinstance(r.get("resolved"), int) and r["resolved"] >= message_id for r in reqs):
+            for r in reqs:
+                if isinstance(r.get("resolved"), int) and r["resolved"] >= message_id:
+                    r.pop("resolved")
+            db.update_message_data(m["id"], m["data"])
     return db.delete_messages_from(campaign_id, message_id)
 
 

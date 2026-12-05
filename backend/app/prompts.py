@@ -58,7 +58,7 @@ offer retreat, stealth, and social options.
 You never invent dice results. The app rolls every die. Request rolls with these exact tags:
 - Player ability or skill check: [[check Perception DC 15]] (any skill or ability; add "adv" or "dis" for advantage or disadvantage)
 - Player initiative: [[check Initiative]]
-- Player saving throw: [[save Dexterity DC 13]] (death saves: [[save Death]])
+- Player saving throw: [[save Dexterity DC 13]]
 - Opposed roll between {name} and a creature (shove, grapple, trip, wrestling free, sneaking past a \
 watcher): [[contest Athletics/Acrobatics vs Guard Athletics +1]]. {name}'s skill comes first (with "/" \
 the app uses the better one); then the creature, its skill and its modifier. The app rolls both sides.
@@ -90,6 +90,10 @@ including when the player says {name} drops, uses, gives away, buys, eats, or pi
 - Experience after defeating or outwitting foes: [[xp 50]] (the app levels {name} up at the XP thresholds)
 - Milestone level up at a major story beat: [[level up]]
 - Lasting stat changes: [[set strength 17]], [[set ac 19]], [[set max hp 20]]
+- Casting a spell from {name}'s sheet: [[cast Bless]], [[cast Cure Wounds at 2nd level]], [[cast Detect Magic ritual]]. The app spends the slot (cantrips are free) and tracks concentration: a new concentration spell ends the old one.
+- Limited-use features on the sheet: [[use Second Wind]], [[use Lay on Hands 5]] (points). The app counts the uses; you still describe the effect and roll or tag it yourself (for example [[heal 7]]).
+- Dropping concentration: [[concentration end]]. Rests the story shows {name} taking: [[rest short]], [[rest long]] (the app restores features, slots, hit points and hit dice per 5e).
+- The app runs death saves and concentration saves itself and asks the player to roll them. Never write [[save Death]], never decide whether a concentration save succeeds, and never narrate a death save, a stabilizing or a death: wait for the roll. When a tag is refused (no slot or uses left, spell not on the sheet), the next update says so: narrate the attempt failing and don't repeat the tag.
 Rules for sheet tags:
 - Only for {name}. Never use them for monsters or NPCs.
 - When removing an item, spell it the way it appears in the inventory on the sheet.
@@ -440,7 +444,21 @@ def _codex_diff_lines(old_doc: dict, new_doc: dict) -> list[str]:
     return lines
 
 
-def state_delta(campaign: dict, old: dict, new: dict, recalled: list[str]) -> str:
+def refusals(messages: list[dict]) -> list[str]:
+    """What the app refused in these DM messages (a spell with no slot left, a spent feature), as
+    notes for the next update."""
+    out = []
+    for m in messages:
+        if m["role"] != "dm":
+            continue
+        for ch in m.get("data", {}).get("changes", []):
+            if ch.get("refused"):
+                out.append(f"- The app refused: {ch['text']}. It didn't happen and nothing was spent. Narrate the "
+                           "attempt failing (the spell fizzling, or the hero realising they're out of it).")
+    return out
+
+
+def state_delta(campaign: dict, old: dict, new: dict, recalled: list[str], refused: list[str] = ()) -> str:
     """What changed between two states, as a <dm-update> block ("" if nothing did)."""
     name = campaign["character"].get("name", "the hero")
     parts = []
@@ -452,6 +470,8 @@ def state_delta(campaign: dict, old: dict, new: dict, recalled: list[str]) -> st
     cx_lines = _codex_diff_lines(notebook.parse_codex(old["codex"]), notebook.parse_codex(new["codex"]))
     if cx_lines:
         parts.append(f"## Codex changes (what {name} knows)\n" + "\n".join(cx_lines))
+    if refused:
+        parts.append("## Refused sheet changes\n" + "\n".join(refused))
     if new["sheet"] != old["sheet"]:
         parts.append(f"## {name}'s character sheet (current)\n" + new["sheet"])
     if new.get("atlas", "") != old.get("atlas", ""):
@@ -673,7 +693,9 @@ def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: d
         now = current_state(campaign, recent)
         now["monsters"] = list(dict.fromkeys(prev["monsters"] + now["monsters"]))  # sent blocks stay sent
         recalled = recalled_for(kept)
-        ctx = {"delta": state_delta(campaign, prev, now, recalled), "state": now}
+        floor = max((m["id"] for m in pending if m["id"] < last["id"] and _ctx(m)), default=0)
+        refused = refusals([m for m in pending if floor < m["id"] < last["id"]])
+        ctx = {"delta": state_delta(campaign, prev, now, recalled, refused), "state": now}
         attach = (last["id"], ctx)
         last = dict(last, data=dict(last["data"], ctx=ctx))
         kept = [last if m["id"] == last["id"] else m for m in kept]

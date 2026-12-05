@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
 
 ABILITIES = ["strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"]
 
@@ -36,6 +38,26 @@ class Attack(BaseModel):
     notes: str = ""
 
 
+class SpellSlots(BaseModel):
+    level: int = Field(1, ge=1, le=9)
+    max: int = Field(0, ge=0)
+    remaining: int = Field(0, ge=0)
+
+
+class Resource(BaseModel):
+    """A limited-use feature (Rage, Second Wind, Lay on Hands...). A pool counts points, not uses."""
+    name: str
+    max: int = Field(1, ge=0)
+    remaining: int = Field(1, ge=0)
+    recharge: Literal["short", "long"] = "long"
+    pool: bool = False
+
+
+class DeathSaves(BaseModel):
+    successes: int = Field(0, ge=0, le=3)
+    failures: int = Field(0, ge=0, le=3)
+
+
 class Character(BaseModel):
     name: str = "Adventurer"
     race: str = "Human"
@@ -67,8 +89,27 @@ class Character(BaseModel):
     languages: list[str] = Field(default_factory=lambda: ["Common"])
     conditions: list[str] = Field(default_factory=list)
     backstory: str = ""
+    # Rules state (SRD 5.1). All defaulted so sheets saved by older versions still load.
+    spell_slots: list[SpellSlots] = Field(default_factory=list)
+    pact_magic: bool = False  # warlock: slots come back on a short rest
+    resources: list[Resource] = Field(default_factory=list)
+    concentration: str = ""  # the spell being concentrated on
+    hit_dice_spent: int = 0
+    death_saves: DeathSaves = Field(default_factory=DeathSaves)
+    stable: bool = False  # at 0 HP but no longer dying
+    dead: bool = False
+    exhaustion: int = Field(0, ge=0, le=6)
+    rules_init: bool = False  # slots and class resources have been filled in from class and level
 
     model_config = {"populate_by_name": True}
+
+    @model_validator(mode="after")
+    def _fill_rules_state(self) -> "Character":
+        if not self.rules_init:
+            from . import rules  # local: rules imports this module
+
+            rules.ensure_resources(self)
+        return self
 
     def dump(self) -> dict:
         return self.model_dump(by_alias=True)
@@ -186,6 +227,9 @@ def sheet_summary(c: Character) -> str:
     lines.append(f"Money: {fmt_gold(c.gold)}")
     if c.conditions:
         lines.append("Current conditions: " + ", ".join(c.conditions))
+    from . import rules  # local: rules imports this module
+
+    lines += rules.summary_lines(c)
     if c.backstory:
         lines.append("Backstory: " + c.backstory)
     return "\n".join(lines)

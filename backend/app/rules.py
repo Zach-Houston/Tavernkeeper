@@ -1,0 +1,481 @@
+"""Deterministic 5e (SRD 5.1) resource rules: spell slots, limited-use features, rests, death saves
+and the effect of conditions on d20 rolls. Pure functions on a Character, so none of this needs a model.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+from . import dice
+from .character import Character, Resource, SpellSlots, ability_mod, fmt_mod
+from .content import SRD_DIR
+
+# --- SRD tables ----------------------------------------------------------------------------
+
+# Spell slots per class level (index 0 = level 1): slots of each spell level 1st, 2nd, 3rd...
+FULL_CASTER_SLOTS = [
+    [2], [3], [4, 2], [4, 3], [4, 3, 2], [4, 3, 3], [4, 3, 3, 1], [4, 3, 3, 2], [4, 3, 3, 3, 1],
+    [4, 3, 3, 3, 2], [4, 3, 3, 3, 2, 1], [4, 3, 3, 3, 2, 1], [4, 3, 3, 3, 2, 1, 1], [4, 3, 3, 3, 2, 1, 1],
+    [4, 3, 3, 3, 2, 1, 1, 1], [4, 3, 3, 3, 2, 1, 1, 1], [4, 3, 3, 3, 2, 1, 1, 1, 1],
+    [4, 3, 3, 3, 3, 1, 1, 1, 1], [4, 3, 3, 3, 3, 2, 1, 1, 1], [4, 3, 3, 3, 3, 2, 2, 1, 1],
+]
+HALF_CASTER_SLOTS = [
+    [], [2], [3], [3], [4, 2], [4, 2], [4, 3], [4, 3], [4, 3, 2], [4, 3, 2], [4, 3, 3], [4, 3, 3],
+    [4, 3, 3, 1], [4, 3, 3, 1], [4, 3, 3, 2], [4, 3, 3, 2], [4, 3, 3, 3, 1], [4, 3, 3, 3, 1],
+    [4, 3, 3, 3, 2], [4, 3, 3, 3, 2],
+]
+# Warlock Pact Magic per level: (slot count, slot level)
+PACT_SLOTS = [
+    (1, 1), (2, 1), (2, 2), (2, 2), (2, 3), (2, 3), (2, 4), (2, 4), (2, 5), (2, 5),
+    (3, 5), (3, 5), (3, 5), (3, 5), (3, 5), (3, 5), (4, 5), (4, 5), (4, 5), (4, 5),
+]
+FULL_CASTERS = ("bard", "cleric", "druid", "sorcerer", "wizard")
+HALF_CASTERS = ("paladin", "ranger")
+UNLIMITED = 99  # a Barbarian's Rage at level 20
+
+ORDINALS = {1: "1st", 2: "2nd", 3: "3rd"}
+
+
+def ordinal(n: int) -> str:
+    return ORDINALS.get(n, f"{n}th")
+
+
+def _cha_mod(c: Character) -> int:
+    return ability_mod(int(c.abilities.get("charisma", 10)))
+
+
+def class_resources(c: Character) -> list[dict]:
+    """The limited-use features this class has at this level: dicts of name, max, recharge, pool."""
+    cls, lvl = c.char_class.strip().lower(), c.level
+    out: list[dict] = []
+
+    def add(name: str, mx: int, recharge: str, pool: bool = False) -> None:
+        out.append({"name": name, "max": mx, "recharge": recharge, "pool": pool})
+
+    if cls == "barbarian":
+        mx = 2 if lvl < 3 else 3 if lvl < 6 else 4 if lvl < 12 else 5 if lvl < 17 else 6 if lvl < 20 else UNLIMITED
+        add("Rage", mx, "long")
+    elif cls == "bard":
+        add("Bardic Inspiration", max(1, _cha_mod(c)), "short" if lvl >= 5 else "long")
+    elif cls == "cleric" and lvl >= 2:
+        add("Channel Divinity", 1 if lvl < 6 else 2 if lvl < 18 else 3, "short")
+    elif cls == "druid" and lvl >= 2:
+        add("Wild Shape", 2, "short")
+    elif cls == "fighter":
+        add("Second Wind", 1, "short")
+        if lvl >= 2:
+            add("Action Surge", 2 if lvl >= 17 else 1, "short")
+        if lvl >= 9:
+            add("Indomitable", 3 if lvl >= 17 else 2 if lvl >= 13 else 1, "long")
+    elif cls == "monk" and lvl >= 2:
+        add("Ki", lvl, "short")
+    elif cls == "paladin":
+        add("Divine Sense", 1 + max(0, _cha_mod(c)), "long")
+        add("Lay on Hands", 5 * lvl, "long", pool=True)
+    elif cls == "sorcerer" and lvl >= 2:
+        add("Sorcery Points", lvl, "long")
+    elif cls == "wizard":
+        add("Arcane Recovery", 1, "long")
+    return out
+
+
+def class_slots(c: Character) -> tuple[list[tuple[int, int]], bool]:
+    """([(slot level, count)], is_pact_magic) for this class and level."""
+    cls, idx = c.char_class.strip().lower(), min(20, max(1, c.level)) - 1
+    if cls in FULL_CASTERS:
+        table = FULL_CASTER_SLOTS[idx]
+    elif cls in HALF_CASTERS:
+        table = HALF_CASTER_SLOTS[idx]
+    elif cls == "warlock":
+        count, level = PACT_SLOTS[idx]
+        return [(level, count)], True
+    else:
+        return [], False
+    return [(i + 1, n) for i, n in enumerate(table) if n], False
+
+
+def ensure_resources(c: Character) -> None:
+    """Fill in slots and class resources the sheet doesn't have yet (sheets from older versions, the
+    sample fighter, generated campaigns). Never overwrites what's there; runs once per sheet."""
+    slots, pact = class_slots(c)
+    if not c.spell_slots and slots:
+        c.spell_slots = [SpellSlots(level=lv, max=n, remaining=n) for lv, n in slots]
+        c.pact_magic = pact
+    have = {r.name.lower() for r in c.resources}
+    for r in class_resources(c):
+        if r["name"].lower() not in have:
+            c.resources.append(Resource(name=r["name"], max=r["max"], remaining=r["max"],
+                                        recharge=r["recharge"], pool=r["pool"]))
+    c.rules_init = True
+
+
+def sync_level(c: Character) -> list[str]:
+    """After a level-up: raise the maxima to the new level's. New slots and uses arrive full."""
+    notes: list[str] = []
+    slots, pact = class_slots(c)
+    if slots:
+        c.pact_magic = pact
+        old = {s.level: s for s in c.spell_slots}
+        new: list[SpellSlots] = []
+        for lv, n in slots:
+            prev = old.get(lv)
+            if prev is None:
+                new.append(SpellSlots(level=lv, max=n, remaining=n))
+                notes.append(f"{n} {ordinal(lv)}-level slot{'s' if n != 1 else ''}")
+            else:
+                new.append(SpellSlots(level=lv, max=n, remaining=min(n, prev.remaining + max(0, n - prev.max))))
+        c.spell_slots = new
+    by_name = {r.name.lower(): r for r in c.resources}
+    for want in class_resources(c):
+        have = by_name.get(want["name"].lower())
+        if have is None:
+            c.resources.append(Resource(name=want["name"], max=want["max"], remaining=want["max"],
+                                        recharge=want["recharge"], pool=want["pool"]))
+            notes.append(want["name"])
+            continue
+        gained = max(0, want["max"] - have.max)
+        have.max, have.recharge = want["max"], want["recharge"]
+        have.remaining = min(have.max, have.remaining + gained)
+    c.rules_init = True
+    return notes
+
+
+# --- hit dice ------------------------------------------------------------------------------
+
+def hit_dice_parts(c: Character) -> tuple[int, int]:
+    """(number of hit dice, sides) from a string like '3d10'."""
+    m = re.fullmatch(r"\s*(\d+)d(\d+)\s*", c.hit_dice)
+    return (int(m.group(1)), int(m.group(2))) if m else (c.level, 8)
+
+
+def hit_dice_remaining(c: Character) -> int:
+    return max(0, hit_dice_parts(c)[0] - c.hit_dice_spent)
+
+
+# --- summary for the DM ----------------------------------------------------------------------
+
+def _res_text(r: Resource) -> str:
+    mx = "unlimited" if r.max >= UNLIMITED else str(r.max)
+    left = "unlimited" if r.max >= UNLIMITED else str(r.remaining)
+    body = f"{r.name} {left}" if r.max >= UNLIMITED else f"{r.name} {left}/{mx}"
+    return body + (" points" if r.pool else "") + f" ({r.recharge} rest)"
+
+
+def summary_lines(c: Character) -> list[str]:
+    parts: list[str] = []
+    if c.spell_slots:
+        label = "Pact slots" if c.pact_magic else "Spell slots"
+        parts.append(f"{label}: " + " ".join(f"{ordinal(s.level)} {s.remaining}/{s.max}" for s in c.spell_slots))
+    parts += [_res_text(r) for r in c.resources]
+    if c.concentration:
+        parts.append(f"Concentrating on {c.concentration}")
+    total, sides = hit_dice_parts(c)
+    parts.append(f"Hit dice {hit_dice_remaining(c)}/{total} d{sides}")
+    if c.exhaustion:
+        parts.append(f"Exhaustion {c.exhaustion}")
+    lines = [" | ".join(parts)]
+    if c.dead:
+        lines.append("STATUS: DEAD")
+    elif c.hp == 0:
+        if c.stable:
+            lines.append("STATUS: 0 HP, stable (unconscious, no longer dying)")
+        else:
+            ds = c.death_saves
+            lines.append(f"STATUS: 0 HP and dying. Death saves: {ds.successes} success(es), {ds.failures} failure(s). "
+                         "The app runs the death saves; don't narrate them.")
+    return lines
+
+
+# --- spells ----------------------------------------------------------------------------------
+
+@lru_cache
+def srd_spells() -> dict[str, dict]:
+    data = json.loads((SRD_DIR / "spells.json").read_text(encoding="utf-8"))
+    return {spell_key(s["name"]): s for s in data}
+
+
+def spell_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+@dataclass
+class SheetSpell:
+    name: str
+    level: int
+    concentration: bool = False
+    ritual: bool = False
+    racial: bool = False
+
+
+_LEVEL_RE = re.compile(r"\(\s*(?:[^)]*?\b)?(cantrip|level\s*(\d))", re.IGNORECASE)
+
+
+def sheet_spells(c: Character) -> list[SheetSpell]:
+    out = []
+    for line in c.spells:
+        name = re.split(r"\s*[(:]", line, maxsplit=1)[0].strip()
+        if not name:
+            continue
+        srd = srd_spells().get(spell_key(name), {})
+        m = _LEVEL_RE.search(line)
+        if m:
+            level = 0 if m.group(1).lower() == "cantrip" else int(m.group(2))
+        else:
+            level = int(srd.get("level", 1))
+        out.append(SheetSpell(
+            name=name, level=level,
+            concentration=bool(srd.get("concentration")) or "concentration" in line.lower(),
+            ritual=bool(srd.get("ritual")), racial="racial" in line.lower()))
+    return out
+
+
+def find_sheet_spell(c: Character, name: str) -> SheetSpell | None:
+    key = spell_key(name)
+    if not key:
+        return None
+    spells = sheet_spells(c)
+    for s in spells:
+        if spell_key(s.name) == key:
+            return s
+    if len(key) >= 4:
+        close = [s for s in spells if key in spell_key(s.name) or spell_key(s.name) in key]
+        if len(close) == 1:
+            return close[0]
+    return None
+
+
+# --- resources -------------------------------------------------------------------------------
+
+def find_resource(c: Character, name: str) -> Resource | None:
+    key = re.sub(r"[^a-z0-9]", "", name.lower())
+    if not key:
+        return None
+    for r in c.resources:
+        if re.sub(r"[^a-z0-9]", "", r.name.lower()) == key:
+            return r
+    close = [r for r in c.resources if key in re.sub(r"[^a-z0-9]", "", r.name.lower())]
+    return close[0] if len(close) == 1 else None
+
+
+# --- rests -----------------------------------------------------------------------------------
+
+def short_rest(c: Character) -> list[str]:
+    """Features that recharge on a short rest refill, pact slots refill, concentration ends."""
+    notes = []
+    for r in c.resources:
+        if r.recharge == "short" and r.remaining < r.max:
+            r.remaining = r.max
+            notes.append(r.name)
+    if c.pact_magic:
+        for s in c.spell_slots:
+            if s.remaining < s.max:
+                s.remaining = s.max
+                notes.append(f"{ordinal(s.level)}-level pact slots")
+    ended = end_concentration(c)
+    if ended:
+        notes.append(f"concentration on {ended} ended")
+    return notes
+
+
+def long_rest(c: Character) -> list[str]:
+    """Full HP, half the hit dice back, all slots and features, death saves and concentration reset."""
+    notes = []
+    if c.hp < c.max_hp:
+        notes.append(f"HP {c.hp} -> {c.max_hp}")
+    c.hp, c.temp_hp = c.max_hp, 0
+    total, _ = hit_dice_parts(c)
+    regain = min(c.hit_dice_spent, max(1, total // 2))
+    if regain:
+        c.hit_dice_spent -= regain
+        notes.append(f"{regain} hit dice back")
+    refilled = [r.name for r in c.resources if r.remaining < r.max]
+    for r in c.resources:
+        r.remaining = r.max
+    if any(s.remaining < s.max for s in c.spell_slots):
+        notes.append("spell slots restored")
+    for s in c.spell_slots:
+        s.remaining = s.max
+    if refilled:
+        notes.append(", ".join(refilled) + " restored")
+    c.death_saves.successes = c.death_saves.failures = 0
+    c.stable = False
+    if "Unconscious" in c.conditions:
+        c.conditions.remove("Unconscious")
+    ended = end_concentration(c)
+    if ended:
+        notes.append(f"concentration on {ended} ended")
+    if c.exhaustion:
+        c.exhaustion -= 1
+        notes.append(f"exhaustion now {c.exhaustion}")
+    return notes
+
+
+def spend_hit_die(c: Character, rng: random.Random | None = None) -> tuple[bool, str, int]:
+    """Roll one hit die plus the CON modifier (minimum 0) and heal. Returns (ok, text, healed)."""
+    if c.dead:
+        return False, "Can't spend a hit die: dead", 0
+    if hit_dice_remaining(c) <= 0:
+        return False, "No hit dice left to spend", 0
+    if c.hp <= 0:
+        return False, "Can't spend a hit die while at 0 HP", 0
+    if c.hp >= c.max_hp:
+        return False, "Already at full HP", 0
+    _, sides = hit_dice_parts(c)
+    con = ability_mod(int(c.abilities.get("constitution", 10)))
+    r = dice.roll(dice.with_modifier(f"1d{sides}", con), rng)
+    healed = min(c.max_hp - c.hp, max(0, r.total))
+    c.hp += healed
+    c.hit_dice_spent += 1
+    return True, f"Spent a hit die: d{sides}{fmt_mod(con)} = {max(0, r.total)} [{r.breakdown()}], +{healed} HP", healed
+
+
+# --- concentration, damage and death --------------------------------------------------------
+
+def end_concentration(c: Character) -> str:
+    ended, c.concentration = c.concentration, ""
+    return ended
+
+
+def concentration_dc(damage: int) -> int:
+    return max(10, damage // 2)
+
+
+def go_unconscious(c: Character) -> None:
+    c.hp = 0
+    c.death_saves.successes = c.death_saves.failures = 0
+    c.stable = False
+    if "Unconscious" not in c.conditions:
+        c.conditions.append("Unconscious")
+
+
+def die(c: Character) -> None:
+    c.hp = 0
+    c.dead = True
+    c.stable = False
+    c.concentration = ""
+    if "Unconscious" not in c.conditions:
+        c.conditions.append("Unconscious")
+
+
+def regain_consciousness(c: Character) -> None:
+    c.death_saves.successes = c.death_saves.failures = 0
+    c.stable = False
+    if "Unconscious" in c.conditions:
+        c.conditions.remove("Unconscious")
+
+
+def add_death_failures(c: Character, n: int) -> bool:
+    """Record failed death saves; returns True if that killed the character."""
+    c.death_saves.failures = min(3, c.death_saves.failures + n)
+    if c.death_saves.failures >= 3:
+        die(c)
+        return True
+    return False
+
+
+def is_dying(c: Character) -> bool:
+    return c.hp <= 0 and not c.stable and not c.dead
+
+
+def death_save_note(c: Character) -> str:
+    ds = c.death_saves
+    return (f"{ds.successes} success{'es' if ds.successes != 1 else ''}, "
+            f"{ds.failures} failure{'s' if ds.failures != 1 else ''}")
+
+
+def apply_death_save(c: Character, natural: int, total: int) -> tuple[str, str]:
+    """Update the sheet for a death saving throw. Returns (outcome, text); the outcome is one of
+    pending, stable, dead, revived or none (the hero wasn't dying)."""
+    if not is_dying(c):
+        return "none", "Not dying, so the death save changes nothing"
+    if natural == 20:
+        c.hp = 1
+        regain_consciousness(c)
+        return "revived", "Natural 20: regains 1 hit point and is conscious again"
+    if natural == 1:
+        died = add_death_failures(c, 2)
+        text = "Natural 1: two failures"
+    elif total >= 10:
+        c.death_saves.successes += 1
+        died, text = False, "Success"
+    else:
+        died = add_death_failures(c, 1)
+        text = "Failure"
+    if died:
+        return "dead", f"{text}. Three failures: dead"
+    if c.death_saves.successes >= 3:
+        c.death_saves.successes = c.death_saves.failures = 0
+        c.stable = True
+        return "stable", f"{text}. Three successes: stable at 0 HP"
+    return "pending", f"{text} ({death_save_note(c)})"
+
+
+# --- conditions and roll modes --------------------------------------------------------------
+
+@dataclass
+class RollEffects:
+    advantage: list[str] = field(default_factory=list)
+    disadvantage: list[str] = field(default_factory=list)
+    auto_fail: str = ""
+
+    def mode(self) -> str:
+        """Any number of advantage sources and any number of disadvantage sources cancel out."""
+        if self.advantage and self.disadvantage:
+            return "normal"
+        return "advantage" if self.advantage else "disadvantage" if self.disadvantage else "normal"
+
+    def notes(self) -> str:
+        parts = []
+        if self.advantage:
+            parts.append("advantage from " + ", ".join(self.advantage))
+        if self.disadvantage:
+            parts.append("disadvantage from " + ", ".join(self.disadvantage))
+        if self.advantage and self.disadvantage:
+            parts.append("they cancel out")
+        if self.auto_fail:
+            parts.append(self.auto_fail)
+        return "; ".join(parts)
+
+
+AUTO_FAIL_STR_DEX = ("paralyzed", "stunned", "petrified", "unconscious")
+
+
+def roll_effects(c: Character, kind: str, ability: str | None = None, request_mode: str = "normal") -> RollEffects:
+    """What the hero's conditions (and the request's own advantage or disadvantage) do to a d20 roll.
+    `kind` is check, attack or save; `ability` matters for saves."""
+    have = {x.strip().lower() for x in c.conditions}
+    fx = RollEffects()
+    if request_mode == "advantage":
+        fx.advantage.append("the request")
+    elif request_mode == "disadvantage":
+        fx.disadvantage.append("the request")
+
+    def dis(cond: str, what: str) -> None:
+        if cond in have:
+            fx.disadvantage.append(f"{cond.title()} ({what})")
+
+    if kind == "attack":
+        for cond in ("poisoned", "blinded", "prone", "restrained", "frightened"):
+            dis(cond, "attack rolls")
+        if "invisible" in have:
+            fx.advantage.append("Invisible (attack rolls)")
+    elif kind == "check":
+        dis("poisoned", "ability checks")
+        dis("frightened", "ability checks")
+    elif kind == "save":
+        if ability == "dexterity":
+            dis("restrained", "Dexterity saves")
+        if ability in ("strength", "dexterity"):
+            for cond in AUTO_FAIL_STR_DEX:
+                if cond in have:
+                    fx.auto_fail = f"{cond.title()}: automatically fails Strength and Dexterity saves"
+                    break
+    if c.exhaustion >= 1 and kind == "check":
+        fx.disadvantage.append(f"Exhaustion {c.exhaustion} (ability checks)")
+    if c.exhaustion >= 3 and kind in ("attack", "save"):
+        fx.disadvantage.append(f"Exhaustion {c.exhaustion} ({'attack rolls' if kind == 'attack' else 'saving throws'})")
+    return fx

@@ -152,7 +152,9 @@ def _redo_sheet(campaign_id: int, msg: dict, revised: str) -> dict:
         db.update_campaign(campaign_id, {"character": before})
     redo, _ = engine._apply_sheet_tags(db.get_campaign(campaign_id), revised)
     data.update(redo)
-    data["requests"] = [r.to_dict() for r in rolls.parse_tags(revised) if r.kind in rolls.PLAYER_KINDS]
+    turn_ends = not any(r.kind == "roll" for r in rolls.parse_tags(revised))
+    data["requests"] = engine._requests_for(revised, db.get_campaign(campaign_id)["character"],
+                                            data.get("changes", []), turn_ends)
     return data
 
 

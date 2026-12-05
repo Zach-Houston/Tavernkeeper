@@ -13,7 +13,7 @@ import random
 import re
 from dataclasses import asdict, dataclass
 
-from . import dice
+from . import dice, rules
 from .character import (
     SKILLS,
     Character,
@@ -49,6 +49,8 @@ class RollRequest:
     foe: str = ""  # attack target on the combat tracker, e.g. "Goblin 2"
     opponent: str = ""  # contest: who the hero is up against and their skill, e.g. "Guard Athletics"
     opponent_bonus: int = 0  # contest: the opponent's modifier
+    purpose: str = ""  # "concentration" for the app's own concentration save
+    spell: str = ""  # the spell that concentration save protects
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -142,46 +144,90 @@ def _best_option(c: Character, target: str) -> tuple[str, int]:
     return max((_check_target(c, o) for o in options or [target]), key=lambda lm: lm[1])
 
 
+def is_death_save(target: str) -> bool:
+    return target.strip().lower().startswith("death")
+
+
 def resolve_player(req: RollRequest, c: Character, rng: random.Random | None = None) -> dict:
-    """Roll a player-facing request against the character sheet."""
-    mode_note = "" if req.mode == "normal" else f" with {req.mode}"
-    result: dict = {"by": "player", "kind": req.kind, "mode": req.mode, "dc": req.dc, "ac": req.ac}
+    """Roll a player-facing request against the character sheet.
+
+    The hero's conditions change the roll mode (advantage and disadvantage cancel, they never stack).
+    Death saves and concentration saves also update `c` in place, and the result then carries
+    "sheet_changed": True and the "changes" to show; the caller saves the sheet.
+    """
+    result: dict = {"by": "player", "kind": req.kind, "dc": req.dc, "ac": req.ac}
+    fx = rules.RollEffects()
+    if req.kind == "save" and is_death_save(req.target):
+        fx = rules.roll_effects(c, "none", request_mode=req.mode)  # death saves ignore conditions
+    elif req.kind == "save":
+        fx = rules.roll_effects(c, "save", resolve_ability(req.target) or "strength", req.mode)
+    elif req.kind == "attack":
+        fx = rules.roll_effects(c, "attack", request_mode=req.mode)
+    else:
+        fx = rules.roll_effects(c, "check", request_mode=req.mode)
+    mode = fx.mode()
+    result["mode"] = mode
+    mode_note = "" if mode == "normal" else f" with {mode}"
+    notes: list[str] = []
+    applied = [x for x in fx.advantage + fx.disadvantage if x != "the request"]
+    if applied or fx.auto_fail:  # say which conditions changed the roll
+        notes.append(fx.notes())
+        result["conditions_applied"] = applied
 
     if req.kind == "check":
         label, mod = _check_target(c, req.target)
-        r = dice.roll(dice.with_modifier(_d20(req.mode), mod), rng)
+        r = dice.roll(dice.with_modifier(_d20(mode), mod), rng)
         result.update(label=f"{label} check", roll=r.to_dict(), total=r.total, natural=r.natural)
         if req.dc is not None:
             result["success"] = r.total >= req.dc
 
     elif req.kind == "save":
-        if req.target.strip().lower() in ("death", "death save", "death saving throw"):
-            r = dice.roll(_d20(req.mode), rng)
+        if is_death_save(req.target):
+            r = dice.roll(_d20(mode), rng)
             nat = r.natural
             result.update(label="Death saving throw", roll=r.to_dict(), total=r.total, natural=nat, dc=10)
             result["success"] = r.total >= 10
-            if nat == 20:
-                result["note"] = "Natural 20: regains 1 hit point."
-            elif nat == 1:
-                result["note"] = "Natural 1: counts as two failures."
+            outcome, text = rules.apply_death_save(c, nat or 0, r.total)
+            result["death"] = {"outcome": outcome, "successes": c.death_saves.successes,
+                               "failures": c.death_saves.failures, "dead": c.dead, "stable": c.stable}
+            notes.append(text)
+            if outcome != "none":
+                result["sheet_changed"] = True
+                result["changes"] = [{"kind": "death save", "text": text, "ok": True}]
         else:
             ability = resolve_ability(req.target) or "strength"
             mod = save_modifier(c, ability)
-            r = dice.roll(dice.with_modifier(_d20(req.mode), mod), rng)
-            result.update(label=f"{ability.title()} saving throw", roll=r.to_dict(), total=r.total, natural=r.natural)
+            r = dice.roll(dice.with_modifier(_d20(mode), mod), rng)
+            label = "Concentration save" if req.purpose == "concentration" else f"{ability.title()} saving throw"
+            result.update(label=label, roll=r.to_dict(), total=r.total, natural=r.natural)
             if req.dc is not None:
                 result["success"] = r.total >= req.dc
+            if fx.auto_fail:
+                result["success"] = False
+                result["auto_fail"] = True
+            if req.purpose == "concentration":
+                result["purpose"], result["spell"] = "concentration", req.spell
+                if c.concentration and (not req.spell or c.concentration == req.spell):
+                    if result.get("success"):
+                        notes.append(f"Keeps concentrating on {c.concentration}")
+                    else:
+                        ended = rules.end_concentration(c)
+                        notes.append(f"Concentration on {ended} ends")
+                        result["sheet_changed"] = True
+                        result["changes"] = [{"kind": "concentration", "text": f"Concentration on {ended} ends", "ok": True}]
+                else:
+                    notes.append("Not concentrating on that spell any more")
 
     elif req.kind == "contest":
         label, mod = _best_option(c, req.target)
-        r = dice.roll(dice.with_modifier(_d20(req.mode), mod), rng)
+        r = dice.roll(dice.with_modifier(_d20(mode), mod), rng)
         theirs = dice.roll(dice.with_modifier("1d20", req.opponent_bonus), rng)
         result.update(label=f"{label} contest", roll=r.to_dict(), total=r.total, natural=r.natural,
                       opponent=req.opponent, opponent_roll=theirs.to_dict(), opponent_total=theirs.total)
         if r.total != theirs.total:
             result["success"] = r.total > theirs.total
         else:
-            result["note"] = "Tie: the situation stays as it was"
+            notes.append("Tie: the situation stays as it was")
 
     elif req.kind == "attack":
         attack = find_attack(c, req.target)
@@ -190,7 +236,7 @@ def resolve_player(req: RollRequest, c: Character, rng: random.Random | None = N
             name, to_hit, damage, dtype = "Unarmed strike", mod + 2, str(max(1, 1 + mod)), "bludgeoning"
         else:
             name, to_hit, damage, dtype = attack.name, attack.to_hit, attack.damage, attack.damage_type
-        r = dice.roll(dice.with_modifier(_d20(req.mode), to_hit), rng)
+        r = dice.roll(dice.with_modifier(_d20(mode), to_hit), rng)
         nat = r.natural
         crit = nat == 20
         hit = crit or (nat != 1 and (req.ac is None or r.total >= req.ac))
@@ -202,6 +248,8 @@ def resolve_player(req: RollRequest, c: Character, rng: random.Random | None = N
             dmg = dice.roll(dice.double_dice(damage) if crit else damage, rng)
             result["damage"] = {"roll": dmg.to_dict(), "total": max(0, dmg.total), "type": dtype}
 
+    if notes:
+        result["note"] = ". ".join(n[:1].upper() + n[1:] for n in notes)
     result["summary"] = summarize(c.name, result, mode_note)
     return result
 
@@ -252,6 +300,8 @@ def summarize(name: str, res: dict, mode_note: str = "") -> str:
         text += f" vs {res['opponent']} {res['opponent_total']} [{res['opponent_roll']['breakdown']}]"
         if "success" in res:
             text += f": {name.upper() if res['success'] else res['opponent'].upper()} WINS"
+    elif res.get("death"):
+        text += f": {'SUCCESS' if res.get('success') else 'FAILURE'}"
     elif res.get("dc") is not None:
         text += f" vs DC {res['dc']}: {'SUCCESS' if res.get('success') else 'FAILURE'}"
     if res.get("note"):
@@ -262,13 +312,21 @@ def summarize(name: str, res: dict, mode_note: str = "") -> str:
 def describe_request(req: dict, c: Character) -> str:
     """Short button label for a pending player request, e.g. 'Perception check (+3)'."""
     kind = req["kind"]
-    adv = {"advantage": ", adv", "disadvantage": ", dis"}.get(req.get("mode", "normal"), "")
+    ability_for_mode = resolve_ability(req.get("target", "")) or "strength"
+    if kind == "save" and is_death_save(req.get("target", "")):
+        effective = rules.roll_effects(c, "none", request_mode=req.get("mode", "normal")).mode()
+    else:
+        effective = rules.roll_effects(c, {"save": "save", "attack": "attack"}.get(kind, "check"),
+                                       ability_for_mode, req.get("mode", "normal")).mode()
+    adv = {"advantage": ", adv", "disadvantage": ", dis"}.get(effective, "")
+    if kind == "save" and req.get("purpose") == "concentration":
+        return f"Concentration save ({fmt_mod(save_modifier(c, 'constitution'))}{adv})"
     if kind == "check":
         label, mod = _check_target(c, req.get("target", ""))
         return f"{label} check ({fmt_mod(mod)}{adv})"
     if kind == "save":
-        if req.get("target", "").strip().lower().startswith("death"):
-            return "Death saving throw"
+        if is_death_save(req.get("target", "")):
+            return "Death saving throw" + (" (adv)" if adv == ", adv" else " (dis)" if adv == ", dis" else "")
         ability = resolve_ability(req.get("target", "")) or "strength"
         return f"{ability.title()} save ({fmt_mod(save_modifier(c, ability))}{adv})"
     if kind == "contest":

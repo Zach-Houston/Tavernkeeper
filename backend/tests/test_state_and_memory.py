@@ -22,7 +22,7 @@ def test_damage_temp_hp_and_unconscious():
     c, ch = apply("The blade bites. [[damage 5 slashing]]", c)
     assert (c.hp, c.temp_hp) == (10, 0) and ch[0]["ok"]
     assert "3 absorbed" in ch[0]["text"]
-    c, ch = apply("[[damage 40]]", c)
+    c, ch = apply("[[damage 15]]", c)  # 5 past 0 HP is below max HP, so no instant death
     assert c.hp == 0 and "Unconscious" in c.conditions
     c, ch = apply("[[heal 4]]", c)
     assert c.hp == 4 and "Unconscious" not in c.conditions

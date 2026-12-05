@@ -7,16 +7,21 @@ Unlike roll tags these don't pause the DM; they're applied when its turn is save
     [[condition add Poisoned]]  [[condition remove Poisoned]]
     [[xp 50]]  [[level up]]
     [[set strength 17]]  [[set ac +1]]
+    [[cast Bless]]  [[cast Cure Wounds at 2nd level]]  [[cast Detect Magic ritual]]
+    [[use Second Wind]]  [[use Lay on Hands 5]]  [[concentration end]]
+    [[rest short]]  [[rest long]]
+Changes the app refuses (no slot left, no uses left) carry "refused": True so the DM can be told.
 """
 
 from __future__ import annotations
 
 import re
 
+from . import rules
 from .character import ABILITIES, Character, ability_mod, fmt_gold, resolve_ability, xp_for_next_level
 
 STATE_TAG_RE = re.compile(
-    r"\[\[\s*(damage|heal|temp\s*hp|item|gold|condition|xp|level\s*up|set)\b\s*(.*?)\]\]",
+    r"\[\[\s*(damage|heal|temp\s*hp|item|gold|condition|xp|level\s*up|set|cast|use|concentration|rest)\b\s*(.*?)\]\]",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -105,7 +110,153 @@ def _level_up(c: Character) -> str:
         c.hit_dice = f"{int(m.group(1)) + 1}d{m.group(2)}"
     c.max_hp += gain
     c.hp += gain
-    return f"Level {c.level}! +{gain} max HP. Check your class features for this level."
+    gained = rules.sync_level(c)
+    text = f"Level {c.level}! +{gain} max HP."
+    if gained:
+        text += " New: " + ", ".join(gained) + "."
+    return text + " Check your class features for this level."
+
+
+# --- hit points, death and concentration ----------------------------------------------------
+
+_CRIT_RE = re.compile(r"\bcrit(?:ical)?(?:\s+hit)?\b", re.IGNORECASE)
+
+
+def _damage(c: Character, body: str, amount: int) -> dict:
+    crit = bool(_CRIT_RE.search(body))
+    dtype = _CRIT_RE.sub("", _NUM_RE.sub("", body, count=1)).replace("damage", "")
+    dtype = " ".join(dtype.split())
+    out: dict = {"kind": "damage", "ok": True}
+    text = f"-{amount} HP" + (f" {dtype}" if dtype else "")
+    if c.dead:
+        return {**out, "text": text + ". Already dead", "ok": False}
+    absorbed = min(c.temp_hp, amount)
+    c.temp_hp -= absorbed
+    through = amount - absorbed
+    if absorbed:
+        text += f" ({absorbed} absorbed by temp HP)"
+    if c.hp > 0:
+        if through >= c.hp:
+            left = through - c.hp
+            rules.go_unconscious(c)
+            ended = rules.end_concentration(c)
+            if left >= c.max_hp:
+                rules.die(c)
+                text += ". Massive damage: killed outright"
+            else:
+                text += ". Down to 0 HP: unconscious"
+            if ended:
+                text += f". Concentration on {ended} ends"
+        else:
+            c.hp -= through
+            if c.concentration and amount > 0:
+                dc = rules.concentration_dc(amount)
+                out["concentration_save"] = {"dc": dc, "spell": c.concentration}
+                text += f". Concentration on {c.concentration}: Constitution save DC {dc}"
+    elif through > 0:  # already at 0 HP: each hit is a failed death save
+        if through >= c.max_hp:
+            rules.die(c)
+            text += ". Massive damage: killed outright"
+        else:
+            c.stable = False
+            died = rules.add_death_failures(c, 2 if crit else 1)
+            text += f". Death save failure{'s (critical hit)' if crit else ''}: {rules.death_save_note(c)}"
+            if died:
+                text += ". Dead"
+    return {**out, "text": text}
+
+
+# --- spells, features and rests ---------------------------------------------------------------
+
+_CAST_LEVEL_RE = re.compile(r"\s+(?:at\s+)?(?:(?:level|lvl)\s*(\d)|(\d)(?:st|nd|rd|th)(?:[\s-]*level)?)\s*$", re.IGNORECASE)
+_CAST_RITUAL_RE = re.compile(r"\s+(?:as\s+a\s+|as\s+)?ritual\s*$", re.IGNORECASE)
+
+
+def _refuse(kind: str, text: str) -> dict:
+    return {"kind": kind, "text": text, "ok": False, "refused": True}
+
+
+def _cast(c: Character, body: str) -> dict:
+    if c.dead:
+        return _refuse("cast", "Can't cast: the character is dead")
+    if c.hp <= 0:
+        return _refuse("cast", "Can't cast: the character is unconscious")
+    text = body.strip()
+    ritual = False
+    if m := _CAST_RITUAL_RE.search(text):
+        ritual, text = True, text[: m.start()]
+    want = None
+    if m := _CAST_LEVEL_RE.search(text):
+        want, text = int(m.group(1) or m.group(2)), text[: m.start()]
+    text = re.sub(r"^\s*(?:the\s+spell\s+)?", "", text).strip()
+    if not text:
+        return {"kind": "cast", "text": f"Unreadable spell: {body}", "ok": False}
+    spell = rules.find_sheet_spell(c, text)
+    if spell is None:
+        return _refuse("cast", f"Can't cast {text.title()}: it isn't on the character's sheet")
+
+    def start_concentration(msg: str) -> str:
+        if not spell.concentration:
+            return msg
+        old = rules.end_concentration(c)
+        c.concentration = spell.name
+        return msg + (f". Concentration on {old} ends" if old else "") + f". Concentrating on {spell.name}"
+
+    if spell.level == 0 or spell.racial:
+        return {"kind": "cast", "text": start_concentration(f"Cast {spell.name}"), "ok": True}
+    if ritual:
+        if not spell.ritual:
+            return _refuse("cast", f"Can't cast {spell.name} as a ritual: it isn't a ritual spell")
+        return {"kind": "cast", "text": start_concentration(f"Cast {spell.name} as a ritual (no slot)"), "ok": True}
+    level = max(want or spell.level, spell.level)
+    if want is not None:
+        slot = next((s for s in c.spell_slots if s.level == level and s.remaining > 0), None)
+    else:
+        slot = next((s for s in sorted(c.spell_slots, key=lambda s: s.level) if s.level >= level and s.remaining > 0), None)
+    if slot is None:
+        where = f"{rules.ordinal(level)}-level" if want is not None else f"{rules.ordinal(level)}-level or higher"
+        return _refuse("cast", f"Can't cast {spell.name}: no {where} spell slots left")
+    slot.remaining -= 1
+    msg = f"Cast {spell.name}" + (f" at {rules.ordinal(slot.level)} level" if slot.level != spell.level else "")
+    msg += f" ({rules.ordinal(slot.level)}-level slot, {slot.remaining}/{slot.max} left)"
+    return {"kind": "cast", "text": start_concentration(msg), "ok": True}
+
+
+def _use(c: Character, body: str) -> dict:
+    m = re.match(r"^(.*?)\s*(?:x\s*)?(\d+)?\s*$", body.strip(), re.IGNORECASE)
+    name, num = (m.group(1).strip(), m.group(2)) if m else (body.strip(), None)
+    if not name:
+        return {"kind": "use", "text": f"Unreadable feature: {body}", "ok": False}
+    res = rules.find_resource(c, name)
+    if res is None and num is not None:  # the number might be part of a name
+        res = rules.find_resource(c, body)
+    if res is None:
+        return _refuse("use", f"Can't use {name.title()}: it isn't a tracked feature on the sheet")
+    if res.pool and num is None:
+        return {"kind": "use", "text": f"{res.name} needs an amount, e.g. [[use {res.name} 5]]", "ok": False}
+    amount = max(1, int(num)) if num is not None else 1
+    if res.remaining < amount:
+        unit = "points" if res.pool else "uses"
+        return _refuse("use", f"Can't use {res.name}"
+                       + (f" for {amount}" if res.pool else "") + f": only {res.remaining} {unit} left")
+    res.remaining -= amount
+    unit = f"{amount} point{'s' if amount != 1 else ''} of " if res.pool else ""
+    return {"kind": "use", "text": f"Used {unit}{res.name} ({res.remaining}/{res.max} left)", "ok": True}
+
+
+def _rest(c: Character, body: str) -> dict:
+    word = body.strip().lower()
+    if c.dead:
+        return _refuse("rest", "Can't rest: the character is dead")
+    if word.startswith("short"):
+        notes = rules.short_rest(c)
+        return {"kind": "rest", "text": "Short rest" + (": " + ", ".join(notes) if notes else ""), "ok": True}
+    if word.startswith("long"):
+        if c.hp <= 0:
+            return _refuse("rest", "Can't take a long rest at 0 HP")
+        notes = rules.long_rest(c)
+        return {"kind": "rest", "text": "Long rest" + (": " + ", ".join(notes) if notes else ""), "ok": True}
+    return {"kind": "rest", "text": f"Unknown rest: {body}", "ok": False}
 
 
 def _apply_one(kind: str, body: str, c: Character) -> dict:
@@ -114,28 +265,19 @@ def _apply_one(kind: str, body: str, c: Character) -> dict:
     if kind == "damage":
         if not nums:
             return {"kind": kind, "text": f"Unreadable damage: {body}", "ok": False}
-        amount = max(0, int(float(nums[0])))
-        dtype = _NUM_RE.sub("", body, count=1).replace("damage", "").strip()
-        absorbed = min(c.temp_hp, amount)
-        c.temp_hp -= absorbed
-        c.hp = max(0, c.hp - (amount - absorbed))
-        text = f"-{amount} HP" + (f" {dtype}" if dtype else "")
-        if absorbed:
-            text += f" ({absorbed} absorbed by temp HP)"
-        if c.hp == 0 and "Unconscious" not in c.conditions:
-            c.conditions.append("Unconscious")
-            text += ". Down to 0 HP: unconscious"
-        return {"kind": kind, "text": text, "ok": True}
+        return _damage(c, body, max(0, int(float(nums[0]))))
 
     if kind == "heal":
         if not nums:
             return {"kind": kind, "text": f"Unreadable healing: {body}", "ok": False}
         amount = max(0, int(float(nums[0])))
+        if c.dead:
+            return {"kind": kind, "text": "Can't heal a dead character", "ok": False, "refused": True}
         was_down = c.hp == 0
         c.hp = min(c.max_hp, c.hp + amount)
         text = f"+{amount} HP"
-        if was_down and c.hp > 0 and "Unconscious" in c.conditions:
-            c.conditions.remove("Unconscious")
+        if was_down and c.hp > 0:
+            rules.regain_consciousness(c)
             text += ", conscious again"
         return {"kind": kind, "text": text, "ok": True}
 
@@ -145,6 +287,21 @@ def _apply_one(kind: str, body: str, c: Character) -> dict:
         amount = max(0, int(float(nums[0])))
         c.temp_hp = max(c.temp_hp, amount)  # temporary HP doesn't stack
         return {"kind": "temp hp", "text": f"{amount} temp HP", "ok": True}
+
+    if kind == "cast":
+        return _cast(c, body)
+
+    if kind == "use":
+        return _use(c, body)
+
+    if kind == "concentration":
+        ended = rules.end_concentration(c)
+        if not ended:
+            return {"kind": kind, "text": "Not concentrating on anything", "ok": False}
+        return {"kind": kind, "text": f"Concentration on {ended} ends", "ok": True}
+
+    if kind == "rest":
+        return _rest(c, body)
 
     if kind == "item":
         verb, name, qty = _parse_item(body)
