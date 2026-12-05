@@ -495,3 +495,4 @@ textarea { resize: vertical; }
 .roll-card.sheet-card .change { white-space: normal; border-radius: 12px; }
 @media (max-width: 760px) { .status-strip { flex-wrap: wrap; } }
 .roll-card.sheet-card { background: none; border-top-color: transparent; border-right-color: transparent; border-bottom-color: transparent; padding: 3px 10px; }
+.sheet.saving { pointer-events: none; opacity: 0.85; }

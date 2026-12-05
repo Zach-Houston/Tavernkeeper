@@ -49,51 +49,31 @@ export function CharacterPanel({ character, onSave, onSheetAction }: Props) {
   const adjustHp = (sign: 1 | -1) => {
     const n = parseInt(amount, 10);
     if (!n || n < 0) return;
-    let { hp, temp_hp } = c;
-    let next: Character = c;
-    if (sign < 0) {
-      const absorbed = Math.min(temp_hp, n);
-      temp_hp -= absorbed;
-      hp = Math.max(0, hp - (n - absorbed));
-      // Dropping to 0 HP: unconscious and dying with a clean slate (the DM flow does the same).
-      if (hp === 0 && c.hp > 0) {
-        next = {
-          ...c,
-          death_saves: { successes: 0, failures: 0 },
-          stable: false,
-          concentration: "",
-          conditions: c.conditions.includes("Unconscious") ? c.conditions : [...c.conditions, "Unconscious"],
-        };
-      }
-    } else {
-      hp = Math.min(c.max_hp, hp + n);
-      // Healing from 0 HP wakes the hero.
-      if (c.hp <= 0 && hp > 0) {
-        next = {
-          ...c,
-          death_saves: { successes: 0, failures: 0 },
-          stable: false,
-          conditions: c.conditions.filter((x) => x !== "Unconscious"),
-        };
-      }
-    }
     setAmount("");
-    onSave({ ...next, hp, temp_hp });
+    // The backend applies the same rules as the DM's damage and heal tags (death saves, massive damage).
+    run({ action: sign < 0 ? "damage" : "heal", amount: n }).catch(() => undefined);
   };
 
   /** Sheet actions that fail (the DM is mid-reply, say) show a line instead of closing silently. */
   const run: SheetRunner = async (body) => {
     setError(null);
     try {
-      return await onSheetAction(body);
+      const out = await onSheetAction(body);
+      if (!out.ok) setError(out.text);
+      return out;
     } catch (e) {
       setError(String((e as Error).message));
       throw e;
     }
   };
+  // One save at a time: a second click while one is in flight would build on a stale sheet.
+  const [saving, setSaving] = useState(false);
   const save = (next: Character) => {
     setError(null);
-    onSave(next).catch((e) => setError(String((e as Error).message)));
+    setSaving(true);
+    onSave(next)
+      .catch((e) => setError(String((e as Error).message)))
+      .finally(() => setSaving(false));
   };
 
   const toggleCondition = (name: string) => {
@@ -117,7 +97,7 @@ export function CharacterPanel({ character, onSave, onSheetAction }: Props) {
   const hpPct = Math.max(0, Math.min(100, (c.hp / Math.max(1, c.max_hp)) * 100));
 
   return (
-    <div className="sheet">
+    <div className={`sheet ${saving ? "saving" : ""}`}>
       <div className="sheet-head">
         <div>
           <h3>{c.name}</h3>

@@ -113,9 +113,14 @@ export function DeathSaves({ c, onSave }: { c: Character; onSave: (c: Character)
   return (
     <div className="ds">
       <span>Successes</span>
-      <Pips max={3} left={ds.successes} kind="s" noun="successes" onChange={(n) => onSave({ ...c, death_saves: { ...ds, successes: n } })} />
+      <Pips max={3} left={ds.successes} kind="s" noun="successes" onChange={(n) => onSave(
+        n >= 3 ? { ...c, stable: true, death_saves: { successes: 0, failures: 0 } } : { ...c, death_saves: { ...ds, successes: n } })} />
       <span>Failures</span>
-      <Pips max={3} left={ds.failures} kind="f" noun="failures" onChange={(n) => onSave({ ...c, death_saves: { ...ds, failures: n } })} />
+      <Pips max={3} left={ds.failures} kind="f" noun="failures" onChange={(n) => onSave(
+        n >= 3
+          ? { ...c, dead: true, stable: false, concentration: "", death_saves: { ...ds, failures: 3 },
+              conditions: c.conditions.includes("Unconscious") ? c.conditions : [...c.conditions, "Unconscious"] }
+          : { ...c, death_saves: { ...ds, failures: n } })} />
     </div>
   );
 }
@@ -177,8 +182,8 @@ export function ResourcesBlock({ c, onSave, run, busy, onRest }: BlockProps) {
   const resources = resourcesOf(c);
   const setSlot = (level: number, remaining: number) =>
     onSave({ ...c, spell_slots: slots.map((s) => (s.level === level ? { ...s, remaining: Math.max(0, Math.min(s.max, remaining)) } : s)) });
-  const setRes = (name: string, remaining: number) =>
-    onSave({ ...c, resources: resources.map((r) => (r.name === name ? { ...r, remaining: Math.max(0, Math.min(r.max, remaining)) } : r)) });
+  const setRes = (index: number, remaining: number) =>
+    onSave({ ...c, resources: resources.map((r, i) => (i === index ? { ...r, remaining: Math.max(0, Math.min(r.max, remaining)) } : r)) });
   const longBlocked = c.dead ? "The hero is dead" : c.hp <= 0 ? "Needs at least 1 HP" : "";
 
   return (
@@ -210,7 +215,7 @@ export function ResourcesBlock({ c, onSave, run, busy, onRest }: BlockProps) {
           </>
         )}
         {slots.length > 0 && resources.length > 0 && <div className="sep" />}
-        {resources.map((r) => <ResourceLine key={r.name} r={r} onChange={(n) => setRes(r.name, n)} />)}
+        {resources.map((r, i) => <ResourceLine key={i} r={r} onChange={(n) => setRes(i, n)} />)}
         {slots.length === 0 && resources.length === 0 && !c.concentration && (
           <div className="small muted">No spell slots or limited-use features. Rests still restore HP and hit dice.</div>
         )}
@@ -223,6 +228,13 @@ export function ResourcesBlock({ c, onSave, run, busy, onRest }: BlockProps) {
 
 export function StatusStrip({ c, run }: { c: Character; run: SheetRunner }) {
   const ds = savesOf(c);
+  const [err, setErr] = useState<string | null>(null);
+  const endConcentration = () => {
+    setErr(null);
+    run({ action: "end_concentration" })
+      .then((out) => { if (!out.ok) setErr(out.text); })
+      .catch((e) => setErr(String((e as Error).message)));
+  };
   if (c.dead) {
     return <div className="status-strip dying"><span className="state bad">{c.name} has died</span><span className="sp" /><span className="muted small">Rewind can undo it</span></div>;
   }
@@ -248,7 +260,8 @@ export function StatusStrip({ c, run }: { c: Character; run: SheetRunner }) {
         <span className="conc" style={{ padding: "1px 10px" }}>Concentrating: <b>{c.concentration}</b></span>
         <span className="sp" />
         <span className="muted small">ends on a failed CON save, a new concentration spell, or 0 HP</span>
-        <button type="button" className="link" title="End concentration" onClick={() => { void run({ action: "end_concentration" }).catch(() => undefined); }}>End ✕</button>
+        <button type="button" className="link" title="End concentration" onClick={endConcentration}>End ✕</button>
+        {err && <span className="small" style={{ color: "var(--bad)" }}>{err}</span>}
       </div>
     );
   }
@@ -310,7 +323,7 @@ export function ShortRestDialog({ c, run, onClose }: { c: Character; run: SheetR
 
   const isWizard = c.class.trim().toLowerCase() === "wizard";
   const ar = resourcesOf(c).find((r) => r.name.toLowerCase() === "arcane recovery");
-  const budget = Math.ceil(Math.max(1, c.level) / 2);
+  const budget = c.arcane_budget ?? 0; // from the backend, which owns the rule
   const eligible = slotsOf(c).filter((s) => s.level <= 5 && s.max > s.remaining);
   const canRecover = isWizard && !c.pact_magic && !!ar && ar.remaining >= 1 && eligible.length > 0;
   const picked = Object.entries(recover).flatMap(([lv, n]) => Array.from({ length: n }, () => Number(lv)));

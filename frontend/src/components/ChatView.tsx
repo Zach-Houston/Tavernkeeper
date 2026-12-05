@@ -290,7 +290,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
               )}
               {m.role === "roll" && <RollCard message={m} />}
 
-              {m.role === "dm" && m.id === lastDmId && !busy && (
+              {(m.role === "dm" ? m.id === lastDmId : m.id === lastId && m.data.kind === "sheet") && !busy && (
                 <div className="requests">
                   {(m.data.requests ?? []).map((r, i) =>
                     r.resolved ? null : (
