@@ -177,7 +177,7 @@ export interface RollData {
   opponent_total?: number;
   opponent_roll?: DiceRoll;
   by: "player" | "dm";
-  kind: "check" | "save" | "attack" | "contest" | "roll" | "free";
+  kind: "check" | "save" | "attack" | "contest" | "roll" | "free" | "sheet";
   label: string;
   roll: DiceRoll;
   total: number;

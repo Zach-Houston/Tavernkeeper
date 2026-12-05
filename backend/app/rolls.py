@@ -156,6 +156,12 @@ def resolve_player(req: RollRequest, c: Character, rng: random.Random | None = N
     "sheet_changed": True and the "changes" to show; the caller saves the sheet.
     """
     result: dict = {"by": "player", "kind": req.kind, "dc": req.dc, "ac": req.ac}
+    why = rules.cannot_act(c)
+    if why and not (req.kind == "save"):
+        # Incapacitated creatures can't take actions or reactions: no roll is made.
+        result.update(label=f"{req.kind.title()} refused", refused=True, success=False, mode="normal",
+                      summary=f"{c.name} can't act ({why}), so no {req.kind} roll was made")
+        return result
     fx = rules.RollEffects()
     if req.kind == "save" and is_death_save(req.target):
         fx = rules.roll_effects(c, "none", request_mode=req.mode)  # death saves ignore conditions

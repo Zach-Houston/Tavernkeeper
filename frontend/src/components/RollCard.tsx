@@ -2,6 +2,16 @@ import type { Message } from "../types";
 
 export function RollCard({ message }: { message: Message }) {
   const d = message.data;
+  if (d.kind === "sheet") {
+    return (
+      <div className="roll-card by-player">
+        {(d.changes ?? []).length === 0 && message.content}
+        {(d.changes ?? []).map((c, i) => (
+          <span key={i} className={`chip ${c.ok ? "" : "bad"}`}>{c.text}</span>
+        ))}
+      </div>
+    );
+  }
   if (!d.roll) return <div className="roll-card">{message.content}</div>;
 
   const byDm = d.by === "dm";

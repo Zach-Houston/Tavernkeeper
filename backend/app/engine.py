@@ -323,7 +323,8 @@ async def player_turn(campaign_id: int, text: str | None = None, resolve: dict |
         raise TurnError("Campaign not found.")
     if text:
         yield {"type": "message", "message": db.add_message(campaign_id, "player", text)}
-        if db.get_settings().get("auto_checks", True) and referee.wants_check(text):
+        if (db.get_settings().get("auto_checks", True) and referee.wants_check(text)
+                and not rules.cannot_act(Character.model_validate(campaign["character"]))):
             yield {"type": "status", "text": "Checking whether that needs a roll…"}
             request = await _referee(campaign_id)
             yield {"type": "status", "text": ""}

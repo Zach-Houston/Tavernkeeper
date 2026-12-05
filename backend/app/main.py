@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import builder, consistency, content, db, embed, engine, generator, memory, notebook, ollama, prompts, rolls
+from . import builder, consistency, content, db, embed, engine, generator, memory, notebook, ollama, prompts, rolls, rules
 from .character import Character
 from .dice import DiceError
 
@@ -178,7 +178,11 @@ async def patch_campaign(campaign_id: int, body: CampaignPatch) -> dict:
     _campaign_or_404(campaign_id)
     fields = body.model_dump(exclude_none=True)
     if body.character is not None:
-        fields["character"] = body.character.dump()
+        stored = Character.model_validate(_campaign_or_404(campaign_id)["character"])
+        edited = body.character
+        if (edited.level, edited.char_class) != (stored.level, stored.char_class):
+            rules.sync_level(edited)  # slots and features follow a hand-edited level or class
+        fields["character"] = edited.dump()
     if any(key in fields for key in db.SNAPSHOT_TABLES.values()):
         await engine.wait_background(campaign_id)  # don't let a pending update overwrite the edit
     campaign = db.get_campaign(campaign_id)

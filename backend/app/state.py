@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 
 from . import rules
-from .character import ABILITIES, Character, ability_mod, fmt_gold, resolve_ability, xp_for_next_level
+from .character import ABILITIES, Character, Resource, ability_mod, fmt_gold, resolve_ability, xp_for_next_level
 
 STATE_TAG_RE = re.compile(
     r"\[\[\s*(damage|heal|temp\s*hp|item|gold|condition|xp|level\s*up|set|cast|use|concentration|rest)\b\s*(.*?)\]\]",
@@ -202,8 +202,18 @@ def _cast(c: Character, body: str) -> dict:
         c.concentration = spell.name
         return msg + (f". Concentration on {old} ends" if old else "") + f". Concentrating on {spell.name}"
 
-    if spell.level == 0 or spell.racial:
+    if spell.level == 0:
         return {"kind": "cast", "text": start_concentration(f"Cast {spell.name}"), "ok": True}
+    if spell.racial:  # a racial leveled spell is a once-per-long-rest feature, not a slot spell
+        name = f"{spell.name} (racial)"
+        res = rules.find_resource(c, name)
+        if res is None:
+            res = Resource(name=name, max=1, remaining=1, recharge="long")
+            c.resources.append(res)
+        if res.remaining < 1:
+            return _refuse("cast", f"Can't cast {spell.name}: already used since the last long rest")
+        res.remaining -= 1
+        return {"kind": "cast", "text": start_concentration(f"Cast {spell.name} (racial, once per long rest)"), "ok": True}
     if ritual:
         if not spell.ritual:
             return _refuse("cast", f"Can't cast {spell.name} as a ritual: it isn't a ritual spell")
@@ -223,7 +233,7 @@ def _cast(c: Character, body: str) -> dict:
 
 
 def _use(c: Character, body: str) -> dict:
-    m = re.match(r"^(.*?)\s*(?:x\s*)?(\d+)?\s*$", body.strip(), re.IGNORECASE)
+    m = re.match(r"^(.*?)(?:\s+(?:x\s*)?(\d+))?\s*$", body.strip(), re.IGNORECASE)
     name, num = (m.group(1).strip(), m.group(2)) if m else (body.strip(), None)
     if not name:
         return {"kind": "use", "text": f"Unreadable feature: {body}", "ok": False}

@@ -458,6 +458,21 @@ def refusals(messages: list[dict]) -> list[str]:
     return out
 
 
+def incapacity_notes(campaign: dict, last: dict) -> list[str]:
+    """Tell the DM when the player's in-character message comes from a hero who can't act."""
+    from . import rules  # local: rules is only needed here
+
+    text = (last.get("content") or "").strip()
+    if last["role"] != "player" or text.startswith("(") or text.upper().startswith("OOC"):
+        return []
+    why = rules.cannot_act(Character.model_validate(campaign["character"]))
+    if not why:
+        return []
+    name = campaign["character"].get("name", "the hero")
+    return [f"- {name} is {why} and can't take actions or reactions. Don't let what the player typed happen: "
+            f"narrate what is going on around {name} instead (the app handles death saves)."]
+
+
 def state_delta(campaign: dict, old: dict, new: dict, recalled: list[str], refused: list[str] = ()) -> str:
     """What changed between two states, as a <dm-update> block ("" if nothing did)."""
     name = campaign["character"].get("name", "the hero")
@@ -605,7 +620,8 @@ def history_message(msg: dict, base: int | None = None) -> dict:
         return {"role": "assistant", "content": msg["content"]}
     if msg["role"] == "roll":
         data = msg.get("data", {})
-        prefix = "[Dice, rolled by the app for you]" if data.get("by") == "dm" else "[Dice]"
+        prefix = ("[Dice, rolled by the app for you]" if data.get("by") == "dm"
+                  else "[Sheet]" if data.get("kind") == "sheet" else "[Dice]")
         text = f"{prefix} {data.get('summary', msg['content'])}"
     else:
         text = msg["content"]
@@ -695,6 +711,7 @@ def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: d
         recalled = recalled_for(kept)
         floor = max((m["id"] for m in pending if m["id"] < last["id"] and _ctx(m)), default=0)
         refused = refusals([m for m in pending if floor < m["id"] < last["id"]])
+        refused += incapacity_notes(campaign, last)
         ctx = {"delta": state_delta(campaign, prev, now, recalled, refused), "state": now}
         attach = (last["id"], ctx)
         last = dict(last, data=dict(last["data"], ctx=ctx))

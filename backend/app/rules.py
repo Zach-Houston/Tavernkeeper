@@ -377,6 +377,21 @@ def add_death_failures(c: Character, n: int) -> bool:
     return False
 
 
+INCAPACITATING = ("incapacitated", "paralyzed", "stunned", "petrified", "unconscious")
+
+
+def cannot_act(c: Character) -> str:
+    """Why the hero can't take actions or reactions right now ("" if they can)."""
+    if c.dead:
+        return "dead"
+    if c.hp <= 0:
+        return "unconscious at 0 HP"
+    for cond in c.conditions:
+        if cond.strip().lower() in INCAPACITATING:
+            return cond.strip().lower()
+    return ""
+
+
 def is_dying(c: Character) -> bool:
     return c.hp <= 0 and not c.stable and not c.dead
 
