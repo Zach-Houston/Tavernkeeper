@@ -177,10 +177,8 @@ def _refuse(kind: str, text: str) -> dict:
 
 
 def _cast(c: Character, body: str) -> dict:
-    if c.dead:
-        return _refuse("cast", "Can't cast: the character is dead")
-    if c.hp <= 0:
-        return _refuse("cast", "Can't cast: the character is unconscious")
+    if why := rules.cannot_act(c):
+        return _refuse("cast", f"Can't cast: the character is {why}")
     text = body.strip()
     ritual = False
     if m := _CAST_RITUAL_RE.search(text):
@@ -237,6 +235,8 @@ def _cast(c: Character, body: str) -> dict:
 
 
 def _use(c: Character, body: str) -> dict:
+    if why := rules.cannot_act(c):
+        return _refuse("use", f"Can't use a feature: the character is {why}")
     m = re.match(r"^(.*?)(?:\s+(?:x\s*)?(\d+))?\s*$", body.strip(), re.IGNORECASE)
     name, num = (m.group(1).strip(), m.group(2)) if m else (body.strip(), None)
     if not name:

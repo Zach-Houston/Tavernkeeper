@@ -211,7 +211,7 @@ def _apply_sheet_tags(campaign: dict, text: str, exclude_id: int | None = None,
 
     The sheet as it was before is kept on the message so rewinding past it can restore it. Tags that
     repeat what the app did for the player's declared action are ignored, and that action's changes are
-    shown on the reply too (marked "app": the chat already shows them as a sheet line). `notes` are
+    not applied twice (the chat already shows them as a sheet line). `notes` are
     corrections the DM is told about next turn.
     """
     messages = db.list_messages(campaign["id"])
@@ -350,8 +350,13 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
             dm_rolls = [r for r in rolls.parse_tags(text) if r.kind == "roll"]
         if not dm_rolls:
             return
+        hero = Character.model_validate(db.get_campaign(campaign_id)["character"])
         for req in dm_rolls:
-            result = rolls.resolve_dm(req)
+            crit_req = dicefix.crit_request(req, campaign, db.list_messages(campaign_id), hero)
+            result = rolls.resolve_dm(crit_req)
+            if crit_req.expression != req.expression:
+                result["crit"] = True
+                result["summary"] += " (critical hit: damage dice doubled)"
             yield {"type": "message", "message": db.add_message(campaign_id, "roll", result["summary"], result)}
         if dm_msg["data"]["requests"]:
             return  # the player has a roll to make before the story continues
@@ -465,7 +470,9 @@ def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, l
     requests: list[dict] = []  # roll requests the app adds itself (a concentration save after damage)
     amount = max(1, int(amount or 1))
 
-    if action == "short_rest":
+    if action in ("short_rest", "arcane_recovery") and not c.dead and rules.is_dying(c):
+        ok, refused, text = False, True, f"Can't {'rest' if action == 'short_rest' else 'use Arcane Recovery'}: the character is dying at 0 HP"
+    elif action == "short_rest":
         if c.dead:
             ok, refused, text = False, True, "Can't rest: the character is dead"
         else:

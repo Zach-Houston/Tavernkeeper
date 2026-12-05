@@ -541,9 +541,9 @@ def roll_effects(c: Character, kind: str, ability: str | None = None, request_mo
     `kind` is check, attack or save; `ability` matters for saves."""
     have = {x.strip().lower() for x in c.conditions}
     fx = RollEffects()
-    if request_mode == "advantage":
+    if request_mode in ("advantage", "both"):
         fx.advantage.append("the request")
-    elif request_mode == "disadvantage":
+    if request_mode in ("disadvantage", "both"):
         fx.disadvantage.append("the request")
 
     def dis(cond: str, what: str) -> None:

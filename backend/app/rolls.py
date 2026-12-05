@@ -45,7 +45,7 @@ class RollRequest:
     label: str = ""
     dc: int | None = None
     ac: int | None = None
-    mode: str = "normal"  # normal | advantage | disadvantage
+    mode: str = "normal"  # normal | advantage | disadvantage | both (an advantage and a disadvantage from the situation)
     foe: str = ""  # attack target on the combat tracker, e.g. "Goblin 2"
     opponent: str = ""  # contest: who the hero is up against and their skill, e.g. "Guard Athletics"
     opponent_bonus: int = 0  # contest: the opponent's modifier
@@ -62,11 +62,12 @@ class RollRequest:
 
 
 def _mode(text: str) -> str:
-    if _ADV_RE.search(text):
-        return "advantage"
-    if _DIS_RE.search(text):
-        return "disadvantage"
-    return "normal"
+    """normal | advantage | disadvantage, or "both" when the tag names a situational advantage and a
+    situational disadvantage (the hero's own conditions are added later, and any of each cancels the roll)."""
+    adv, dis = bool(_ADV_RE.search(text)), bool(_DIS_RE.search(text))
+    if adv and dis:
+        return "both"
+    return "advantage" if adv else "disadvantage" if dis else "normal"
 
 
 def _strip_mode(text: str) -> str:

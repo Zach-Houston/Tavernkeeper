@@ -9,6 +9,9 @@ app corrects what it can from the bestiary and the rolls already made:
 - a [[damage N]] for the hero uses the total of the monster damage roll made for it (or, when the DM
   skipped the roll after a hit, a roll the app makes from the stat block now);
 
+- a monster's damage roll after a natural 20 on the hero doubles the stat-block dice (modifier once); each
+  damage roll is matched to its own attack roll, so a multiattack with one crit doubles only that hit.
+
 Every correction returns a note for the DM's next update.
 """
 
@@ -142,6 +145,56 @@ def _damage_on_hero(window: list[dict], hero: Character) -> list[dict]:
         elif "attack" in low:
             last_attack_hit = _hits(r, hero)
     return out
+
+
+def crit_request(req: rolls.RollRequest, campaign: dict, messages: list[dict], hero: Character) -> rolls.RollRequest:
+    """The monster damage roll `req`, with its dice doubled when the attack it belongs to was a natural 20 on
+    the hero (SRD 5.1: roll all the damage dice twice, add the modifier once). Attack and damage rolls are
+    paired in the order they were rolled since the hero last acted: a damage roll takes the oldest unpaired
+    attack of the same creature and action that hit the hero. `messages` are the chat messages so far."""
+    label = req.label or ""
+    if "damage" not in label.lower():
+        return req
+    block = stat_block_attack(label, campaign)
+    if block is None:
+        return req
+    try:
+        if dice.normalize(req.expression) != dice.normalize(block[3]):
+            return req  # not the stat-block dice (an unknown action or a deliberate change): leave it
+    except dice.DiceError:
+        return req
+    names = {w for w in re.findall(r"[a-z]+", hero.name.lower()) if len(w) > 2} | {"you", "hero"}
+
+    def aimed_elsewhere(text: str) -> bool:
+        other = _OTHER_TARGET_RE.search(text)
+        return bool(other and not names & set(re.findall(r"[a-z]+", other.group(1).lower())))
+
+    def key(text: str) -> tuple[str, str] | None:
+        b = stat_block_attack(text, campaign)
+        return (b[0]["name"], b[1]["name"]) if b else None
+
+    mine = key(label)
+    pending: list[dict] = []  # attacks that hit the hero and have no damage roll yet
+    for m in _window(messages):
+        r = m["data"]
+        text = str(r.get("label", ""))
+        low = text.lower()
+        if "damage" in low:
+            if aimed_elsewhere(text):
+                continue
+            k = key(text)
+            idx = next((i for i, a in enumerate(pending) if key(str(a["label"])) == k), None)
+            if idx is not None:
+                pending.pop(idx)
+        elif "attack" in low and _hits(r, hero):
+            pending.append(r)
+    if aimed_elsewhere(label):
+        return req
+    mate = next((a for a in pending if key(str(a["label"])) == mine), None)
+    if mate is None or mate.get("natural") != 20:
+        return req
+    return rolls.RollRequest(kind=req.kind, raw=req.raw, expression=dice.normalize(dice.double_dice(req.expression)),
+                             label=label)
 
 
 def fix_hero_damage(text: str, campaign: dict, messages: list[dict], hero: Character,

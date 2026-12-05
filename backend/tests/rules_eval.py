@@ -153,6 +153,28 @@ def _preflight(model: str | None) -> str:
     return want
 
 
+def build_report(model: str, runs: int, which: str, scenarios: list[Scenario], results: dict[str, list[dict]]) -> dict:
+    """The JSON report: per-run and average accuracy (harness errors excluded), accuracy by set, every result."""
+    def accuracy(chosen: list[Scenario]) -> list[float]:
+        per = []
+        for run in range(runs):
+            scored = [results[s.name][run] for s in chosen if run < len(results[s.name]) and "error" not in results[s.name][run]]
+            per.append(sum(bool(r["passed"]) for r in scored) / len(scored) if scored else 0.0)
+        return per
+
+    per_run = accuracy(scenarios)
+    by_set = {}
+    for name in ("original", "heldout"):
+        chosen = [s for s in scenarios if scenario_set(s) == name]
+        if chosen:
+            per = accuracy(chosen)
+            by_set[name] = {"scenarios": len(chosen), "per_run_accuracy": per, "average": sum(per) / len(per) if per else 0.0}
+    return {"model": model, "runs": runs, "per_run_accuracy": per_run, "average": sum(per_run) / len(per_run) if per_run else 0.0,
+            "set": which, "accuracy_by_set": by_set,
+            "scenarios": {sc.name: {"set": scenario_set(sc), "category": sc.category} for sc in scenarios},
+            "results": results}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--runs", type=int, default=3)
@@ -183,10 +205,8 @@ def main(argv: list[str] | None = None) -> int:
             tag = "ERROR" if "error" in r else "pass" if r["passed"] else "FAIL"
             print(f"run {run + 1} {sc.name:46s} {tag:5s} {r['seconds']:6.1f}s  {r.get('reason') or r.get('error') or ''}", flush=True)
 
-    per_run = []
-    for run in range(args.runs):
-        scored = [results[s.name][run] for s in scenarios if "error" not in results[s.name][run]]
-        per_run.append(sum(r["passed"] for r in scored) / len(scored) if scored else 0.0)
+    report = build_report(model, args.runs, args.which, scenarios, results)
+    per_run, avg = report["per_run_accuracy"], report["average"]
     print("\nScenario".ljust(48) + "passes")
     for sc in scenarios:
         rs = results[sc.name]
@@ -196,7 +216,6 @@ def main(argv: list[str] | None = None) -> int:
             if not r.get("passed"):
                 print(f"      run {i + 1}: {r.get('reason') or r.get('error')}")
     print("\nAccuracy per run: " + ", ".join(f"{a:.1%}" for a in per_run))
-    avg = sum(per_run) / len(per_run)
     print(f"Average over {args.runs} runs: {avg:.1%}")
     errors = sum(1 for rs in results.values() for r in rs if "error" in r)
     if errors:
@@ -204,10 +223,7 @@ def main(argv: list[str] | None = None) -> int:
 
     out = Path(args.out) if args.out else REPORT_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"model": model, "runs": args.runs, "per_run_accuracy": per_run, "average": avg,
-                               "set": args.which, "accuracy_by_set": by_set,
-                               "scenarios": {sc.name: {"set": scenario_set(sc), "category": sc.category} for sc in scenarios},
-                               "results": results}, indent=1), encoding="utf-8")
+    out.write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(f"Report: {out}")
     return 0
 

@@ -7,7 +7,7 @@ roll first, so this runs a short structured call on each player action and rules
 - contest: an opposed roll against a specific creature (grapple, shove, trip, wrestling free)
 - attack:  an attack on someone; they go on the combat tracker so the app knows their AC and HP
 It also reports what the player's hero spends or does (a spell cast, a limited-use feature, a rest, and
-the advantage or disadvantage the situation gives an attack); declared.py applies those to the sheet
+the advantage and disadvantage the situation gives an attack); declared.py applies those to the sheet
 before the DM narrates, so the app, not the DM, owns the resources and the numbers.
 The app posts the request (with a Roll button) before any narration, and the DM narrates the
 outcome from the real result.
@@ -39,7 +39,8 @@ SCHEMA = {
         "opponent_ac": {"type": "integer"},
         "opponent_hp": {"type": "integer"},
         "weapon": {"type": "string"},
-        "attack_mode": {"type": "string", "enum": ["normal", "advantage", "disadvantage"]},
+        "attack_advantage": {"type": "boolean"},
+        "attack_disadvantage": {"type": "boolean"},
         "spell": {"type": "string"},
         "spell_level": {"type": "integer"},
         "feature": {"type": "string"},
@@ -49,7 +50,7 @@ SCHEMA = {
         "reason": {"type": "string"},
     },
     "required": ["kind", "skill", "dc", "opponent", "opponent_skill", "opponent_bonus", "creature",
-                 "opponent_ac", "opponent_hp", "weapon", "attack_mode", "spell", "spell_level", "feature",
+                 "opponent_ac", "opponent_hp", "weapon", "attack_advantage", "attack_disadvantage", "spell", "spell_level", "feature",
                  "feature_amount", "heals_self", "rest", "reason"],
 }
 
@@ -87,15 +88,11 @@ Divinity, Lay on Hands; feature_amount: the points the player names for a pool l
 - heals_self: false only if a healing spell or feature is aimed at someone else, otherwise true.
 - rest: "long" if {name} sleeps or rests for the night (about eight hours), "short" for resting about an \
 hour, otherwise "".
-- attack_mode (only when {name} attacks): "advantage" if the target is prone and within 5 feet, \
-restrained, paralyzed, stunned or unconscious, or can't see {name} (unaware of them, {name} hidden in \
-shadow, or invisible); "disadvantage" if the target is prone and farther than 5 feet, or {name} shoots \
-with a hostile creature within 5 feet; otherwise "normal". Ignore {name}'s own conditions: the app \
-handles those.
+- attack_advantage and attack_disadvantage (only when {name} attacks): report both separately, from the target and the surroundings only. attack_advantage is true if the target is prone and within 5 feet, blinded, restrained, paralyzed, stunned or unconscious, or can't see {name} (unaware of them, {name} hidden or unseen, invisible, or the target can't see anything). attack_disadvantage is true if the target is prone and farther than 5 feet, or {name} shoots or throws with a hostile creature within 5 feet. Both can be true. Never count {name}'s own conditions (blinded, poisoned, prone, frightened...): the app handles those and combines everything.
 
 Answer as JSON, e.g. {{"kind": "contest", "skill": "Athletics", "dc": 0, "opponent": "Gate guard", \
 "opponent_skill": "Athletics", "opponent_bonus": 1, "creature": "Guard", "opponent_ac": 0, "opponent_hp": 0, \
-"weapon": "", "attack_mode": "normal", "spell": "", "spell_level": 0, "feature": "", "feature_amount": 0, \
+"weapon": "", "attack_advantage": false, "attack_disadvantage": false, "spell": "", "spell_level": 0, "feature": "", "feature_amount": 0, \
 "heals_self": true, "rest": "", "reason": "Grab the guard by the throat"}}."""
 
 # Actions that are never adjudicated: out-of-character remarks and "look closer" requests.
@@ -178,11 +175,14 @@ def parse_ruling(raw: str) -> dict | None:
         opponent = _clean(data.get("opponent"))
         if not opponent:
             return None
-        mode = str(data.get("attack_mode") or "").strip().lower()
+        old_mode = str(data.get("attack_mode") or "").strip().lower()  # the older single field
+        adv = data.get("attack_advantage") is True or old_mode == "advantage"
+        dis = data.get("attack_disadvantage") is True or old_mode == "disadvantage"
         return {"kind": "attack", "weapon": _clean(data.get("weapon")) or "Unarmed strike", "opponent": opponent,
                 "creature": _clean(data.get("creature")), "ac": max(5, min(25, _int(data.get("opponent_ac"), 12) or 12)),
                 "hp": max(1, min(300, _int(data.get("opponent_hp"), 10) or 10)), "reason": reason,
-                "mode": mode if mode in ("advantage", "disadvantage") else "normal"}
+                "advantage": adv, "disadvantage": dis,
+                "mode": "normal" if adv == dis else "advantage" if adv else "disadvantage"}
     return None
 
 
@@ -222,7 +222,10 @@ def request_text(ruling: dict, fight: dict | None = None) -> str:
         spawn = f" [[spawn {ruling['creature']} as {name}]]"
     else:
         spawn = f" [[spawn {name} hp {ruling['hp']} ac {ruling['ac']}]]"
-    mode = {"advantage": " adv", "disadvantage": " dis"}.get(ruling.get("mode", ""), "")
+    if "advantage" in ruling or "disadvantage" in ruling:
+        mode = (" adv" if ruling.get("advantage") else "") + (" dis" if ruling.get("disadvantage") else "")
+    else:  # a ruling saved with the older single mode
+        mode = {"advantage": " adv", "disadvantage": " dis"}.get(ruling.get("mode", ""), "")
     return f"{lead}{spawn} [[attack {ruling['weapon']} vs {name}{mode}]]"
 
 
