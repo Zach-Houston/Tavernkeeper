@@ -106,7 +106,8 @@ def _requests_for(text: str, character: dict | Character, changes: list[dict], t
 def resolve_pending(campaign: dict, message_id: int, index: int, rng: random.Random | None = None) -> dict:
     """Roll a player request from a DM message and record the result. Returns the roll message."""
     msg = db.get_message(message_id)
-    if not msg or msg["campaign_id"] != campaign["id"] or msg["role"] != "dm":
+    sheet_msg = bool(msg) and msg["role"] == "roll" and msg["data"].get("kind") == "sheet"
+    if not msg or msg["campaign_id"] != campaign["id"] or (msg["role"] != "dm" and not sheet_msg):
         raise TurnError("That roll request no longer exists.")
     requests = msg["data"].get("requests", [])
     if not 0 <= index < len(requests):
@@ -343,7 +344,7 @@ async def player_turn(campaign_id: int, text: str | None = None, resolve: dict |
         yield event
 
 
-SHEET_ACTIONS = ("short_rest", "long_rest", "spend_hit_die", "use", "restore", "end_concentration", "arcane_recovery")
+SHEET_ACTIONS = ("short_rest", "long_rest", "spend_hit_die", "use", "restore", "end_concentration", "arcane_recovery", "damage", "heal")
 
 
 def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, level: int | None = None,
@@ -357,6 +358,7 @@ def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, l
     c = Character.model_validate(before)
     who = c.name
     ok, refused, text = True, False, ""
+    requests: list[dict] = []  # roll requests the app adds itself (a concentration save after damage)
     amount = max(1, int(amount or 1))
 
     if action == "short_rest":
@@ -374,6 +376,12 @@ def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, l
             if ok:
                 notes += rules.short_rest(c)
                 text = f"{who} takes a short rest" + (": " + ", ".join(notes) if notes else "")
+    elif action in ("damage", "heal"):  # same rules as the DM's [[damage N]] / [[heal N]] tags
+        change = state._apply_one(action, str(amount), c)
+        ok, refused = change["ok"], bool(change.get("refused")) or not change["ok"]
+        text = f"{who}: {change['text']}"
+        if ok and (sheet_requests := app_requests(c, [change], [], turn_ends=False)):
+            requests = sheet_requests
     elif action == "arcane_recovery":
         if c.dead:
             ok, refused, text = False, True, "Can't use Arcane Recovery: the character is dead"
@@ -400,10 +408,14 @@ def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, l
         res = rules.find_resource(c, name) if name else None
         if slot is not None:
             gained = min(amount, slot.max - slot.remaining)
+            if gained <= 0:
+                return {"ok": False, "text": f"{rules.ordinal(slot.level)}-level slots are already full", "message": None, "character": before}
             slot.remaining += gained
             text = f"Restored {gained} {rules.ordinal(slot.level)}-level slot" + ("s" if gained != 1 else "")
         elif res is not None:
             gained = min(amount, res.max - res.remaining)
+            if gained <= 0:
+                return {"ok": False, "text": f"{res.name} is already full", "message": None, "character": before}
             res.remaining += gained
             text = f"Restored {gained} {'point' if res.pool else 'use'}{'s' if gained != 1 else ''} of {res.name}"
         else:
@@ -418,6 +430,8 @@ def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, l
         return out
     data = {"by": "player", "kind": "sheet", "summary": text,
             "changes": [{"kind": action.replace("_", " "), "text": text, "ok": True}], "state_before": before}
+    if requests:
+        data["requests"] = requests
     db.update_campaign(campaign["id"], {"character": c.dump()})
     out["message"] = db.add_message(campaign["id"], "roll", text, data)
     out["character"] = db.get_campaign(campaign["id"])["character"]
