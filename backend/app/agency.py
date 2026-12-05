@@ -150,11 +150,11 @@ def _redo_sheet(campaign_id: int, msg: dict, revised: str) -> dict:
     data.pop("changes", None)
     if before is not None:
         db.update_campaign(campaign_id, {"character": before})
-    redo, _ = engine._apply_sheet_tags(db.get_campaign(campaign_id), revised)
+    redo, _ = engine._apply_sheet_tags(db.get_campaign(campaign_id), revised, exclude_id=msg["id"])
     data.update(redo)
     turn_ends = not any(r.kind == "roll" for r in rolls.parse_tags(revised))
     data["requests"] = engine._requests_for(revised, db.get_campaign(campaign_id)["character"],
-                                            data.get("changes", []), turn_ends)
+                                            data.get("changes", []), turn_ends, campaign_id, msg["id"])
     return data
 
 

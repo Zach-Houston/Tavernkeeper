@@ -80,8 +80,15 @@ def _pending_requests(text: str) -> list[dict]:
     return [r.to_dict() for r in rolls.parse_tags(text) if r.kind in rolls.PLAYER_KINDS]
 
 
+def death_save_pending(campaign_id: int, exclude_id: int | None = None) -> bool:
+    """An unresolved death-save request already posted this turn (since the player's last message)."""
+    return any(r.get("kind") == "save" and rolls.is_death_save(r.get("target", "")) and not r.get("resolved")
+               for m in _turn_since_player(db.list_messages(campaign_id)) if m["id"] != exclude_id
+               for r in m["data"].get("requests", []))
+
+
 def app_requests(character: dict | Character, changes: list[dict], existing: list[dict],
-                 turn_ends: bool = True) -> list[dict]:
+                 turn_ends: bool = True, death_pending: bool = False) -> list[dict]:
     """Roll requests the app adds itself, so the DM never decides them: a Constitution save to keep
     concentrating after damage, and (when the turn ends) the death save of a hero at 0 HP."""
     c = character if isinstance(character, Character) else Character.model_validate(character)
@@ -91,19 +98,21 @@ def app_requests(character: dict | Character, changes: list[dict], existing: lis
             out.append(rolls.RollRequest(
                 kind="save", raw=f"[[save Constitution DC {cs['dc']}]]", target="Constitution", dc=cs["dc"],
                 purpose="concentration", spell=cs["spell"]).to_dict())
-    if turn_ends and rules.is_dying(c) and not any(
+    if turn_ends and rules.is_dying(c) and not death_pending and not any(
             r["kind"] == "save" and rolls.is_death_save(r.get("target", "")) and not r.get("resolved")
             for r in existing):
         out.append(rolls.RollRequest(kind="save", raw="[[save Death]]", target="Death").to_dict())
     return out
 
 
-def _requests_for(text: str, character: dict | Character, changes: list[dict], turn_ends: bool = True) -> list[dict]:
+def _requests_for(text: str, character: dict | Character, changes: list[dict], turn_ends: bool = True,
+                  campaign_id: int | None = None, exclude_id: int | None = None) -> list[dict]:
     c = character if isinstance(character, Character) else Character.model_validate(character)
     # A death save is only asked of a hero who is dying: not a dead, stable or conscious one.
     existing = [r for r in _pending_requests(text)
                 if not (r["kind"] == "save" and rolls.is_death_save(r.get("target", "")) and not rules.is_dying(c))]
-    return existing + app_requests(c, changes, existing, turn_ends)
+    pending = campaign_id is not None and death_save_pending(campaign_id, exclude_id)
+    return existing + app_requests(c, changes, existing, turn_ends, death_pending=pending)
 
 
 def resolve_pending(campaign: dict, message_id: int, index: int, rng: random.Random | None = None) -> dict:
@@ -183,19 +192,17 @@ def _turn_since_player(messages: list[dict]) -> list[dict]:
 
 def _declared_state(messages: list[dict], exclude_id: int | None = None) -> dict:
     """What the app already did this turn for the player's declared spell, feature or rest: the duplicates
-    to ignore in the DM's reply (`skip`), the sheet lines not yet shown on a DM reply (`fresh`), and the
-    heal the app rolled (`heal_total`)."""
+    to ignore in the DM's reply (`skip`) and the heal the app rolled (`heal_total`)."""
     turn = _turn_since_player(messages)
     lines = [m for m in turn if m["role"] == "roll" and m["data"].get("declared")]
     replies = [m for m in turn if m["role"] == "dm" and m["id"] != exclude_id]
-    mirrored = {i for m in replies for i in m["data"].get("mirrored", [])}
     ignored_heals = sum(1 for m in replies for c in m["data"].get("changes", []) if c.get("duplicate") and c.get("kind") == "heal")
     skip = [tuple(x) for m in lines for x in m["data"]["declared"].get("skip", [])]
     for _ in range(ignored_heals):  # the app's one heal was already ignored once in an earlier reply
         if ("heal", "once") in skip:
             skip.remove(("heal", "once"))
     heal_total = next((m["data"]["declared"]["heal_total"] for m in lines if m["data"]["declared"].get("heal_total") is not None), None)
-    return {"skip": skip, "fresh": [m for m in lines if m["id"] not in mirrored], "heal_total": heal_total}
+    return {"skip": skip, "heal_total": heal_total}
 
 
 def _apply_sheet_tags(campaign: dict, text: str, exclude_id: int | None = None,
@@ -210,17 +217,13 @@ def _apply_sheet_tags(campaign: dict, text: str, exclude_id: int | None = None,
     messages = db.list_messages(campaign["id"])
     declared_now = _declared_state(messages, exclude_id)
     data: dict = {}
-    mirrored = [dict(c, app=True) for m in declared_now["fresh"] for c in m["data"].get("changes", [])]
-    if mirrored:
-        data["changes"] = mirrored
-        data["mirrored"] = [m["id"] for m in declared_now["fresh"]]
     character = None
     if state.parse_tags(text):
         before = campaign["character"]
         updated, changes = state.apply_tags(text, Character.model_validate(before), declared_now["skip"])
         character = updated.dump()
         db.update_campaign(campaign["id"], {"character": character})
-        data["changes"] = data.get("changes", []) + changes
+        data["changes"] = changes
         data["state_before"] = before
         for ch in changes:
             if ch.get("duplicate") and ch["kind"] == "heal" and declared_now["heal_total"] is not None:
@@ -236,9 +239,6 @@ def _correct_reply(campaign: dict, text: str) -> tuple[str, list[dict], list[str
     messages = db.list_messages(campaign["id"])
     text, notes = dicefix.fix_monster_rolls(text, campaign)
     text, made, more = dicefix.fix_hero_damage(text, campaign, messages, Character.model_validate(campaign["character"]))
-    declared_now = _declared_state(messages)
-    if ("heal", "once") in declared_now["skip"] and declared_now["heal_total"] is not None:
-        text = dicefix.fix_heal_tag(text, declared_now["heal_total"])
     return text, made, notes + more
 
 
@@ -315,7 +315,7 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
             data, character = _apply_sheet_tags(campaign, text, notes=notes)
             dm_rolls_now = [r for r in rolls.parse_tags(text) if r.kind == "roll"]
             data["requests"] = _requests_for(text, character or campaign["character"], data.get("changes", []),
-                                             turn_ends=not dm_rolls_now)
+                                             turn_ends=not dm_rolls_now, campaign_id=campaign_id)
             if not dm_rolls_now:
                 data["requests"] += _rider_requests(campaign, text, made, data["requests"])
             if stats:
@@ -503,6 +503,8 @@ def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, l
         ok, msg, _ = rules.spend_hit_die(c, rng)
         refused = not ok
         text = f"{who}: {msg}"
+    elif action == "use" and rules.cannot_act(c):
+        ok, refused, text = False, True, f"Can't use {name or 'a feature'}: the character is {rules.cannot_act(c)}"
     elif action == "use":
         res = rules.find_resource(c, name)
         change = state._use(c, f"{name} {amount}" if amount > 1 or (res is not None and res.pool) else name)

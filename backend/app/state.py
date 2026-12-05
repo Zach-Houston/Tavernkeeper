@@ -220,6 +220,8 @@ def _cast(c: Character, body: str) -> dict:
             return _refuse("cast", f"Can't cast {spell.name} as a ritual: it isn't a ritual spell")
         return {"kind": "cast", "text": start_concentration(f"Cast {spell.name} as a ritual (no slot)"), "ok": True,
                 "spell": spell.name}
+    if want is not None and want < spell.level:
+        return _refuse("cast", f"Can't cast {spell.name} at {rules.ordinal(want)} level: it is a {rules.ordinal(spell.level)}-level spell")
     level = max(want or spell.level, spell.level)
     if want is not None:
         slot = next((s for s in c.spell_slots if s.level == level and s.remaining > 0), None)

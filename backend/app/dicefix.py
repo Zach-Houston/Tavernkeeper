@@ -8,8 +8,6 @@ app corrects what it can from the bestiary and the rolls already made:
   repeated damage roll for a creature without Multiattack is dropped;
 - a [[damage N]] for the hero uses the total of the monster damage roll made for it (or, when the DM
   skipped the roll after a hit, a roll the app makes from the stat block now);
-- a [[heal N]] that repeats a heal the app already rolled for the hero's spell or feature carries the
-  app's number (state.apply_tags then ignores it).
 
 Every correction returns a note for the DM's next update.
 """
@@ -24,7 +22,6 @@ from .character import Character
 
 _ROLL_TAG_RE = re.compile(r"\[\[\s*roll\b\s*(.*?)\]\]", re.IGNORECASE | re.DOTALL)
 _DAMAGE_TAG_RE = re.compile(r"\[\[\s*damage\b\s*(.*?)\]\]", re.IGNORECASE | re.DOTALL)
-_HEAL_TAG_RE = re.compile(r"(\[\[\s*heal\b\s*)(\d+(?:\.\d+)?)(.*?\]\])", re.IGNORECASE | re.DOTALL)
 _ATTACK_LINE_RE = re.compile(r"([+-]\d+)\b.*?Hit: \d+ \((\d+d\d+(?:\s*[+-]\s*\d+)?)\)")
 
 
@@ -123,6 +120,30 @@ def _hits(roll: dict, hero: Character) -> bool:
     return nat == 20 or (nat != 1 and roll["total"] >= hero.ac)
 
 
+_OTHER_TARGET_RE = re.compile(r"\b(?:vs\.?|against|on|at)\s+(.+)$", re.IGNORECASE)
+
+
+def _damage_on_hero(window: list[dict], hero: Character) -> list[dict]:
+    """The damage rolls in `window` that land on the hero: not damage after an attack that missed, and not
+    damage whose label names another target ("Ogre greatclub damage vs Bram")."""
+    names = {w for w in re.findall(r"[a-z]+", hero.name.lower()) if len(w) > 2} | {"you", "hero"}
+    out: list[dict] = []
+    last_attack_hit: bool | None = None
+    for r in window:
+        label = str(r.get("label", ""))
+        low = label.lower()
+        if "damage" in low:
+            other = _OTHER_TARGET_RE.search(label)
+            if other and not names & set(re.findall(r"[a-z]+", other.group(1).lower())):
+                continue
+            if last_attack_hit is False:
+                continue
+            out.append(r)
+        elif "attack" in low:
+            last_attack_hit = _hits(r, hero)
+    return out
+
+
 def fix_hero_damage(text: str, campaign: dict, messages: list[dict], hero: Character,
                     rng: random.Random | None = None) -> tuple[str, list[dict], list[str]]:
     """Make [[damage N]] for the hero equal the monster damage that was rolled. Returns (text, damage
@@ -131,8 +152,8 @@ def fix_hero_damage(text: str, campaign: dict, messages: list[dict], hero: Chara
     if not tags or any(True for _ in _ROLL_TAG_RE.finditer(text)):
         return text, [], []  # nothing to fix, or the reply still has dice to roll before it can apply damage
     window = [m["data"] for m in _window(messages)]
-    damage_rolls = [r for r in window if "damage" in str(r.get("label", "")).lower()]
     attacks = [r for r in window if "damage" not in str(r.get("label", "")).lower() and "attack" in str(r.get("label", "")).lower()]
+    damage_rolls = _damage_on_hero(window, hero)
     made: list[dict] = []
     totals = [int(r["total"]) for r in damage_rolls]
 
@@ -174,11 +195,6 @@ def fix_hero_damage(text: str, campaign: dict, messages: list[dict], hero: Chara
     if made:
         notes.append("The app rolled the monster's damage from its stat block because your reply skipped the damage roll.")
     return "".join(out), made, notes
-
-
-def fix_heal_tag(text: str, total: int) -> str:
-    """Put the app's rolled total into the DM's first [[heal N]] tag (the app ignores that tag anyway)."""
-    return _HEAL_TAG_RE.sub(lambda m: f"{m.group(1)}{total}{m.group(3)}", text, count=1)
 
 
 _RIDER_SAVE_RE = re.compile(r"DC (\d+) (Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma) sav", re.IGNORECASE)

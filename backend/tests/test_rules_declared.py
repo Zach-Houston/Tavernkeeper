@@ -127,8 +127,8 @@ def test_rules_the_dms_own_cast_tag_for_a_declared_cast_is_ignored(table):
     run(engine.player_turn(cid, "I cast Shield."))
     assert hero(cid).spell_slots[0].remaining == 1  # spent once, not twice
     data = reply_data(cid)
-    kinds = [(c["kind"], c["ok"], bool(c.get("duplicate")), bool(c.get("app"))) for c in data["changes"]]
-    assert ("cast", True, False, True) in kinds and ("cast", False, True, False) in kinds
+    assert [(c["kind"], c["ok"], bool(c.get("duplicate"))) for c in data["changes"]] == [("cast", False, True)]  # only the DM's own tag
+    assert sheet_lines(cid)[0]["data"]["changes"][0]["ok"]  # the app's cast lives on its sheet line
     assert data["requests"] == []
 
 
@@ -159,7 +159,7 @@ def test_rules_cure_wounds_is_rolled_by_the_app_and_a_duplicate_heal_is_ignored(
     h = hero(cid)
     assert h.hp == 9 and h.spell_slots[0].remaining == 1
     dm = last_dm(cid)
-    assert "[[heal 8]]" in dm["content"] and "[[heal 12]]" not in dm["content"]  # the app's number, applied once
+    assert "[[heal 12]]" in dm["content"]  # the DM's text is kept; the app ignored the tag
     assert [c for c in dm["data"]["changes"] if c["kind"] == "heal" and c.get("duplicate")]
     assert any("ignored your [[heal]]" in n for n in dm["data"]["corrections"])
     heal_roll = [m for m in db.list_messages(cid) if m["role"] == "roll" and m["data"].get("label") == "Cure Wounds healing"][0]
@@ -266,7 +266,7 @@ def test_rules_nothing_declared_changes_nothing(table):
     referee_says(mp)
     replies.append("You look around. What do you do?")
     run(engine.player_turn(cid, "I look around."))
-    assert sheet_lines(cid) == [] and "mirrored" not in reply_data(cid)
+    assert sheet_lines(cid) == [] and "changes" not in reply_data(cid)
 
 
 # --- monster damage matches the dice -------------------------------------------------------------------------
@@ -436,3 +436,79 @@ def test_rules_a_ghoul_hit_always_asks_for_its_paralysis_save(game):
     run(engine.run_dm(cid))
     saves = [r for r in last_dm(cid)["data"]["requests"] if r["kind"] == "save"]
     assert [(r["target"], r["dc"]) for r in saves] == [("Constitution", 10)]
+
+
+# --- review fixes ---------------------------------------------------------------------------------------------
+
+def test_rules_agency_rewrite_does_not_heal_twice(table):
+    from app import agency
+    cid, replies, _, mp = table
+    set_hero(cid, cleric(hp=1))
+    referee_says(mp, spell="Cure Wounds")
+    rigged(mp, 5)  # 1d8+3 = 8
+    replies.append("Warmth. [[heal 8]] What do you do?")
+    run(engine.player_turn(cid, "I cast Cure Wounds on myself."))
+    assert hero(cid).hp == 9
+    msg = last_dm(cid)
+    data = agency._redo_sheet(cid, msg, "Warmth, shorter. [[heal 8]] What do you do?")
+    assert hero(cid).hp == 9 and data["changes"][0]["duplicate"]
+
+
+def test_rules_no_second_death_save_while_one_is_pending(game):
+    cid, replies, _ = game
+    set_hero(cid, fighter(hp=0))
+    replies.append("The goblin looms. What do you do?")
+    run(engine.player_turn(cid, "I lie still."))
+    first = last_dm(cid)
+    assert len(first["data"]["requests"]) == 1
+    c = hero(cid)
+    again = engine._requests_for("More.", c, [], True, cid)  # a new reply this turn while the first is unresolved
+    assert again == []
+    first["data"]["requests"][0]["resolved"] = 99
+    db.update_message_data(first["id"], first["data"])
+    assert len(engine._requests_for("More.", c, [], True, cid)) == 1
+
+
+def test_rules_sheet_use_is_refused_for_a_hero_who_cannot_act(game):
+    cid, _, _ = game
+    set_hero(cid, fighter(hp=5, conditions=["Stunned"]))
+    out = engine.sheet_action(db.get_campaign(cid), "use", "Second Wind")
+    assert not out["ok"] and "stunned" in out["text"] and rules.find_resource(hero(cid), "Second Wind").remaining == 1
+    set_hero(cid, fighter(hp=5))
+    assert engine.sheet_action(db.get_campaign(cid), "use", "Second Wind")["ok"]
+
+
+def test_rules_a_spell_cannot_be_cast_below_its_own_level():
+    c = wizard()
+    c.spells.append("Fireball (level 3): x")
+    c.spell_slots[0].remaining = 2
+    _, ch = state.apply_tags("[[cast Fireball at 1st level]]", c)
+    assert ch[0]["refused"] and "3rd-level spell" in ch[0]["text"]
+    _, ch = state.apply_tags("[[cast Magic Missile at 1st level]]", c)
+    assert ch[0]["ok"]
+
+
+def window_of(*rolls_):
+    return [{"role": "roll", "data": {"by": "dm", "roll": {}, **r}} for r in rolls_]
+
+
+def test_rules_only_damage_for_hits_on_the_hero_is_counted():
+    hero_ = fighter()
+    miss = {"label": "Ogre greatclub attack vs AC 18", "total": 9, "natural": 3}
+    hit = {"label": "Ogre greatclub attack vs AC 18", "total": 21, "natural": 15}
+    dmg = lambda n, label="Ogre greatclub damage": {"label": label, "total": n}  # noqa: E731
+    seen = lambda *rs: [r["total"] for r in dicefix._damage_on_hero([m["data"] for m in window_of(*rs)], hero_)]  # noqa: E731
+    assert seen(miss, dmg(9), hit, dmg(12)) == [12]
+    assert seen(hit, dmg(12), dmg(7, "Ogre greatclub damage vs Bram")) == [12]
+    assert seen(hit, dmg(12), dmg(7, f"Ogre greatclub damage vs {hero_.name}")) == [12, 7]
+
+
+def test_rules_damage_tag_ignores_a_missed_attacks_damage_roll(game):
+    cid, replies, _ = game
+    set_hero(cid, fighter(hp=30, max_hp=30))
+    story_ogre_hit(cid, attack_faces=1)  # a miss
+    result = rolls.resolve_dm(rolls.parse_tags("[[roll 2d8+4 | Ogre greatclub damage]]")[0], Scripted(8, 8))
+    db.add_message(cid, "roll", result["summary"], result)
+    replies.append("Rubble. [[damage 3 bludgeoning]] What do you do?")
+    run(engine.run_dm(cid))
+    assert hero(cid).hp == 27  # the DM's 3 stands: the 20 rolled was for a miss

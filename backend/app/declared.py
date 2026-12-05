@@ -142,4 +142,4 @@ def _heal_note(c: Character, heal: dict, roll: dict | None) -> str:
         return f"The app couldn't heal {c.name}: {heal['text']}."
     how = f"rolled {roll['summary'].split(': ', 1)[1]}" if roll else f"{heal['rolled']} points"
     return (f"The app healed {c.name} for {heal['amount']} HP ({how}); now {c.hp}/{c.max_hp}. The healing is already "
-            f"applied: narrate it. A [[heal]] tag for it is ignored (if you write one, use {heal['rolled']}).")
+            f"applied: narrate it. Any [[heal]] for it is ignored.")

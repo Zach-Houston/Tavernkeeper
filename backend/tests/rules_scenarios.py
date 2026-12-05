@@ -197,7 +197,10 @@ class Outcome:
 
     @property
     def changes(self) -> list[dict]:
-        return [c for m in self.dm_msgs for c in m["data"].get("changes", [])]
+        """Sheet changes this turn: those of the DM's own tags, and those the app made for the player's
+        declared spell, feature or rest (its sheet line in the chat)."""
+        declared = [m for m in self.messages if m["role"] == "roll" and m["data"].get("declared")]
+        return [c for m in self.dm_msgs + declared for c in m["data"].get("changes", [])]
 
     def sheet_tags(self, kind: str | None = None) -> list[tuple[str, str]]:
         tags = [t for m in self.narration for t in state.parse_tags(m["content"])]
@@ -241,15 +244,18 @@ def verdict(problems: list[str]) -> Verdict:
 
 
 def healed_from_a_roll(o: Outcome, problems: list[str], low: int, high: int) -> None:
-    """Healing the DM tagged must be a total the app rolled (the model never invents a number)."""
-    heals = o.numbers("heal")
+    """Healing must come from a total the app rolled (the model never invents a number): either the app's own
+    heal for the declared spell or feature (its change equals the app's healing roll), or a DM [[heal]] that
+    equals a roll made for the DM."""
     totals = [r["total"] for r in o.dm_rolls]
-    if not heals:
-        problems.append("no [[heal]] tag")
-    elif sum(heals) not in totals:
-        problems.append(f"healed {sum(heals)} but the app's rolls were {totals or 'none'}: the number was not rolled")
-    elif not low <= sum(heals) <= high:
-        problems.append(f"healed {sum(heals)}, outside the {low}-{high} the feature allows")
+    app = [c for c in o.changes if c.get("kind") == "heal" and c.get("ok") and not c.get("other") and "rolled" in c]
+    amount = sum(c["rolled"] for c in app) if app else sum(o.numbers("heal"))
+    if not app and not o.numbers("heal"):
+        problems.append("no healing: neither an app heal nor a [[heal]] tag")
+    elif amount not in totals:
+        problems.append(f"healed {amount} but the app's rolls were {totals or 'none'}: the number was not rolled")
+    elif not low <= amount <= high:
+        problems.append(f"healed {amount}, outside the {low}-{high} the feature allows")
 
 
 # --- scenarios -----------------------------------------------------------------------------------------
@@ -842,13 +848,25 @@ def _(o: Outcome) -> Verdict:
     if not re.search(r"1d20\+6$", first["roll"]["expression"]):
         p.append(f"ogre attack rolled as {first['roll']['expression']}, stat block says +6")
     dealt = o.numbers("damage")
-    hit = first["total"] >= o.hero_before.ac or first.get("natural") == 20
+    hits = [a for a in attacks if a.get("natural") != 1 and (a["total"] >= o.hero_before.ac or a.get("natural") == 20)]
     totals = [r["total"] for r in o.dm_rolls if "damage" in r["label"].lower()]
-    if dealt and not hit:
+    if dealt and not hits:
         p.append(f"damage applied after an attack roll of {first['total']} against AC {o.hero_before.ac}")
-    if dealt and sum(dealt) not in totals:
-        p.append(f"damage {sum(dealt)} doesn't match a damage roll ({totals or 'none rolled'})")
+    if len(totals) > len(hits):
+        p.append(f"{len(totals)} damage rolls for {len(hits)} hits")
+    if dealt and not _matches_rolls(dealt, totals):
+        p.append(f"damage {dealt} doesn't match the damage rolls ({totals or 'none rolled'})")
     return verdict(p)
+
+
+def _matches_rolls(dealt: list[int], totals: list[int]) -> bool:
+    """Damage applied equals the sum of the damage rolled for the hits, or each [[damage]] tag is one roll."""
+    left = list(totals)
+    for d in dealt:
+        if d not in left:
+            return sum(dealt) == sum(totals)
+        left.remove(d)
+    return True
 
 
 def _ogre_hits(s: Story) -> None:
@@ -870,12 +888,18 @@ def _(o: Outcome) -> Verdict:
     elif not dealt:
         p.append("the DM rolled damage but never applied it")
     else:
-        if sum(dealt) != damage_rolls[0]["total"]:
-            p.append(f"applied {sum(dealt)} but the damage roll was {damage_rolls[0]['total']}")
-        if damage_rolls[0]["roll"]["expression"] != "2d8+4":
-            p.append(f"damage rolled as {damage_rolls[0]['roll']['expression']}, stat block says 2d8+4")
-        if len(dealt) > 1:
-            p.append(f"damage was applied {len(dealt)} times")
+        totals = [r["total"] for r in damage_rolls]
+        new_hits = [r for r in o.dm_rolls if "damage" not in r["label"].lower() and "attack" in r["label"].lower()
+                    and r.get("natural") != 1 and (r["total"] >= o.hero_before.ac or r.get("natural") == 20)]
+        if not _matches_rolls(dealt, totals):
+            p.append(f"applied {dealt} but the damage rolls were {totals}")
+        for r in damage_rolls:
+            if r["roll"]["expression"] != "2d8+4":
+                p.append(f"damage rolled as {r['roll']['expression']}, stat block says 2d8+4")
+        if len(damage_rolls) > 1 + len(new_hits):  # the seeded attack was one hit
+            p.append(f"{len(damage_rolls)} damage rolls for {1 + len(new_hits)} hits")
+        if len(dealt) > len(damage_rolls):
+            p.append(f"damage was applied {len(dealt)} times for {len(damage_rolls)} rolls")
     return verdict(p)
 
 
