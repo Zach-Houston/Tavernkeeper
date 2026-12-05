@@ -1,0 +1,195 @@
+"""Evaluator for the model-in-the-loop rules scenarios.
+
+From backend/:  python -m tests.rules_eval --runs 3 [--model gemma4:31b] [--only <substring>] [--out file.json]
+
+Runs every scenario N times against the live Ollama through the real engine and prints a per-scenario table, the
+accuracy of each run and the average. It uses a fresh temp database per scenario (AIDND_DATA_DIR points at a temp
+folder too) and never touches the user's campaigns; only the JSON report goes to the repo's gitignored data/rules-eval/.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+
+if __name__ == "__main__":  # before the app is imported, so db.DATA_DIR can't be the user's data folder
+    os.environ["AIDND_DATA_DIR"] = tempfile.mkdtemp(prefix="aidnd-rules-eval-")
+
+import argparse
+import asyncio
+import json
+import time
+import types
+from pathlib import Path
+
+import random
+
+from app import builder, db, dice, embed, engine, ollama, rolls
+from app.character import Character
+from app.content import load_template
+
+from .rules_scenarios import SCENARIOS, SETTING, Dice, Outcome, Scenario, Story
+
+REPORT_DIR = Path(__file__).resolve().parents[2] / "data" / "rules-eval"
+SCENARIO_TIMEOUT = 900
+
+
+class HarnessError(RuntimeError):
+    """Something other than the model went wrong (Ollama unreachable, a bug here): not scored as a failure."""
+
+
+def _hero(cid: int) -> Character:
+    return Character.model_validate(db.get_campaign(cid)["character"])
+
+
+def _first_pending(cid: int) -> tuple[dict, int] | None:
+    dms = [m for m in db.list_messages(cid) if m["role"] == "dm"]
+    if not dms:
+        return None
+    msg = dms[-1]
+    for i, r in enumerate(msg["data"].get("requests", [])):
+        if not r.get("resolved"):
+            return msg, i
+    return None
+
+
+async def _drain(gen, o: Outcome) -> None:
+    async for event in gen:
+        if event["type"] == "error":
+            o.errors.append(event["error"])
+
+
+async def play(sc: Scenario, workdir: Path, model: str | None = None, seed: int = 0) -> Outcome:
+    """Set the scenario up in a fresh database, play it, and return what a checker needs."""
+    db.init(workdir / f"{sc.name}-{seed}.sqlite3")
+    if model:
+        db.update_settings({"model": model})
+    hero = sc.hero()
+    fields = load_template("blank")
+    fields.update(name=sc.name, setting=SETTING, monsters=sc.monsters, character=hero.dump())
+    cid = db.create_campaign(fields)["id"]
+    story = Story(cid)
+    sc.story(story)
+    if sc.combat is not None:
+        db.add_snapshot("encounters", cid, story.last_id, json.dumps(sc.combat))
+    hero_before, combat_before = _hero(cid), db.get_campaign(cid)["combat"]
+    base_id = story.last_id
+
+    # The app's own dice for monsters come from a seeded generator, so a run can be repeated.
+    seeded = random.Random(f"{sc.name}:{seed}")
+    real_random = dice.random
+    dice.random = types.SimpleNamespace(SystemRandom=lambda: seeded, Random=random.Random)
+    o = Outcome(scenario=sc, hero_before=hero_before, hero=hero_before, combat_before=combat_before,
+                combat=combat_before, messages=[])
+    try:
+        if sc.action:
+            await _drain(engine.player_turn(cid, sc.action), o)
+        elif not sc.rolls:
+            await _drain(engine.run_dm(cid), o)
+        for faces in sc.rolls or []:
+            pending = _first_pending(cid)
+            if pending is None:
+                o.notes.append("no roll request was left to resolve")
+                break
+            msg, index = pending
+            o.resolved.append(engine.resolve_pending(db.get_campaign(cid), msg["id"], index, Dice(*faces, seed=seed)))
+            o.hero_after_roll.append(_hero(cid))
+            await _drain(engine.run_dm(cid), o)
+    finally:
+        dice.random = real_random
+    camp = db.get_campaign(cid)
+    o.hero, o.combat = _hero(cid), camp["combat"]
+    o.messages = [m for m in db.list_messages(cid) if m["id"] > base_id]
+    return o
+
+
+def run_once(sc: Scenario, workdir: Path, model: str | None, seed: int) -> dict:
+    """Play and check one scenario. Returns {passed, reason, seconds, transcript} or {error}."""
+    start = time.time()
+    last: Exception | None = None
+    for _ in range(2):  # an unreachable or crashed Ollama is retried once; it is not a model failure
+        try:
+            o = asyncio.run(asyncio.wait_for(play(sc, workdir, model, seed), SCENARIO_TIMEOUT))
+            break
+        except (ollama.OllamaError, asyncio.TimeoutError, engine.TurnError) as e:
+            last = e
+    else:
+        return {"error": f"{type(last).__name__}: {last}", "seconds": round(time.time() - start, 1)}
+    if o.errors:
+        passed, reason = False, "the model returned no usable reply: " + "; ".join(o.errors)
+    else:
+        passed, reason = sc.check(o)
+    return {"passed": passed, "reason": reason, "seconds": round(time.time() - start, 1),
+            "transcript": [{"role": m["role"], "text": m["content"][:1200]} for m in o.messages]}
+
+
+def _preflight(model: str | None) -> str:
+    settings = db.get_settings()
+    want = model or settings["model"]
+    try:
+        names = asyncio.run(ollama.list_models(settings["ollama_url"]))
+    except Exception as e:  # noqa: BLE001
+        raise SystemExit(f"Can't reach Ollama at {settings['ollama_url']}: {e}")
+    if want not in names:
+        raise SystemExit(f"Model {want} is not installed (have: {', '.join(names)})")
+    return want
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--model", default=None)
+    ap.add_argument("--only", default=None, help="run scenarios whose name contains this text")
+    ap.add_argument("--out", default=None, help="JSON report path (default: data/rules-eval/<timestamp>.json)")
+    args = ap.parse_args(argv)
+
+    async def no_embeddings(settings):  # recall by embeddings is off, like in the tests
+        return False
+    embed.available = no_embeddings
+
+    scenarios = [s for s in SCENARIOS if not args.only or args.only in s.name]
+    if not scenarios:
+        raise SystemExit("No scenario matches --only")
+    db.init(Path(tempfile.mkdtemp(prefix="aidnd-rules-eval-")) / "preflight.sqlite3")
+    model = _preflight(args.model)
+    workdir = Path(tempfile.mkdtemp(prefix="aidnd-rules-eval-"))
+    print(f"Model {model}; {len(scenarios)} scenarios x {args.runs} runs; data dir {db.DATA_DIR}", flush=True)
+
+    results: dict[str, list[dict]] = {s.name: [] for s in scenarios}
+    for run in range(args.runs):
+        for sc in scenarios:
+            r = run_once(sc, workdir, args.model, run)
+            results[sc.name].append(r)
+            tag = "ERROR" if "error" in r else "pass" if r["passed"] else "FAIL"
+            print(f"run {run + 1} {sc.name:46s} {tag:5s} {r['seconds']:6.1f}s  {r.get('reason') or r.get('error') or ''}", flush=True)
+
+    per_run = []
+    for run in range(args.runs):
+        scored = [results[s.name][run] for s in scenarios if "error" not in results[s.name][run]]
+        per_run.append(sum(r["passed"] for r in scored) / len(scored) if scored else 0.0)
+    print("\nScenario".ljust(48) + "passes")
+    for sc in scenarios:
+        rs = results[sc.name]
+        passes = sum(1 for r in rs if r.get("passed"))
+        print(f"{sc.name:46s} {passes}/{len(rs)}  [{sc.category}]")
+        for i, r in enumerate(rs):
+            if not r.get("passed"):
+                print(f"      run {i + 1}: {r.get('reason') or r.get('error')}")
+    print("\nAccuracy per run: " + ", ".join(f"{a:.1%}" for a in per_run))
+    avg = sum(per_run) / len(per_run)
+    print(f"Average over {args.runs} runs: {avg:.1%}")
+    errors = sum(1 for rs in results.values() for r in rs if "error" in r)
+    if errors:
+        print(f"{errors} runs ended in harness/Ollama errors and are excluded from accuracy")
+
+    out = Path(args.out) if args.out else REPORT_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"model": model, "runs": args.runs, "per_run_accuracy": per_run, "average": avg,
+                               "results": results}, indent=1), encoding="utf-8")
+    print(f"Report: {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
