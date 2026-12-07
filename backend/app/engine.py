@@ -352,10 +352,10 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
             return
         fresh = db.get_campaign(campaign_id)  # after this reply's [[spawn]] tags, so new monsters are known
         hero = Character.model_validate(fresh["character"])
-        for req in dm_rolls:
+        for req in dicefix.attacks_first(dm_rolls, fresh):
             crit_req = dicefix.crit_request(req, fresh, db.list_messages(campaign_id), hero)
             result = rolls.resolve_dm(crit_req)
-            if crit_req.expression != req.expression:
+            if crit_req is not req:
                 result["crit_damage"] = True  # not "crit": that key means a natural-20 attack roll
                 result["summary"] += " (critical hit: damage dice doubled)"
             yield {"type": "message", "message": db.add_message(campaign_id, "roll", result["summary"], result)}

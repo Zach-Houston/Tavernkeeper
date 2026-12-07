@@ -62,6 +62,71 @@ def _has_multiattack(monster: dict) -> bool:
     return any(a["name"].lower() == "multiattack" for a in monster.get("actions", []))
 
 
+def _canon(expr: str) -> tuple | None:
+    """The dice of `expr` as a comparable value, whatever the order, case or spacing ("3 + 1D12" == "1d12+3")."""
+    try:
+        terms = dice.parse(expr)
+    except dice.DiceError:
+        return None
+    parts = sorted((t.sign, t.count, t.sides, t.keep or "", t.keep_n or 0) for t in terms if t.is_dice)
+    return tuple(parts), sum(t.sign * t.constant for t in terms if not t.is_dice)
+
+
+_NOT_AN_ATTACK_RE = re.compile(r"\b(?:save|saving|check|initiative|death)\b", re.IGNORECASE)
+_HIT_WORD_RE = re.compile(r"\b(?:hit|hits|strike|strikes|swing|swings|slash|slashes|damage|dmg)\b", re.IGNORECASE)
+
+
+def classify(expr: str, label: str, campaign: dict) -> tuple[str, dict, dict, int, str] | None:
+    """(role, monster, action, attack bonus, stat-block damage dice) for a monster roll, or None when it isn't
+    one. role is "attack" or "damage". The creature comes from the label; the action from the label or, when
+    the label only says "Orc hits", from the dice (the action whose damage dice the roll has, doubled or not,
+    in any order or spacing) or the creature's only attack. A label needn't say "damage" or "attack"."""
+    if _NOT_AN_ATTACK_RE.search(label):
+        return None
+    monster = _find_monster(label, campaign)
+    if monster is None:
+        return None
+    words = f" {_norm(label)} "
+    actions = [(a, m) for a in monster.get("actions", []) if (m := _ATTACK_LINE_RE.search(a["text"]))]
+    named = [(a, m) for a, m in actions if f" {_norm(a['name'])} " in words]
+    got = _canon(expr)
+    is_d20 = bool(got) and len(got[0]) == 1 and got[0][0][2] == 20
+    if named:
+        pick = named[0]
+    elif is_d20 or not got:
+        if len(actions) != 1 or not (_HIT_WORD_RE.search(label) or "attack" in label.lower()):
+            return None
+        pick = actions[0]
+    else:
+        match = [(a, m) for a, m in actions if got in (_canon(m.group(2)), _canon(dice.double_dice(m.group(2))))]
+        pick = match[0] if len(match) == 1 else (actions[0] if len(actions) == 1 else None)
+        if pick is None or not (match or _HIT_WORD_RE.search(label)):
+            return None
+    action, m = pick
+    low = label.lower()
+    role = "damage" if "damage" in low or (not is_d20 and "attack" not in low) else "attack"
+    return role, monster, action, int(m.group(1)), re.sub(r"\s+", "", m.group(2))
+
+
+def _with_words(label: str, *words: str) -> str:
+    """`label` with each of `words` added (before a "vs <target>" clause) unless it already has them."""
+    have = f" {_norm(label)} "
+    extra = " ".join(w for w in words if f" {_norm(w)} " not in have)
+    if not extra:
+        return label
+    m = re.search(r"\s+(?:vs\.?|against|at|on)\s", label, re.IGNORECASE)
+    return f"{label[:m.start()]} {extra}{label[m.start():]}" if m else f"{label} {extra}"
+
+
+def attacks_first(requests: list, campaign: dict) -> list:
+    """`requests` with the monster attack rolls ahead of the monster damage rolls (each group in its own order),
+    so a damage roll the DM wrote before its attack is still rolled after it and can see a natural 20."""
+    def rank(req) -> int:
+        c = classify(req.expression, req.label or "", campaign) if req.kind == "roll" else None
+        return 1 if c and c[0] == "damage" else 0
+    return sorted(requests, key=rank)
+
+
 def _tag_label(tag: str) -> tuple[str, str]:
     expr, _, label = _ROLL_TAG_RE.match(tag).group(1).partition("|")
     return expr.strip(), label.strip()
@@ -76,28 +141,23 @@ def fix_monster_rolls(text: str, campaign: dict) -> tuple[str, list[str]]:
     def fix(m: re.Match) -> str:
         tag = m.group(0)
         expr, label = _tag_label(tag)
-        low = label.lower()
-        if "damage" not in low and "attack" not in low:
+        found = classify(expr, label, campaign)
+        if found is None:
             return tag
-        block = stat_block_attack(label, campaign)
-        if block is None:
-            return tag
-        monster, action, bonus, dmg = block
-        want = dice.normalize(dmg) if "damage" in low else dice.normalize(f"1d20{bonus:+d}")
-        key = f"{want}|{label.lower()}"
-        if "damage" in low and key in seen and not _has_multiattack(monster):
+        role, monster, action, bonus, dmg = found
+        want = dice.normalize(dmg) if role == "damage" else dice.normalize(f"1d20{bonus:+d}")
+        new_label = _with_words(label, action["name"], role)  # so the chat and the pairing can read the roll
+        key = f"{want}|{new_label.lower()}"
+        if role == "damage" and key in seen and not _has_multiattack(monster):
             notes.append(f"The app dropped a repeated {monster['name']} {action['name']} damage roll: one hit means one damage roll.")
             return ""
         seen.add(key)
-        try:
-            same = dice.normalize(expr) == want
-        except dice.DiceError:
-            same = False
-        if same:
+        same = dice.normalize(expr) == want
+        if same and new_label == label:
             return tag
-        notes.append(f"The app rolled {monster['name']}'s {action['name']} {'damage' if 'damage' in low else 'attack'} as "
-                     f"{want} (its stat block), not {expr}.")
-        return f"[[roll {want} | {label}]]"
+        if not same:
+            notes.append(f"The app rolled {monster['name']}'s {action['name']} {role} as {want} (its stat block), not {expr}.")
+        return f"[[roll {want} | {new_label}]]"
 
     return _ROLL_TAG_RE.sub(fix, text), notes
 
@@ -163,49 +223,46 @@ def crit_request(req: rolls.RollRequest, campaign: dict, messages: list[dict], h
     """The monster damage roll `req`, with its dice doubled when the attack it belongs to was a natural 20 on
     the hero (SRD 5.1: roll all the damage dice twice, add the modifier once). Attack and damage rolls are
     paired in the order they were rolled since the hero last acted: a damage roll takes the oldest unpaired
-    attack of the same creature and action that hit the hero. `messages` are the chat messages so far."""
+    attack of the same creature and action that hit the hero (an attack written later in the same reply is
+    rolled first: see attacks_first). Creature and action come from the label and the stat block, so a label
+    without "damage", or dice in another order or already doubled, still pair. `messages` are the chat messages so far."""
     label = req.label or ""
-    if "damage" not in label.lower():
-        return req
-    block = stat_block_attack(label, campaign)
-    if block is None:
-        return req
-    try:
-        if dice.normalize(req.expression) != dice.normalize(block[3]):
-            return req  # not the stat-block dice (an unknown action or a deliberate change): leave it
-    except dice.DiceError:
+    block = classify(req.expression, label, campaign)
+    if block is None or block[0] != "damage":
         return req
     names = _hero_names(hero)
 
     def aimed_elsewhere(text: str) -> bool:
         return _aimed_elsewhere(text, names)
 
-    def key(text: str) -> tuple[str, str] | None:
-        b = stat_block_attack(text, campaign)
-        return (b[0]["name"], b[1]["name"]) if b else None
+    def key(roll: dict) -> tuple[str, str] | None:
+        b = classify(str((roll.get("roll") or {}).get("expression", "")), str(roll.get("label", "")), campaign)
+        return (b[1]["name"], b[2]["name"]) if b else None
 
-    mine = key(label)
+    mine = (block[1]["name"], block[2]["name"])
     pending: list[dict] = []  # attacks that hit the hero and have no damage roll yet
     for m in _window(messages):
         r = m["data"]
         text = str(r.get("label", ""))
-        low = text.lower()
-        if "damage" in low:
+        found = classify(str((r.get("roll") or {}).get("expression", "")), text, campaign)
+        if found is None:
+            continue
+        if found[0] == "damage":
             if aimed_elsewhere(text):
                 continue
-            k = key(text)
-            idx = next((i for i, a in enumerate(pending) if key(str(a["label"])) == k), None)
+            k = (found[1]["name"], found[2]["name"])
+            idx = next((i for i, a in enumerate(pending) if key(a) == k), None)
             if idx is not None:
                 pending.pop(idx)
-        elif "attack" in low and not aimed_elsewhere(text) and _hits(r, hero):
+        elif not aimed_elsewhere(text) and _hits(r, hero):
             pending.append(r)
     if aimed_elsewhere(label):
         return req
-    mate = next((a for a in pending if key(str(a["label"])) == mine), None)
+    mate = next((a for a in pending if key(a) == mine), None)
     if mate is None or mate.get("natural") != 20:
         return req
-    return rolls.RollRequest(kind=req.kind, raw=req.raw, expression=dice.normalize(dice.double_dice(req.expression)),
-                             label=label)
+    return rolls.RollRequest(kind=req.kind, raw=req.raw, expression=dice.normalize(dice.double_dice(block[4])),
+                             label=label)  # the stat-block dice doubled, even if the DM wrote them doubled already
 
 
 def fix_hero_damage(text: str, campaign: dict, messages: list[dict], hero: Character,
