@@ -1,0 +1,2615 @@
+{
+ "license": "SRD 5.1 (CC BY 4.0), condensed in our own words.",
+ "tables": {
+  "ability_cap": 20
+ },
+ "classes": {
+  "barbarian": {
+   "name": "Barbarian",
+   "asi_levels": [
+    4,
+    8,
+    12,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Rage",
+     "level": 1,
+     "summary": "bonus action; advantage on Strength checks and saves, +{dmg} melee damage, resistance to bludgeoning, piercing and slashing damage; lasts 1 minute",
+     "scale": {
+      "v": {
+       "1": "2 per long rest",
+       "3": "3 per long rest",
+       "6": "4 per long rest",
+       "12": "5 per long rest",
+       "17": "6 per long rest",
+       "20": "unlimited"
+      },
+      "dmg": {
+       "1": 2,
+       "9": 3,
+       "16": 4
+      }
+     }
+    },
+    {
+     "name": "Unarmored Defense",
+     "level": 1,
+     "summary": "without armor, AC is 10 + Dexterity modifier + Constitution modifier"
+    },
+    {
+     "name": "Reckless Attack",
+     "level": 2,
+     "summary": "attack with advantage on your first attack of the turn, but attacks against you have advantage until your next turn"
+    },
+    {
+     "name": "Danger Sense",
+     "level": 2,
+     "summary": "advantage on Dexterity saves against effects you can see, unless blinded, deafened or incapacitated"
+    },
+    {
+     "name": "Extra Attack",
+     "level": 5,
+     "summary": "attack twice when you take the Attack action",
+     "scale": {
+      "v": {
+       "5": "2 attacks"
+      }
+     }
+    },
+    {
+     "name": "Fast Movement",
+     "level": 5,
+     "summary": "+10 ft. speed while not wearing heavy armor"
+    },
+    {
+     "name": "Feral Instinct",
+     "level": 7,
+     "summary": "advantage on initiative; if surprised, you can act normally by raging first"
+    },
+    {
+     "name": "Brutal Critical",
+     "level": 9,
+     "summary": "roll extra weapon damage dice on a critical hit with a melee attack",
+     "scale": {
+      "v": {
+       "9": "1 extra die",
+       "13": "2 extra dice",
+       "17": "3 extra dice"
+      }
+     }
+    },
+    {
+     "name": "Relentless Rage",
+     "level": 11,
+     "summary": "when raging and dropped to 0 hit points, make a DC 10 Constitution save to drop to 1 hit point instead (DC rises by 5 each time until a rest)"
+    },
+    {
+     "name": "Persistent Rage",
+     "level": 15,
+     "summary": "your rage only ends early if you fall unconscious or choose to end it"
+    },
+    {
+     "name": "Indomitable Might",
+     "level": 18,
+     "summary": "if a Strength check or save total is lower than your Strength score, use the score instead"
+    },
+    {
+     "name": "Primal Champion",
+     "level": 20,
+     "summary": "your Strength and Constitution scores each increase by 4, to a maximum of 24"
+    }
+   ],
+   "subclass": {
+    "name": "Path of the Berserker",
+    "key": "Berserker",
+    "line": "Primal Path",
+    "level": 3,
+    "intro": "you channel your rage into raw violence",
+    "features": [
+     {
+      "name": "Frenzy",
+      "level": 3,
+      "summary": "while raging, make one melee weapon attack as a bonus action each turn; you gain 1 level of exhaustion when the rage ends"
+     },
+     {
+      "name": "Mindless Rage",
+      "level": 6,
+      "summary": "while raging, you can't be charmed or frightened (and any such effect is suspended)"
+     },
+     {
+      "name": "Intimidating Presence",
+      "level": 10,
+      "summary": "action: frighten a creature within 30 ft. that can see you (Wisdom save, DC 8 + proficiency + Charisma modifier)"
+     },
+     {
+      "name": "Retaliation",
+      "level": 14,
+      "summary": "when a creature within 5 ft. damages you, use your reaction to make a melee weapon attack against it"
+     }
+    ],
+    "spells": {}
+   },
+   "spellcasting": null,
+   "choices": []
+  },
+  "bard": {
+   "name": "Bard",
+   "asi_levels": [
+    4,
+    8,
+    12,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Bardic Inspiration",
+     "level": 1,
+     "summary": "bonus action, give a creature a {die} to add to one ability check, attack roll or saving throw",
+     "scale": {
+      "v": {
+       "1": "d6, Charisma modifier uses per long rest",
+       "5": "d8, Charisma modifier uses per short or long rest",
+       "10": "d10, Charisma modifier uses per short or long rest",
+       "15": "d12, Charisma modifier uses per short or long rest"
+      },
+      "die": {
+       "1": "d6",
+       "5": "d8",
+       "10": "d10",
+       "15": "d12"
+      }
+     }
+    },
+    {
+     "name": "Jack of All Trades",
+     "level": 2,
+     "summary": "add half your proficiency bonus (rounded down) to ability checks you aren't proficient in"
+    },
+    {
+     "name": "Song of Rest",
+     "level": 2,
+     "summary": "when allies spend Hit Dice during a short rest, they regain extra hit points",
+     "scale": {
+      "v": {
+       "2": "d6",
+       "9": "d8",
+       "13": "d10",
+       "17": "d12"
+      }
+     }
+    },
+    {
+     "name": "Expertise",
+     "level": 3,
+     "summary": "double proficiency bonus for {n} of your proficient skills",
+     "scale": {
+      "n": {
+       "3": "two",
+       "10": "four"
+      }
+     }
+    },
+    {
+     "name": "Font of Inspiration",
+     "level": 5,
+     "summary": "you regain all uses of Bardic Inspiration on a short or long rest"
+    },
+    {
+     "name": "Countercharm",
+     "level": 6,
+     "summary": "action: until the end of your next turn, you and friendly creatures within 30 ft. have advantage on saves against being frightened or charmed"
+    },
+    {
+     "name": "Magical Secrets",
+     "level": 10,
+     "summary": "learn spells from any class's list; they count as bard spells",
+     "scale": {
+      "v": {
+       "10": "2 spells",
+       "14": "4 spells",
+       "18": "6 spells"
+      }
+     }
+    },
+    {
+     "name": "Superior Inspiration",
+     "level": 20,
+     "summary": "when you roll initiative with no Bardic Inspiration uses left, regain one"
+    }
+   ],
+   "subclass": {
+    "name": "College of Lore",
+    "key": "Lore",
+    "line": "Bard College",
+    "level": 3,
+    "intro": "you collect knowledge and a sharp tongue",
+    "features": [
+     {
+      "name": "Bonus Proficiencies",
+      "level": 3,
+      "summary": "gain proficiency in three skills of your choice"
+     },
+     {
+      "name": "Cutting Words",
+      "level": 3,
+      "summary": "reaction: spend a Bardic Inspiration die to subtract it from a creature's attack roll, ability check or damage roll"
+     },
+     {
+      "name": "Additional Magical Secrets",
+      "level": 6,
+      "summary": "learn two spells from any class's list; they count as bard spells"
+     },
+     {
+      "name": "Peerless Skill",
+      "level": 14,
+      "summary": "when you make an ability check, spend a Bardic Inspiration die and add it to the roll"
+     }
+    ],
+    "spells": {}
+   },
+   "spellcasting": {
+    "ability": "charisma",
+    "kind": "full",
+    "cantrips": [
+     2,
+     2,
+     2,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4
+    ],
+    "spells_known": [
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     14,
+     15,
+     15,
+     16,
+     18,
+     19,
+     19,
+     20,
+     22,
+     22,
+     22
+    ],
+    "prepared": null,
+    "max_spell_level": [
+     1,
+     1,
+     2,
+     2,
+     3,
+     3,
+     4,
+     4,
+     5,
+     5,
+     6,
+     6,
+     7,
+     7,
+     8,
+     8,
+     9,
+     9,
+     9,
+     9
+    ]
+   },
+   "choices": [
+    {
+     "kind": "expertise",
+     "level": 3,
+     "count": 2
+    },
+    {
+     "kind": "expertise",
+     "level": 10,
+     "count": 2
+    },
+    {
+     "kind": "magical_secrets",
+     "level": 10,
+     "count": 2
+    },
+    {
+     "kind": "magical_secrets",
+     "level": 14,
+     "count": 2
+    },
+    {
+     "kind": "magical_secrets",
+     "level": 18,
+     "count": 2
+    },
+    {
+     "kind": "bonus_skills",
+     "level": 3,
+     "count": 3,
+     "source": "subclass"
+    },
+    {
+     "kind": "magical_secrets",
+     "level": 6,
+     "count": 2,
+     "source": "subclass"
+    }
+   ]
+  },
+  "cleric": {
+   "name": "Cleric",
+   "asi_levels": [
+    4,
+    8,
+    12,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Channel Divinity",
+     "level": 2,
+     "summary": "channel divine energy to fuel an effect from your domain or to turn undead",
+     "scale": {
+      "v": {
+       "2": "1 per short or long rest",
+       "6": "2 per short or long rest",
+       "18": "3 per short or long rest"
+      }
+     }
+    },
+    {
+     "name": "Turn Undead",
+     "level": 2,
+     "summary": "action: undead within 30 ft. that can see or hear you make a Wisdom save or are turned for 1 minute"
+    },
+    {
+     "name": "Destroy Undead",
+     "level": 5,
+     "summary": "undead of low enough challenge rating that fail their save against Turn Undead are destroyed",
+     "scale": {
+      "v": {
+       "5": "CR 1/2 or lower",
+       "8": "CR 1 or lower",
+       "11": "CR 2 or lower",
+       "14": "CR 3 or lower",
+       "17": "CR 4 or lower"
+      }
+     }
+    },
+    {
+     "name": "Divine Intervention",
+     "level": 10,
+     "summary": "action: ask your deity for aid, roll d100 and succeed if it is at or below your cleric level; on success it can't be used for 7 days, on failure you can try again after a long rest"
+    }
+   ],
+   "subclass": {
+    "name": "Life Domain",
+    "key": "Life",
+    "line": "Divine Domain",
+    "level": 1,
+    "intro": "proficiency with heavy armor; Bless and Cure Wounds are always prepared",
+    "features": [
+     {
+      "name": "Disciple of Life",
+      "level": 1,
+      "summary": "healing spells of 1st level or higher restore an extra 2 + the spell's level hit points"
+     },
+     {
+      "name": "Preserve Life",
+      "level": 2,
+      "summary": "Channel Divinity option: action, restore hit points up to 5 x your cleric level, divided among creatures within 30 ft. (none above half their maximum)"
+     },
+     {
+      "name": "Blessed Healer",
+      "level": 6,
+      "summary": "when you heal another creature with a spell of 1st level or higher, you regain 2 + the spell's level hit points"
+     },
+     {
+      "name": "Divine Strike",
+      "level": 8,
+      "summary": "once per turn, a weapon hit deals extra radiant damage",
+      "scale": {
+       "v": {
+        "8": "1d8",
+        "14": "2d8"
+       }
+      }
+     },
+     {
+      "name": "Supreme Healing",
+      "level": 17,
+      "summary": "when you would roll dice to restore hit points with a spell, use the maximum number instead"
+     }
+    ],
+    "spells": {
+     "1": [
+      "bless",
+      "cure-wounds"
+     ],
+     "3": [
+      "lesser-restoration",
+      "spiritual-weapon"
+     ],
+     "5": [
+      "beacon-of-hope",
+      "revivify"
+     ],
+     "7": [
+      "death-ward",
+      "guardian-of-faith"
+     ],
+     "9": [
+      "mass-cure-wounds",
+      "raise-dead"
+     ]
+    }
+   },
+   "spellcasting": {
+    "ability": "wisdom",
+    "kind": "full",
+    "cantrips": [
+     3,
+     3,
+     3,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5
+    ],
+    "spells_known": null,
+    "prepared": "level",
+    "max_spell_level": [
+     1,
+     1,
+     2,
+     2,
+     3,
+     3,
+     4,
+     4,
+     5,
+     5,
+     6,
+     6,
+     7,
+     7,
+     8,
+     8,
+     9,
+     9,
+     9,
+     9
+    ]
+   },
+   "choices": []
+  },
+  "druid": {
+   "name": "Druid",
+   "asi_levels": [
+    4,
+    8,
+    12,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Druidic",
+     "level": 1,
+     "summary": "you know the secret language of druids"
+    },
+    {
+     "name": "Wild Shape",
+     "level": 2,
+     "summary": "action: take the shape of a beast you've seen; max challenge rating and duration at your level",
+     "scale": {
+      "v": {
+       "2": "CR 1/4, no swimming or flying, 1 hour",
+       "3": "CR 1/4, no swimming or flying, 1 hour",
+       "4": "CR 1/2, no flying, 2 hours",
+       "5": "CR 1/2, no flying, 2 hours",
+       "6": "CR 1/2, no flying, 3 hours",
+       "7": "CR 1/2, no flying, 3 hours",
+       "8": "CR 1, 4 hours",
+       "9": "CR 1, 4 hours",
+       "10": "CR 1, 5 hours",
+       "11": "CR 1, 5 hours",
+       "12": "CR 1, 6 hours",
+       "13": "CR 1, 6 hours",
+       "14": "CR 1, 7 hours",
+       "15": "CR 1, 7 hours",
+       "16": "CR 1, 8 hours",
+       "17": "CR 1, 8 hours",
+       "18": "CR 1, 9 hours",
+       "19": "CR 1, 9 hours",
+       "20": "CR 1, 10 hours"
+      }
+     }
+    },
+    {
+     "name": "Timeless Body",
+     "level": 18,
+     "summary": "for every 10 years that pass, your body ages only 1 year"
+    },
+    {
+     "name": "Beast Spells",
+     "level": 18,
+     "summary": "you can cast druid spells in Wild Shape form (verbal and somatic components only)"
+    },
+    {
+     "name": "Archdruid",
+     "level": 20,
+     "summary": "use Wild Shape an unlimited number of times and ignore verbal and somatic components of druid spells, and material ones without a cost"
+    }
+   ],
+   "subclass": {
+    "name": "Circle of the Land",
+    "key": "Land",
+    "line": "Druid Circle",
+    "level": 2,
+    "intro": "you draw power from a favored terrain",
+    "features": [
+     {
+      "name": "Bonus Cantrip",
+      "level": 2,
+      "summary": "learn one extra druid cantrip"
+     },
+     {
+      "name": "Natural Recovery",
+      "level": 2,
+      "summary": "once per day on a short rest, recover spell slots with combined level up to half your druid level (rounded up), none above 5th"
+     },
+     {
+      "name": "Circle Terrain",
+      "level": 3,
+      "summary": "your chosen terrain grants you circle spells that are always prepared",
+      "choice": true
+     },
+     {
+      "name": "Land's Stride",
+      "level": 6,
+      "summary": "moving through nonmagical difficult terrain costs no extra movement; plants don't hinder you, with advantage on saves against magical ones"
+     },
+     {
+      "name": "Nature's Ward",
+      "level": 10,
+      "summary": "immune to poison and disease, and can't be charmed or frightened by elementals or fey"
+     },
+     {
+      "name": "Nature's Sanctuary",
+      "level": 14,
+      "summary": "beasts and plants must make a Wisdom save to attack you; on a failure they must pick a different target or lose the attack"
+     }
+    ],
+    "spells": {},
+    "terrain_spells": {
+     "arctic": {
+      "3": [
+       "hold-person",
+       "spike-growth"
+      ],
+      "5": [
+       "sleet-storm",
+       "slow"
+      ],
+      "7": [
+       "freedom-of-movement",
+       "ice-storm"
+      ],
+      "9": [
+       "commune-with-nature",
+       "cone-of-cold"
+      ]
+     },
+     "coast": {
+      "3": [
+       "mirror-image",
+       "misty-step"
+      ],
+      "5": [
+       "water-breathing",
+       "water-walking"
+      ],
+      "7": [
+       "control-water",
+       "freedom-of-movement"
+      ],
+      "9": [
+       "conjure-elemental",
+       "scrying"
+      ]
+     },
+     "desert": {
+      "3": [
+       "blur",
+       "silence"
+      ],
+      "5": [
+       "create-food-and-water",
+       "protection-from-energy"
+      ],
+      "7": [
+       "blight",
+       "hallucinatory-terrain"
+      ],
+      "9": [
+       "insect-plague",
+       "wall-of-stone"
+      ]
+     },
+     "forest": {
+      "3": [
+       "barkskin",
+       "spider-climb"
+      ],
+      "5": [
+       "call-lightning",
+       "plant-growth"
+      ],
+      "7": [
+       "divination",
+       "freedom-of-movement"
+      ],
+      "9": [
+       "commune-with-nature",
+       "tree-stride"
+      ]
+     },
+     "grassland": {
+      "3": [
+       "invisibility",
+       "pass-without-trace"
+      ],
+      "5": [
+       "daylight",
+       "haste"
+      ],
+      "7": [
+       "divination",
+       "freedom-of-movement"
+      ],
+      "9": [
+       "dream",
+       "insect-plague"
+      ]
+     },
+     "mountain": {
+      "3": [
+       "spider-climb",
+       "spike-growth"
+      ],
+      "5": [
+       "lightning-bolt",
+       "meld-into-stone"
+      ],
+      "7": [
+       "stone-shape",
+       "stoneskin"
+      ],
+      "9": [
+       "passwall",
+       "wall-of-stone"
+      ]
+     },
+     "swamp": {
+      "3": [
+       "darkness",
+       "melfs-acid-arrow"
+      ],
+      "5": [
+       "water-walking",
+       "stinking-cloud"
+      ],
+      "7": [
+       "freedom-of-movement",
+       "locate-creature"
+      ],
+      "9": [
+       "insect-plague",
+       "scrying"
+      ]
+     }
+    }
+   },
+   "spellcasting": {
+    "ability": "wisdom",
+    "kind": "full",
+    "cantrips": [
+     2,
+     2,
+     2,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4
+    ],
+    "spells_known": null,
+    "prepared": "level",
+    "max_spell_level": [
+     1,
+     1,
+     2,
+     2,
+     3,
+     3,
+     4,
+     4,
+     5,
+     5,
+     6,
+     6,
+     7,
+     7,
+     8,
+     8,
+     9,
+     9,
+     9,
+     9
+    ]
+   },
+   "choices": [
+    {
+     "kind": "circle_terrain",
+     "level": 3,
+     "count": 1,
+     "source": "subclass"
+    }
+   ]
+  },
+  "fighter": {
+   "name": "Fighter",
+   "asi_levels": [
+    4,
+    6,
+    8,
+    12,
+    14,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Fighting Style",
+     "level": 1,
+     "summary": "adopt a fighting style specialty",
+     "choice": true
+    },
+    {
+     "name": "Second Wind",
+     "level": 1,
+     "summary": "bonus action, regain 1d10 + fighter level hit points; once per short or long rest"
+    },
+    {
+     "name": "Action Surge",
+     "level": 2,
+     "summary": "take one additional action on your turn",
+     "scale": {
+      "v": {
+       "2": "1 per short or long rest",
+       "17": "2 per short or long rest (once per turn)"
+      }
+     }
+    },
+    {
+     "name": "Extra Attack",
+     "level": 5,
+     "summary": "attack more than once when you take the Attack action",
+     "scale": {
+      "v": {
+       "5": "2 attacks",
+       "11": "3 attacks",
+       "20": "4 attacks"
+      }
+     }
+    },
+    {
+     "name": "Indomitable",
+     "level": 9,
+     "summary": "reroll a failed saving throw, and you must use the new roll",
+     "scale": {
+      "v": {
+       "9": "1 per long rest",
+       "13": "2 per long rest",
+       "17": "3 per long rest"
+      }
+     }
+    }
+   ],
+   "subclass": {
+    "name": "Champion",
+    "key": "Champion",
+    "line": "Martial Archetype",
+    "level": 3,
+    "intro": "you hone raw physical power",
+    "features": [
+     {
+      "name": "Improved Critical",
+      "level": 3,
+      "summary": "weapon attacks score a critical hit on a roll of 19 or 20"
+     },
+     {
+      "name": "Remarkable Athlete",
+      "level": 7,
+      "summary": "add half your proficiency bonus (rounded up) to Strength, Dexterity and Constitution checks you aren't proficient in; running long jumps go farther"
+     },
+     {
+      "name": "Additional Fighting Style",
+      "level": 10,
+      "summary": "choose a second Fighting Style"
+     },
+     {
+      "name": "Superior Critical",
+      "level": 15,
+      "summary": "weapon attacks score a critical hit on a roll of 18-20"
+     },
+     {
+      "name": "Survivor",
+      "level": 18,
+      "summary": "at the start of each of your turns, regain 5 + Constitution modifier hit points if you have no more than half your hit points (and at least 1)"
+     }
+    ],
+    "spells": {}
+   },
+   "spellcasting": null,
+   "choices": [
+    {
+     "kind": "fighting_style",
+     "level": 1,
+     "count": 1
+    },
+    {
+     "kind": "fighting_style",
+     "level": 10,
+     "count": 1,
+     "source": "subclass"
+    }
+   ]
+  },
+  "monk": {
+   "name": "Monk",
+   "asi_levels": [
+    4,
+    8,
+    12,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Unarmored Defense",
+     "level": 1,
+     "summary": "without armor or shield, AC is 10 + Dexterity modifier + Wisdom modifier"
+    },
+    {
+     "name": "Martial Arts",
+     "level": 1,
+     "summary": "use Dexterity for unarmed strikes and monk weapons, unarmed strikes deal {die}, and you can make one unarmed strike as a bonus action after attacking",
+     "scale": {
+      "die": {
+       "1": "1d4",
+       "5": "1d6",
+       "11": "1d8",
+       "17": "1d10"
+      }
+     }
+    },
+    {
+     "name": "Ki",
+     "level": 2,
+     "summary": "spend ki points on Flurry of Blows, Patient Defense and Step of the Wind; saves use DC 8 + proficiency + Wisdom modifier",
+     "scale": {
+      "v": {
+       "2": "2 points per short or long rest",
+       "3": "3 points per short or long rest",
+       "4": "4 points per short or long rest",
+       "5": "5 points per short or long rest",
+       "6": "6 points per short or long rest",
+       "7": "7 points per short or long rest",
+       "8": "8 points per short or long rest",
+       "9": "9 points per short or long rest",
+       "10": "10 points per short or long rest",
+       "11": "11 points per short or long rest",
+       "12": "12 points per short or long rest",
+       "13": "13 points per short or long rest",
+       "14": "14 points per short or long rest",
+       "15": "15 points per short or long rest",
+       "16": "16 points per short or long rest",
+       "17": "17 points per short or long rest",
+       "18": "18 points per short or long rest",
+       "19": "19 points per short or long rest",
+       "20": "20 points per short or long rest"
+      }
+     }
+    },
+    {
+     "name": "Unarmored Movement",
+     "level": 2,
+     "summary": "bonus to speed while wearing no armor or shield",
+     "scale": {
+      "v": {
+       "2": "+10 ft.",
+       "6": "+15 ft.",
+       "10": "+20 ft.",
+       "14": "+25 ft.",
+       "18": "+30 ft."
+      }
+     }
+    },
+    {
+     "name": "Deflect Missiles",
+     "level": 3,
+     "summary": "reaction: reduce damage from a ranged weapon attack by 1d10 + Dexterity modifier + monk level, and catch and throw it back if reduced to 0"
+    },
+    {
+     "name": "Slow Fall",
+     "level": 4,
+     "summary": "reaction: reduce falling damage by 5 x your monk level"
+    },
+    {
+     "name": "Extra Attack",
+     "level": 5,
+     "summary": "attack twice when you take the Attack action",
+     "scale": {
+      "v": {
+       "5": "2 attacks"
+      }
+     }
+    },
+    {
+     "name": "Stunning Strike",
+     "level": 5,
+     "summary": "spend 1 ki when you hit with a melee weapon attack to force a Constitution save or the target is stunned until the end of your next turn"
+    },
+    {
+     "name": "Ki-Empowered Strikes",
+     "level": 6,
+     "summary": "your unarmed strikes count as magical"
+    },
+    {
+     "name": "Evasion",
+     "level": 7,
+     "summary": "on a Dexterity save for half damage, take none on a success and half on a failure"
+    },
+    {
+     "name": "Stillness of Mind",
+     "level": 7,
+     "summary": "action: end one effect on yourself that is charming or frightening you"
+    },
+    {
+     "name": "Purity of Body",
+     "level": 10,
+     "summary": "immune to disease and poison"
+    },
+    {
+     "name": "Tongue of the Sun and Moon",
+     "level": 13,
+     "summary": "you understand all spoken languages, and any creature that can speak understands you"
+    },
+    {
+     "name": "Diamond Soul",
+     "level": 14,
+     "summary": "proficiency in all saving throws; spend 1 ki to reroll a failed save"
+    },
+    {
+     "name": "Timeless Body",
+     "level": 15,
+     "summary": "you suffer none of the frailty of old age and can't be aged magically"
+    },
+    {
+     "name": "Empty Body",
+     "level": 18,
+     "summary": "spend 4 ki to turn invisible for 1 minute with resistance to all damage but force; 8 ki casts astral projection"
+    },
+    {
+     "name": "Perfect Self",
+     "level": 20,
+     "summary": "when you roll initiative with no ki left, regain 4 ki points"
+    }
+   ],
+   "subclass": {
+    "name": "Way of the Open Hand",
+    "key": "Open Hand",
+    "line": "Monastic Tradition",
+    "level": 3,
+    "intro": "you master unarmed combat techniques",
+    "features": [
+     {
+      "name": "Open Hand Technique",
+      "level": 3,
+      "summary": "when you hit with a Flurry of Blows attack, impose one effect: knock prone (Dexterity save), push 15 ft. (Strength save) or deny reactions"
+     },
+     {
+      "name": "Wholeness of Body",
+      "level": 6,
+      "summary": "action: regain hit points equal to three times your monk level, once per long rest"
+     },
+     {
+      "name": "Tranquility",
+      "level": 11,
+      "summary": "at the end of a long rest, gain the effect of a sanctuary spell until your next long rest"
+     },
+     {
+      "name": "Quivering Palm",
+      "level": 17,
+      "summary": "spend 3 ki on an unarmed hit to start vibrations; later end them for 10d10 necrotic damage (Constitution save) or reduce to 0 hit points"
+     }
+    ],
+    "spells": {}
+   },
+   "spellcasting": null,
+   "choices": []
+  },
+  "paladin": {
+   "name": "Paladin",
+   "asi_levels": [
+    4,
+    8,
+    12,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Divine Sense",
+     "level": 1,
+     "summary": "until the end of your next turn, sense celestials, fiends and undead within 60 ft.",
+     "scale": {
+      "v": {
+       "1": "1 + Charisma modifier per long rest"
+      }
+     }
+    },
+    {
+     "name": "Lay on Hands",
+     "level": 1,
+     "summary": "a pool of 5 hit points per paladin level to heal by touch, or 5 points to cure a disease or poison"
+    },
+    {
+     "name": "Fighting Style",
+     "level": 2,
+     "summary": "adopt a fighting style specialty",
+     "choice": true
+    },
+    {
+     "name": "Divine Smite",
+     "level": 2,
+     "summary": "when you hit with a melee weapon attack, expend a spell slot to deal 2d8 extra radiant damage (+1d8 per slot level above 1st, max 5d8; +1d8 against undead and fiends)"
+    },
+    {
+     "name": "Divine Health",
+     "level": 3,
+     "summary": "you are immune to disease"
+    },
+    {
+     "name": "Extra Attack",
+     "level": 5,
+     "summary": "attack twice when you take the Attack action",
+     "scale": {
+      "v": {
+       "5": "2 attacks"
+      }
+     }
+    },
+    {
+     "name": "Aura of Protection",
+     "level": 6,
+     "summary": "you and friendly creatures within the aura add your Charisma modifier (min +1) to saving throws",
+     "scale": {
+      "v": {
+       "6": "10 ft.",
+       "18": "30 ft."
+      }
+     }
+    },
+    {
+     "name": "Aura of Courage",
+     "level": 10,
+     "summary": "you and friendly creatures within the aura can't be frightened while you are conscious",
+     "scale": {
+      "v": {
+       "10": "10 ft.",
+       "18": "30 ft."
+      }
+     }
+    },
+    {
+     "name": "Improved Divine Smite",
+     "level": 11,
+     "summary": "all your melee weapon hits deal an extra 1d8 radiant damage"
+    },
+    {
+     "name": "Cleansing Touch",
+     "level": 14,
+     "summary": "action: end a spell on yourself or a willing creature you touch, up to your Charisma modifier times per long rest"
+    }
+   ],
+   "subclass": {
+    "name": "Oath of Devotion",
+    "key": "Devotion",
+    "line": "Sacred Oath",
+    "level": 3,
+    "intro": "you uphold honesty, courage, compassion, honor and duty",
+    "features": [
+     {
+      "name": "Channel Divinity",
+      "level": 3,
+      "summary": "Sacred Weapon (add Charisma modifier to attacks for 1 minute, weapon emits light) or Turn the Unholy (fiends and undead within 30 ft. are turned)",
+      "scale": {
+       "v": {
+        "3": "1 per short or long rest"
+       }
+      }
+     },
+     {
+      "name": "Aura of Devotion",
+      "level": 7,
+      "summary": "you and friendly creatures within the aura can't be charmed while you are conscious",
+      "scale": {
+       "v": {
+        "7": "10 ft.",
+        "18": "30 ft."
+       }
+      }
+     },
+     {
+      "name": "Purity of Spirit",
+      "level": 15,
+      "summary": "you are always under the effect of a protection from evil and good spell"
+     },
+     {
+      "name": "Holy Nimbus",
+      "level": 20,
+      "summary": "action: for 1 minute, shed bright light that burns enemies, and you have advantage on saves against fiends' and undead's spells; once per long rest"
+     }
+    ],
+    "spells": {
+     "3": [
+      "protection-from-evil-and-good",
+      "sanctuary"
+     ],
+     "5": [
+      "lesser-restoration",
+      "zone-of-truth"
+     ],
+     "9": [
+      "beacon-of-hope",
+      "dispel-magic"
+     ],
+     "13": [
+      "freedom-of-movement",
+      "guardian-of-faith"
+     ],
+     "17": [
+      "commune",
+      "flame-strike"
+     ]
+    }
+   },
+   "spellcasting": {
+    "ability": "charisma",
+    "kind": "half",
+    "cantrips": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "spells_known": null,
+    "prepared": "half",
+    "max_spell_level": [
+     0,
+     1,
+     1,
+     1,
+     2,
+     2,
+     2,
+     2,
+     3,
+     3,
+     3,
+     3,
+     4,
+     4,
+     4,
+     4,
+     5,
+     5,
+     5,
+     5
+    ]
+   },
+   "choices": [
+    {
+     "kind": "fighting_style",
+     "level": 2,
+     "count": 1
+    }
+   ]
+  },
+  "ranger": {
+   "name": "Ranger",
+   "asi_levels": [
+    4,
+    8,
+    12,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Favored Enemy",
+     "level": 1,
+     "summary": "advantage on Survival checks to track your chosen enemy type and on Intelligence checks to recall information about it",
+     "scale": {
+      "v": {
+       "1": null,
+       "6": "2 types",
+       "14": "3 types"
+      }
+     }
+    },
+    {
+     "name": "Natural Explorer",
+     "level": 1,
+     "summary": "in your favored terrain, difficult terrain doesn't slow your group's travel, you can't get lost by non-magical means, and you stay alert while foraging or navigating",
+     "scale": {
+      "v": {
+       "1": null,
+       "6": "2 terrains",
+       "10": "3 terrains"
+      }
+     }
+    },
+    {
+     "name": "Fighting Style",
+     "level": 2,
+     "summary": "adopt a fighting style specialty",
+     "choice": true
+    },
+    {
+     "name": "Primeval Awareness",
+     "level": 3,
+     "summary": "spend a spell slot to sense whether certain creature types are within 1 mile (6 miles in favored terrain)"
+    },
+    {
+     "name": "Extra Attack",
+     "level": 5,
+     "summary": "attack twice when you take the Attack action",
+     "scale": {
+      "v": {
+       "5": "2 attacks"
+      }
+     }
+    },
+    {
+     "name": "Land's Stride",
+     "level": 8,
+     "summary": "moving through nonmagical difficult terrain costs no extra movement; plants don't hinder you, with advantage on saves against magical ones"
+    },
+    {
+     "name": "Hide in Plain Sight",
+     "level": 10,
+     "summary": "spend 1 minute camouflaging yourself for +10 to Stealth checks while you stay still against a solid surface"
+    },
+    {
+     "name": "Vanish",
+     "level": 14,
+     "summary": "you can Hide as a bonus action and can't be tracked by nonmagical means"
+    },
+    {
+     "name": "Feral Senses",
+     "level": 18,
+     "summary": "no disadvantage when attacking creatures you can't see, and you know where invisible creatures within 30 ft. are"
+    },
+    {
+     "name": "Foe Slayer",
+     "level": 20,
+     "summary": "once per turn, add your Wisdom modifier to an attack or damage roll against a favored enemy"
+    }
+   ],
+   "subclass": {
+    "name": "Hunter",
+    "key": "Hunter",
+    "line": "Ranger Archetype",
+    "level": 3,
+    "intro": "you master techniques for fighting dangerous prey",
+    "features": [
+     {
+      "name": "Hunter's Prey",
+      "level": 3,
+      "summary": "choose Colossus Slayer, Giant Killer or Horde Breaker",
+      "choice": true
+     },
+     {
+      "name": "Defensive Tactics",
+      "level": 7,
+      "summary": "choose Escape the Horde, Multiattack Defense or Steel Will",
+      "choice": true
+     },
+     {
+      "name": "Multiattack",
+      "level": 11,
+      "summary": "choose Volley or Whirlwind Attack",
+      "choice": true
+     },
+     {
+      "name": "Superior Hunter's Defense",
+      "level": 15,
+      "summary": "choose Evasion, Stand Against the Horde or Uncanny Dodge",
+      "choice": true
+     }
+    ],
+    "spells": {}
+   },
+   "spellcasting": {
+    "ability": "wisdom",
+    "kind": "half",
+    "cantrips": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "spells_known": [
+     0,
+     2,
+     3,
+     3,
+     4,
+     4,
+     5,
+     5,
+     6,
+     6,
+     7,
+     7,
+     8,
+     8,
+     9,
+     9,
+     10,
+     10,
+     11,
+     11
+    ],
+    "prepared": null,
+    "max_spell_level": [
+     0,
+     1,
+     1,
+     1,
+     2,
+     2,
+     2,
+     2,
+     3,
+     3,
+     3,
+     3,
+     4,
+     4,
+     4,
+     4,
+     5,
+     5,
+     5,
+     5
+    ]
+   },
+   "choice_lines": [
+    {
+     "name": "Favored enemy",
+     "level": 1
+    },
+    {
+     "name": "Favored terrain",
+     "level": 1
+    }
+   ],
+   "choices": [
+    {
+     "kind": "fighting_style",
+     "level": 2,
+     "count": 1
+    },
+    {
+     "kind": "favored_enemy",
+     "level": 1,
+     "count": 1
+    },
+    {
+     "kind": "favored_enemy",
+     "level": 6,
+     "count": 1
+    },
+    {
+     "kind": "favored_enemy",
+     "level": 14,
+     "count": 1
+    },
+    {
+     "kind": "natural_explorer",
+     "level": 1,
+     "count": 1
+    },
+    {
+     "kind": "natural_explorer",
+     "level": 6,
+     "count": 1
+    },
+    {
+     "kind": "natural_explorer",
+     "level": 10,
+     "count": 1
+    },
+    {
+     "kind": "hunters_prey",
+     "level": 3,
+     "count": 1,
+     "source": "subclass"
+    },
+    {
+     "kind": "defensive_tactics",
+     "level": 7,
+     "count": 1,
+     "source": "subclass"
+    },
+    {
+     "kind": "hunter_multiattack",
+     "level": 11,
+     "count": 1,
+     "source": "subclass"
+    },
+    {
+     "kind": "superior_hunters_defense",
+     "level": 15,
+     "count": 1,
+     "source": "subclass"
+    }
+   ]
+  },
+  "rogue": {
+   "name": "Rogue",
+   "asi_levels": [
+    4,
+    8,
+    10,
+    12,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Expertise",
+     "level": 1,
+     "summary": "double proficiency bonus for {n} of your proficient skills",
+     "scale": {
+      "n": {
+       "1": "two",
+       "6": "four"
+      }
+     }
+    },
+    {
+     "name": "Sneak Attack",
+     "level": 1,
+     "summary": "once per turn, extra {v} damage with a finesse or ranged weapon when you have advantage or an ally is next to the target",
+     "scale": {
+      "v": {
+       "1": "1d6",
+       "3": "2d6",
+       "5": "3d6",
+       "7": "4d6",
+       "9": "5d6",
+       "11": "6d6",
+       "13": "7d6",
+       "15": "8d6",
+       "17": "9d6",
+       "19": "10d6"
+      }
+     }
+    },
+    {
+     "name": "Thieves' Cant",
+     "level": 1,
+     "summary": "a secret mix of slang and signs known to rogues"
+    },
+    {
+     "name": "Cunning Action",
+     "level": 2,
+     "summary": "bonus action to Dash, Disengage or Hide"
+    },
+    {
+     "name": "Uncanny Dodge",
+     "level": 5,
+     "summary": "reaction: halve the damage of an attack from an attacker you can see"
+    },
+    {
+     "name": "Evasion",
+     "level": 7,
+     "summary": "on a Dexterity save for half damage, take none on a success and half on a failure"
+    },
+    {
+     "name": "Reliable Talent",
+     "level": 11,
+     "summary": "treat any d20 roll of 9 or lower as a 10 on ability checks you're proficient in"
+    },
+    {
+     "name": "Blindsense",
+     "level": 14,
+     "summary": "you know where hidden or invisible creatures within 10 ft. are"
+    },
+    {
+     "name": "Slippery Mind",
+     "level": 15,
+     "summary": "proficiency in Wisdom saving throws"
+    },
+    {
+     "name": "Elusive",
+     "level": 18,
+     "summary": "no attack roll has advantage against you unless you're incapacitated"
+    },
+    {
+     "name": "Stroke of Luck",
+     "level": 20,
+     "summary": "turn a missed attack into a hit, or a failed ability check into a 20; once per short or long rest"
+    }
+   ],
+   "subclass": {
+    "name": "Thief",
+    "key": "Thief",
+    "line": "Roguish Archetype",
+    "level": 3,
+    "intro": "you hone your skills in larceny",
+    "features": [
+     {
+      "name": "Fast Hands",
+      "level": 3,
+      "summary": "use Cunning Action to make a Sleight of Hand check, use thieves' tools, or take the Use an Object action"
+     },
+     {
+      "name": "Second-Story Work",
+      "level": 3,
+      "summary": "climbing costs no extra movement, and running jumps go farther by your Dexterity modifier in feet"
+     },
+     {
+      "name": "Supreme Sneak",
+      "level": 9,
+      "summary": "advantage on Stealth checks if you move no more than half your speed"
+     },
+     {
+      "name": "Use Magic Device",
+      "level": 13,
+      "summary": "ignore all class, race and level requirements on using magic items"
+     },
+     {
+      "name": "Thief's Reflexes",
+      "level": 17,
+      "summary": "take two turns in the first round of any combat (second one at initiative minus 10)"
+     }
+    ],
+    "spells": {}
+   },
+   "spellcasting": null,
+   "choices": [
+    {
+     "kind": "expertise",
+     "level": 1,
+     "count": 2
+    },
+    {
+     "kind": "expertise",
+     "level": 6,
+     "count": 2
+    }
+   ]
+  },
+  "sorcerer": {
+   "name": "Sorcerer",
+   "asi_levels": [
+    4,
+    8,
+    12,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Font of Magic",
+     "level": 2,
+     "summary": "sorcery points can be spent on Flexible Casting (trade points and spell slots), or on Metamagic",
+     "scale": {
+      "v": {
+       "2": "2 sorcery points",
+       "3": "3 sorcery points",
+       "4": "4 sorcery points",
+       "5": "5 sorcery points",
+       "6": "6 sorcery points",
+       "7": "7 sorcery points",
+       "8": "8 sorcery points",
+       "9": "9 sorcery points",
+       "10": "10 sorcery points",
+       "11": "11 sorcery points",
+       "12": "12 sorcery points",
+       "13": "13 sorcery points",
+       "14": "14 sorcery points",
+       "15": "15 sorcery points",
+       "16": "16 sorcery points",
+       "17": "17 sorcery points",
+       "18": "18 sorcery points",
+       "19": "19 sorcery points",
+       "20": "20 sorcery points"
+      }
+     }
+    },
+    {
+     "name": "Metamagic",
+     "level": 3,
+     "summary": "twist your spells with chosen Metamagic options",
+     "scale": {
+      "v": {
+       "3": "2 options known",
+       "10": "3 options known",
+       "17": "4 options known"
+      }
+     }
+    },
+    {
+     "name": "Sorcerous Restoration",
+     "level": 20,
+     "summary": "regain 4 sorcery points on a short rest"
+    }
+   ],
+   "subclass": {
+    "name": "Draconic Bloodline",
+    "key": "Draconic Bloodline",
+    "line": "Sorcerous Origin",
+    "level": 1,
+    "intro": "you speak Draconic, and your hit point maximum increases by 1 per sorcerer level",
+    "features": [
+     {
+      "name": "Dragon Ancestor",
+      "level": 1,
+      "summary": "choose a dragon type; it sets your damage type for Draconic features",
+      "choice": true
+     },
+     {
+      "name": "Draconic Resilience",
+      "level": 1,
+      "summary": "without armor, AC is 13 + Dexterity modifier"
+     },
+     {
+      "name": "Elemental Affinity",
+      "level": 6,
+      "summary": "add Charisma modifier to damage of spells of your ancestor's damage type, and spend 1 sorcery point for resistance to it for 1 hour"
+     },
+     {
+      "name": "Dragon Wings",
+      "level": 14,
+      "summary": "bonus action: sprout dragon wings for a flying speed equal to your speed, until dismissed (once per long rest unless you spend 3 sorcery points)"
+     },
+     {
+      "name": "Draconic Presence",
+      "level": 18,
+      "summary": "spend 5 sorcery points: for up to 1 minute, a 60 ft. aura of awe or fear (Wisdom save) charms or frightens creatures"
+     }
+    ],
+    "spells": {}
+   },
+   "spellcasting": {
+    "ability": "charisma",
+    "kind": "full",
+    "cantrips": [
+     4,
+     4,
+     4,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6,
+     6
+    ],
+    "spells_known": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     12,
+     13,
+     13,
+     14,
+     14,
+     15,
+     15,
+     15,
+     15
+    ],
+    "prepared": null,
+    "max_spell_level": [
+     1,
+     1,
+     2,
+     2,
+     3,
+     3,
+     4,
+     4,
+     5,
+     5,
+     6,
+     6,
+     7,
+     7,
+     8,
+     8,
+     9,
+     9,
+     9,
+     9
+    ]
+   },
+   "known_tables": {
+    "metamagic": [
+     0,
+     0,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     2,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     4,
+     4,
+     4,
+     4
+    ]
+   },
+   "choice_lines": [
+    {
+     "name": "Metamagic Option",
+     "level": 3
+    }
+   ],
+   "choices": [
+    {
+     "kind": "dragon_ancestor",
+     "level": 1,
+     "count": 1,
+     "source": "subclass"
+    },
+    {
+     "kind": "metamagic",
+     "level": 3,
+     "count": 2
+    },
+    {
+     "kind": "metamagic",
+     "level": 10,
+     "count": 1
+    },
+    {
+     "kind": "metamagic",
+     "level": 17,
+     "count": 1
+    }
+   ]
+  },
+  "warlock": {
+   "name": "Warlock",
+   "asi_levels": [
+    4,
+    8,
+    12,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Pact Magic",
+     "level": 1,
+     "summary": "your spell slots recover on a short rest"
+    },
+    {
+     "name": "Eldritch Invocations",
+     "level": 2,
+     "summary": "fragments of forbidden knowledge that grant lasting magical abilities",
+     "scale": {
+      "v": {
+       "2": "2 known",
+       "5": "3 known",
+       "7": "4 known",
+       "9": "5 known",
+       "12": "6 known",
+       "15": "7 known",
+       "18": "8 known"
+      }
+     }
+    },
+    {
+     "name": "Pact Boon",
+     "level": 3,
+     "summary": "your patron grants a boon: Pact of the Chain, Blade or Tome",
+     "choice": true
+    },
+    {
+     "name": "Mystic Arcanum",
+     "level": 11,
+     "summary": "once per long rest, cast one chosen spell of each listed level without a slot",
+     "scale": {
+      "v": {
+       "11": "6th-level spell",
+       "13": "6th- and 7th-level spells",
+       "15": "6th- to 8th-level spells",
+       "17": "6th- to 9th-level spells"
+      }
+     }
+    },
+    {
+     "name": "Eldritch Master",
+     "level": 20,
+     "summary": "spend 1 minute to regain all your Pact Magic spell slots, once per long rest"
+    }
+   ],
+   "subclass": {
+    "name": "The Fiend",
+    "key": "the Fiend",
+    "line": "Otherworldly Patron",
+    "level": 1,
+    "intro": "when you reduce a hostile creature to 0 hit points, gain temporary hit points equal to your Charisma modifier + warlock level",
+    "features": [
+     {
+      "name": "Dark One's Own Luck",
+      "level": 6,
+      "summary": "add 1d10 to an ability check or saving throw; once per short or long rest"
+     },
+     {
+      "name": "Fiendish Resilience",
+      "level": 10,
+      "summary": "after a rest, choose one damage type to resist (not magical or silvered weapon damage)"
+     },
+     {
+      "name": "Hurl Through Hell",
+      "level": 14,
+      "summary": "when you hit with an attack, send the target through the lower planes until the end of your next turn, for 10d10 psychic damage if it isn't a fiend; once per long rest"
+     }
+    ],
+    "spells": {
+     "1": [
+      "burning-hands",
+      "command"
+     ],
+     "3": [
+      "blindness-deafness",
+      "scorching-ray"
+     ],
+     "5": [
+      "fireball",
+      "stinking-cloud"
+     ],
+     "7": [
+      "fire-shield",
+      "wall-of-fire"
+     ],
+     "9": [
+      "flame-strike",
+      "hallow"
+     ]
+    }
+   },
+   "spellcasting": {
+    "ability": "charisma",
+    "kind": "pact",
+    "cantrips": [
+     2,
+     2,
+     2,
+     3,
+     3,
+     3,
+     3,
+     3,
+     3,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4
+    ],
+    "spells_known": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     10,
+     11,
+     11,
+     12,
+     12,
+     13,
+     13,
+     14,
+     14,
+     15,
+     15
+    ],
+    "prepared": null,
+    "max_spell_level": [
+     1,
+     1,
+     2,
+     2,
+     3,
+     3,
+     4,
+     4,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5
+    ],
+    "mystic_arcanum": {
+     "11": 6,
+     "13": 7,
+     "15": 8,
+     "17": 9
+    }
+   },
+   "known_tables": {
+    "invocations": [
+     0,
+     2,
+     2,
+     2,
+     3,
+     3,
+     4,
+     4,
+     5,
+     5,
+     5,
+     6,
+     6,
+     6,
+     7,
+     7,
+     7,
+     8,
+     8,
+     8
+    ]
+   },
+   "choice_lines": [
+    {
+     "name": "Invocation",
+     "level": 2
+    }
+   ],
+   "choices": [
+    {
+     "kind": "invocations",
+     "level": 2,
+     "count": 2
+    },
+    {
+     "kind": "pact_boon",
+     "level": 3,
+     "count": 1
+    },
+    {
+     "kind": "mystic_arcanum",
+     "level": 11,
+     "count": 1,
+     "spell_level": 6
+    },
+    {
+     "kind": "mystic_arcanum",
+     "level": 13,
+     "count": 1,
+     "spell_level": 7
+    },
+    {
+     "kind": "mystic_arcanum",
+     "level": 15,
+     "count": 1,
+     "spell_level": 8
+    },
+    {
+     "kind": "mystic_arcanum",
+     "level": 17,
+     "count": 1,
+     "spell_level": 9
+    }
+   ]
+  },
+  "wizard": {
+   "name": "Wizard",
+   "asi_levels": [
+    4,
+    8,
+    12,
+    16,
+    19
+   ],
+   "features": [
+    {
+     "name": "Arcane Recovery",
+     "level": 1,
+     "summary": "once per day after a short rest, recover spell slots with combined levels up to half your wizard level (rounded up)"
+    },
+    {
+     "name": "Spell Mastery",
+     "level": 18,
+     "summary": "choose a 1st-level and a 2nd-level wizard spell in your spellbook; cast each at its lowest level without a slot"
+    },
+    {
+     "name": "Signature Spells",
+     "level": 20,
+     "summary": "choose two 3rd-level wizard spells; each is always prepared and can be cast once at 3rd level without a slot per short or long rest"
+    }
+   ],
+   "subclass": {
+    "name": "School of Evocation",
+    "key": "Evocation",
+    "line": "Arcane Tradition",
+    "level": 2,
+    "intro": "you study magic that creates powerful elemental effects",
+    "features": [
+     {
+      "name": "Evocation Savant",
+      "level": 2,
+      "summary": "copying an evocation spell into your spellbook costs half the gold and time"
+     },
+     {
+      "name": "Sculpt Spells",
+      "level": 2,
+      "summary": "when you cast an evocation spell, choose 1 + the spell's level creatures in the area to automatically succeed on their save and take no damage on a success"
+     },
+     {
+      "name": "Potent Cantrip",
+      "level": 6,
+      "summary": "a creature that saves against your damage cantrip still takes half damage"
+     },
+     {
+      "name": "Empowered Evocation",
+      "level": 10,
+      "summary": "add your Intelligence modifier to one damage roll of an evocation spell"
+     },
+     {
+      "name": "Overchannel",
+      "level": 14,
+      "summary": "when you cast a wizard spell of 1st to 5th level that deals damage, deal its maximum damage; repeated uses hurt you"
+     }
+    ],
+    "spells": {}
+   },
+   "spellcasting": {
+    "ability": "intelligence",
+    "kind": "full",
+    "cantrips": [
+     3,
+     3,
+     3,
+     4,
+     4,
+     4,
+     4,
+     4,
+     4,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5,
+     5
+    ],
+    "spells_known": null,
+    "prepared": "level",
+    "max_spell_level": [
+     1,
+     1,
+     2,
+     2,
+     3,
+     3,
+     4,
+     4,
+     5,
+     5,
+     6,
+     6,
+     7,
+     7,
+     8,
+     8,
+     9,
+     9,
+     9,
+     9
+    ],
+    "spellbook": {
+     "start": 6,
+     "per_level": 2
+    }
+   },
+   "choices": []
+  }
+ },
+ "options": {
+  "fighting_styles": {
+   "fighter": [
+    "archery",
+    "defense",
+    "dueling",
+    "great-weapon",
+    "protection",
+    "two-weapon"
+   ],
+   "paladin": [
+    "defense",
+    "dueling",
+    "great-weapon",
+    "protection"
+   ],
+   "ranger": [
+    "archery",
+    "defense",
+    "dueling",
+    "two-weapon"
+   ],
+   "text": {
+    "archery": "Fighting Style (Archery): +2 to attack rolls with ranged weapons",
+    "defense": "Fighting Style (Defense): +1 AC while wearing armor",
+    "dueling": "Fighting Style (Dueling): +2 damage with a one-handed melee weapon and no other weapon",
+    "great-weapon": "Fighting Style (Great Weapon Fighting): reroll 1s and 2s on damage dice with two-handed melee weapons",
+    "protection": "Fighting Style (Protection): with a shield, use your reaction to impose disadvantage on an attack against an adjacent ally",
+    "two-weapon": "Fighting Style (Two-Weapon Fighting): add your ability modifier to the damage of your off-hand attack"
+   },
+   "names": {
+    "archery": "Archery",
+    "defense": "Defense",
+    "dueling": "Dueling",
+    "great-weapon": "Great Weapon Fighting",
+    "protection": "Protection",
+    "two-weapon": "Two-Weapon Fighting"
+   }
+  },
+  "invocations": [
+   {
+    "name": "Agonizing Blast",
+    "summary": "add your Charisma modifier to eldritch blast damage",
+    "cantrip": "eldritch-blast"
+   },
+   {
+    "name": "Armor of Shadows",
+    "summary": "cast mage armor on yourself at will"
+   },
+   {
+    "name": "Ascendant Step",
+    "summary": "cast levitate on yourself at will",
+    "level": 9
+   },
+   {
+    "name": "Beast Speech",
+    "summary": "cast speak with animals at will"
+   },
+   {
+    "name": "Beguiling Influence",
+    "summary": "proficiency in Deception and Persuasion"
+   },
+   {
+    "name": "Bewitching Whispers",
+    "summary": "cast compulsion once per long rest using a warlock slot",
+    "level": 7
+   },
+   {
+    "name": "Book of Ancient Secrets",
+    "summary": "inscribe rituals into your Book of Shadows and cast them as rituals",
+    "pact": "Pact of the Tome"
+   },
+   {
+    "name": "Chains of Carceri",
+    "summary": "cast hold monster at will on celestials, fiends and elementals",
+    "level": 15,
+    "pact": "Pact of the Chain"
+   },
+   {
+    "name": "Devil's Sight",
+    "summary": "see normally in darkness, magical or not, to 120 ft."
+   },
+   {
+    "name": "Dreadful Word",
+    "summary": "cast confusion once per long rest using a warlock slot",
+    "level": 7
+   },
+   {
+    "name": "Eldritch Sight",
+    "summary": "cast detect magic at will"
+   },
+   {
+    "name": "Eldritch Spear",
+    "summary": "eldritch blast range becomes 300 ft.",
+    "cantrip": "eldritch-blast"
+   },
+   {
+    "name": "Eyes of the Rune Keeper",
+    "summary": "read all writing"
+   },
+   {
+    "name": "Fiendish Vigor",
+    "summary": "cast false life on yourself at will as a 1st-level spell"
+   },
+   {
+    "name": "Gaze of Two Minds",
+    "summary": "touch a willing humanoid and perceive through its senses"
+   },
+   {
+    "name": "Lifedrinker",
+    "summary": "extra necrotic damage with your pact weapon equal to your Charisma modifier",
+    "level": 12,
+    "pact": "Pact of the Blade"
+   },
+   {
+    "name": "Mask of Many Faces",
+    "summary": "cast disguise self at will"
+   },
+   {
+    "name": "Master of Myriad Forms",
+    "summary": "cast alter self at will",
+    "level": 15
+   },
+   {
+    "name": "Minions of Chaos",
+    "summary": "cast conjure elemental once per long rest using a warlock slot",
+    "level": 9
+   },
+   {
+    "name": "Mire the Mind",
+    "summary": "cast slow once per long rest using a warlock slot",
+    "level": 5
+   },
+   {
+    "name": "Misty Visions",
+    "summary": "cast silent image at will"
+   },
+   {
+    "name": "One with Shadows",
+    "summary": "in dim light or darkness, become invisible until you move or act",
+    "level": 5
+   },
+   {
+    "name": "Otherworldly Leap",
+    "summary": "cast jump on yourself at will",
+    "level": 9
+   },
+   {
+    "name": "Repelling Blast",
+    "summary": "push a creature hit by eldritch blast up to 10 ft. away",
+    "cantrip": "eldritch-blast"
+   },
+   {
+    "name": "Sculptor of Flesh",
+    "summary": "cast polymorph once per long rest using a warlock slot",
+    "level": 7
+   },
+   {
+    "name": "Sign of Ill Omen",
+    "summary": "cast bestow curse once per long rest using a warlock slot",
+    "level": 5
+   },
+   {
+    "name": "Thief of Five Fates",
+    "summary": "cast bane once per long rest using a warlock slot"
+   },
+   {
+    "name": "Thirsting Blade",
+    "summary": "attack twice with your pact weapon when you take the Attack action",
+    "level": 5,
+    "pact": "Pact of the Blade"
+   },
+   {
+    "name": "Visions of Distant Realms",
+    "summary": "cast arcane eye at will",
+    "level": 15
+   },
+   {
+    "name": "Voice of the Chain Master",
+    "summary": "perceive through and speak from your familiar's senses at any distance on the same plane",
+    "pact": "Pact of the Chain"
+   },
+   {
+    "name": "Whispers of the Grave",
+    "summary": "cast speak with dead at will",
+    "level": 9
+   },
+   {
+    "name": "Witch Sight",
+    "summary": "see the true form of shapechangers and creatures disguised by illusion within 30 ft.",
+    "level": 15
+   }
+  ],
+  "pact_boons": [
+   {
+    "name": "Pact of the Chain",
+    "summary": "learn find familiar, with extra familiar forms (imp, pseudodragon, quasit, sprite); you can forgo an attack to let it attack"
+   },
+   {
+    "name": "Pact of the Blade",
+    "summary": "conjure a pact weapon as an action, or bond with a magic weapon; you're proficient with it and it counts as magical"
+   },
+   {
+    "name": "Pact of the Tome",
+    "summary": "your Book of Shadows holds three cantrips from any class's list, which count as warlock cantrips"
+   }
+  ],
+  "metamagic": [
+   {
+    "name": "Careful Spell",
+    "summary": "1 sorcery point; chosen creatures automatically succeed on their save against your spell (up to your Charisma modifier creatures)"
+   },
+   {
+    "name": "Distant Spell",
+    "summary": "1 sorcery point; double the range of a spell (touch becomes 30 ft.)"
+   },
+   {
+    "name": "Empowered Spell",
+    "summary": "1 sorcery point; reroll up to your Charisma modifier damage dice"
+   },
+   {
+    "name": "Extended Spell",
+    "summary": "1 sorcery point; double the duration of a spell lasting 1 minute or longer, to a maximum of 24 hours"
+   },
+   {
+    "name": "Heightened Spell",
+    "summary": "3 sorcery points; one target has disadvantage on its first save against the spell"
+   },
+   {
+    "name": "Quickened Spell",
+    "summary": "2 sorcery points; cast a spell with a casting time of 1 action as a bonus action"
+   },
+   {
+    "name": "Subtle Spell",
+    "summary": "1 sorcery point; cast without somatic or verbal components"
+   },
+   {
+    "name": "Twinned Spell",
+    "summary": "sorcery points equal to the spell's level (1 for a cantrip); target a second creature with a single-target spell"
+   }
+  ],
+  "favored_enemies": [
+   "aberrations",
+   "beasts",
+   "celestials",
+   "constructs",
+   "dragons",
+   "elementals",
+   "fey",
+   "fiends",
+   "giants",
+   "monstrosities",
+   "oozes",
+   "plants",
+   "undead",
+   "two humanoid races"
+  ],
+  "terrains": [
+   "arctic",
+   "coast",
+   "desert",
+   "forest",
+   "grassland",
+   "mountain",
+   "swamp"
+  ],
+  "circle_terrains": [
+   "arctic",
+   "coast",
+   "desert",
+   "forest",
+   "grassland",
+   "mountain",
+   "swamp"
+  ],
+  "dragon_ancestors": {
+   "Black": "acid",
+   "Blue": "lightning",
+   "Brass": "fire",
+   "Bronze": "lightning",
+   "Copper": "acid",
+   "Gold": "fire",
+   "Green": "poison",
+   "Red": "fire",
+   "Silver": "cold",
+   "White": "cold"
+  },
+  "hunters_prey": [
+   {
+    "name": "Colossus Slayer",
+    "summary": "once per turn, deal an extra 1d8 damage to a creature that is below its maximum hit points"
+   },
+   {
+    "name": "Giant Killer",
+    "summary": "reaction: attack a Large or larger creature within 5 ft. that attacks you"
+   },
+   {
+    "name": "Horde Breaker",
+    "summary": "once per turn, make an extra attack against a different creature within 5 ft. of your target"
+   }
+  ],
+  "defensive_tactics": [
+   {
+    "name": "Escape the Horde",
+    "summary": "opportunity attacks against you have disadvantage"
+   },
+   {
+    "name": "Multiattack Defense",
+    "summary": "after a creature hits you, it has disadvantage on its further attacks against you that turn"
+   },
+   {
+    "name": "Steel Will",
+    "summary": "advantage on saves against being frightened"
+   }
+  ],
+  "hunter_multiattack": [
+   {
+    "name": "Volley",
+    "summary": "action: make a ranged attack against every creature within 10 ft. of a point you can see within range"
+   },
+   {
+    "name": "Whirlwind Attack",
+    "summary": "action: make a melee attack against each creature within 5 ft. of you"
+   }
+  ],
+  "superior_hunters_defense": [
+   {
+    "name": "Evasion",
+    "summary": "on a Dexterity save for half damage, take none on a success and half on a failure"
+   },
+   {
+    "name": "Stand Against the Horde",
+    "summary": "reaction when a creature hits you: it hits you again only if it also hits a chosen other creature"
+   },
+   {
+    "name": "Uncanny Dodge",
+    "summary": "reaction: halve the damage of an attack from an attacker you can see"
+   }
+  ]
+ }
+}

@@ -64,6 +64,7 @@ class Character(BaseModel):
     race: str = "Human"
     char_class: str = Field("Fighter", alias="class")
     level: int = Field(1, ge=1, le=20)
+    subclass: str = ""  # the SRD subclass ("Life Domain"); inferred from the feature line for older sheets
     xp: int = 0
     background: str = ""
     alignment: str = ""
@@ -118,6 +119,10 @@ class Character(BaseModel):
             levels = [int(m.group(1) or 1) for x in legacy if (m := re.fullmatch(r"\s*exhaustion(?:\s+(\d))?\s*", x, re.IGNORECASE))]
             self.exhaustion = min(6, max(self.exhaustion, *levels))
             self.conditions = [x for x in self.conditions if x not in legacy]
+        if not self.subclass and self.features:
+            from . import progression  # local: progression imports this module for typing only
+
+            self.subclass = progression.infer_subclass(self.char_class, self.features)
         if not self.rules_init:
             from . import rules  # local: rules imports this module
 
