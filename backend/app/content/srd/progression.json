@@ -407,6 +407,11 @@
      "name": "Divine Intervention",
      "level": 10,
      "summary": "action: ask your deity for aid, roll d100 and succeed if it is at or below your cleric level; on success it can't be used for 7 days, on failure you can try again after a long rest"
+    },
+    {
+     "name": "Divine Intervention Improvement",
+     "level": 20,
+     "summary": "your Divine Intervention succeeds automatically, with no roll"
     }
    ],
    "subclass": {
@@ -414,8 +419,13 @@
     "key": "Life",
     "line": "Divine Domain",
     "level": 1,
-    "intro": "proficiency with heavy armor; Bless and Cure Wounds are always prepared",
+    "intro": "Bless and Cure Wounds are always prepared",
     "features": [
+     {
+      "name": "Bonus Proficiency",
+      "level": 1,
+      "summary": "proficiency with heavy armor"
+     },
      {
       "name": "Disciple of Life",
       "level": 1,
@@ -988,6 +998,11 @@
        "18": "+30 ft."
       }
      }
+    },
+    {
+     "name": "Unarmored Movement Improvement",
+     "level": 9,
+     "summary": "while moving on your turn without armor or shield, you can move along vertical surfaces and across liquids without falling"
     },
     {
      "name": "Deflect Missiles",
@@ -1969,8 +1984,13 @@
     "key": "the Fiend",
     "line": "Otherworldly Patron",
     "level": 1,
-    "intro": "when you reduce a hostile creature to 0 hit points, gain temporary hit points equal to your Charisma modifier + warlock level",
+    "intro": "you serve a fiend from the lower planes",
     "features": [
+     {
+      "name": "Dark One's Blessing",
+      "level": 1,
+      "summary": "when you reduce a hostile creature to 0 hit points, gain temporary hit points equal to your Charisma modifier + warlock level"
+     },
      {
       "name": "Dark One's Own Luck",
       "level": 6,

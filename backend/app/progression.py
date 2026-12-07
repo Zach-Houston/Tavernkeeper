@@ -21,11 +21,15 @@ Three kinds of feature line:
   later work regenerates it from class, level and abilities.
 
 The subclass is an explicit `Character.subclass`. A blank subclass means "the one SRD subclass" (SRD 5.1
-has exactly one per class); any other value means a subclass we have no data for, so it gets none.
+has exactly one per class) unless the sheet has a subclass line naming something else; any other value
+means a subclass we have no data for, so it gets no SRD subclass features and its sheet lines are left
+alone. A subclass that belongs to another class (a stale one after a class change) is cleared and
+re-derived for the new class.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from functools import lru_cache
@@ -47,16 +51,23 @@ def data() -> dict:
 
 
 def options() -> dict:
-    """The choice lists: fighting styles, invocations, pact boons, metamagic, favored enemies, terrains..."""
-    return data()["options"]
+    """The choice lists: fighting styles, invocations, pact boons, metamagic, favored enemies, terrains...
+    (a deep copy: callers can't corrupt the process-wide data)."""
+    return copy.deepcopy(data()["options"])
 
 
 def _key(cls: str) -> str:
     return cls.strip().lower()
 
 
-def class_data(cls: str) -> dict | None:
+def _cd(cls: str) -> dict | None:
+    """The live (shared, read-only by convention) class data; internal use only."""
     return data()["classes"].get(_key(cls))
+
+
+def class_data(cls: str) -> dict | None:
+    """A deep copy of the class's progression data (None for an unknown class)."""
+    return copy.deepcopy(_cd(cls))
 
 
 def _at(table: dict[str, object], level: int):
@@ -103,18 +114,18 @@ def is_class_feature(name: str) -> bool:
 
 def subclass_for(cls: str) -> str:
     """The SRD 5.1 subclass of the class ("" for an unknown class)."""
-    c = class_data(cls)
+    c = _cd(cls)
     return c["subclass"]["name"] if c else ""
 
 
 def subclass_level(cls: str) -> int:
     """The level at which the class picks its subclass (0 for an unknown class)."""
-    c = class_data(cls)
+    c = _cd(cls)
     return c["subclass"]["level"] if c else 0
 
 
-def _sub(cls: str, subclass: str) -> dict | None:
-    c = class_data(cls)
+def _sub_live(cls: str, subclass: str) -> dict | None:
+    c = _cd(cls)
     if not c:
         return None
     sub = c["subclass"]
@@ -123,17 +134,39 @@ def _sub(cls: str, subclass: str) -> dict | None:
     return sub
 
 
+def _sub(cls: str, subclass: str) -> dict | None:
+    """The class's SRD subclass data when `subclass` is blank or names it (a deep copy), else None."""
+    return copy.deepcopy(_sub_live(cls, subclass))
+
+
+def _owner(subclass: str) -> str:
+    """The class id whose SRD subclass is `subclass` ("" when none is)."""
+    for cid in CLASS_IDS:
+        if subclass.strip() and _sub_live(cid, subclass):
+            return cid
+    return ""
+
+
+def _is_foreign(cls: str, subclass: str) -> bool:
+    """Is `subclass` a known SRD subclass of some other class (stale after a class change)?"""
+    owner = _owner(subclass)
+    return bool(owner) and owner != _key(cls)
+
+
 def infer_subclass(cls: str, features: list[str]) -> str:
-    """Read the subclass from a sheet's subclass line ("Divine Domain (Life)"); "" when there isn't one."""
-    c = class_data(cls)
+    """Read the subclass from a sheet's subclass line ("Divine Domain (Life)"): the SRD subclass name when the
+    line names it, the line's own text for any other name ("Battle Master"), "" when there is no such line."""
+    c = _cd(cls)
     if not c:
         return ""
     sub = c["subclass"]
     for line in features:
         if feature_name(line) == sub["line"]:
             m = re.match(r"[^(]*\(([^)]*)\)", line)
-            if m and m.group(1).strip().lower().removeprefix("the ") in (sub["key"].lower().removeprefix("the "), sub["name"].lower()):
+            name = m.group(1).strip() if m else ""
+            if name.lower().removeprefix("the ") in (sub["key"].lower().removeprefix("the "), sub["name"].lower()):
                 return sub["name"]
+            return name
     return ""
 
 
@@ -141,11 +174,11 @@ def infer_subclass(cls: str, features: list[str]) -> str:
 
 def _entries(cls: str, level: int, subclass: str) -> list[dict]:
     """Feature entries (dicts) granted up to `level`, class first, then subclass, with the subclass intro line."""
-    c = class_data(cls)
+    c = _cd(cls)
     if not c:
         return []
     out = [f for f in c["features"] if f["level"] <= level]
-    sub = _sub(cls, subclass)
+    sub = _sub_live(cls, subclass)
     if sub and level >= sub["level"]:
         intro = {"name": sub["line"], "level": sub["level"], "summary": sub["intro"], "scale": {"v": {str(sub["level"]): sub["key"]}}}
         out.append(intro)
@@ -173,7 +206,7 @@ def features_at(cls: str, level: int, subclass: str = "") -> list[str]:
 
 def granted_choice_names(cls: str, level: int, subclass: str = "") -> set[str]:
     """Names of choice lines the class and subclass allow at `level` (choice features and choice lines)."""
-    c = class_data(cls)
+    c = _cd(cls)
     if not c:
         return set()
     names = {f["name"] for f in _entries(cls, level, subclass) if f.get("choice")}
@@ -184,11 +217,11 @@ def granted_choice_names(cls: str, level: int, subclass: str = "") -> set[str]:
 def choice_requests(cls: str, level: int, subclass: str = "") -> list[dict]:
     """The choices gained at exactly `level`: dicts with `kind`, `count`, and for subclass ones `source`.
     Invocations and Metamagic counts are the increase over the previous level (from the known-tables)."""
-    c = class_data(cls)
-    if not c:
+    c = _cd(cls)
+    if not c or not 1 <= level <= 20:
         return []
     tables = c.get("known_tables", {})
-    sub_ok = _sub(cls, subclass) is not None
+    sub_ok = _sub_live(cls, subclass) is not None
     out = []
     for ch in c["choices"]:
         if ch["level"] != level or ch["kind"] in tables:
@@ -205,7 +238,7 @@ def choice_requests(cls: str, level: int, subclass: str = "") -> list[dict]:
 
 def known_count(cls: str, kind: str, level: int) -> int:
     """How many Eldritch Invocations ("invocations") or Metamagic options ("metamagic") the class knows at `level`."""
-    c = class_data(cls)
+    c = _cd(cls)
     table = (c or {}).get("known_tables", {}).get(kind)
     return table[min(20, max(1, level)) - 1] if table else 0
 
@@ -213,7 +246,7 @@ def known_count(cls: str, kind: str, level: int) -> int:
 def always_prepared_spells(cls: str, level: int, subclass: str = "") -> list[str]:
     """Spell ids the subclass always prepares at `level` (domain, oath, patron expanded list, circle spells
     excluded: those depend on the chosen terrain, see `circle_spells`)."""
-    sub = _sub(cls, subclass)
+    sub = _sub_live(cls, subclass)
     if not sub or level < sub["level"]:
         return []
     return [s for lv, ids in sub.get("spells", {}).items() if int(lv) <= level for s in ids]
@@ -226,14 +259,14 @@ def circle_spells(terrain: str, level: int) -> list[str]:
 
 
 def asi_levels(cls: str) -> list[int]:
-    c = class_data(cls)
+    c = _cd(cls)
     return list(c["asi_levels"]) if c else []
 
 
 # --- spellcasting tables ---------------------------------------------------------------------
 
 def _sc(cls: str) -> dict | None:
-    c = class_data(cls)
+    c = _cd(cls)
     return c["spellcasting"] if c else None
 
 
@@ -292,7 +325,8 @@ def spellcasting_ability(cls: str) -> str:
 
 def reconcile_features(c: "Character") -> dict:
     """Make the sheet's class features exactly what its class, subclass and level grant. Mutates `c.features`
-    (and sets a blank `c.subclass` to the SRD subclass once the class reaches its subclass level).
+    (and sets a blank `c.subclass` to the sheet's subclass line, else to the SRD subclass once the class
+    reaches its subclass level; a subclass of another class is cleared first).
 
     - fixed class lines that are missing are added (after the last class line already there, before the
       Spellcasting line otherwise, else at the end);
@@ -306,14 +340,22 @@ def reconcile_features(c: "Character") -> dict:
     where `subclass` is only set when this call filled in the blank subclass."""
     cls, level = c.char_class, c.level
     result: dict = {"added": [], "replaced": [], "removed": [], "subclass": ""}
-    if not class_data(cls):
+    cd = _cd(cls)
+    if not cd:
         return result
+    if c.subclass and _is_foreign(cls, c.subclass):  # stale after a class change: re-derive for the new class
+        c.subclass = ""
+    if not c.subclass:
+        c.subclass = infer_subclass(cls, c.features)  # a hand-written subclass line wins over the SRD default
     if not c.subclass and level >= subclass_level(cls):
         c.subclass = subclass_for(cls)
         result["subclass"] = c.subclass
     want = class_features(cls, level, c.subclass)
     want_by_name = {feature_name(w): w for w in want}
     choices = granted_choice_names(cls, level, c.subclass)
+    if c.subclass and _sub_live(cls, c.subclass) is None:  # a subclass we have no data for: leave its lines alone
+        sub = cd["subclass"]
+        choices = choices | {sub["line"]} | {f["name"] for f in sub["features"]}
 
     out: list[str] = []
     seen: set[str] = set()

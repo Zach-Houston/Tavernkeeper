@@ -164,7 +164,7 @@ def line_of(lines: list[str], name: str) -> str:
 def test_levelup_features_at_and_choice_requests():
     assert progression.features_at("barbarian", 3) == ["Rage", "Primal Path", "Frenzy"]
     assert progression.features_at("rogue", 3) == ["Sneak Attack", "Roguish Archetype", "Fast Hands", "Second-Story Work"]
-    assert progression.features_at("cleric", 1) == ["Divine Domain", "Disciple of Life"]
+    assert progression.features_at("cleric", 1) == ["Divine Domain", "Bonus Proficiency", "Disciple of Life"]
     kinds = lambda cls, lvl, sub="": [(r["kind"], r["count"]) for r in progression.choice_requests(cls, lvl, sub)]
     assert kinds("fighter", 1) == [("fighting_style", 1)] and kinds("fighter", 10) == [("fighting_style", 1)]
     assert kinds("fighter", 9) == [] and kinds("paladin", 2) == [("fighting_style", 1)] and kinds("ranger", 2) == [("fighting_style", 1)]
@@ -243,7 +243,7 @@ def test_levelup_old_sheets_load_and_infer_the_subclass():
         assert Character.model_validate(data).subclass == sub
     assert hero("fighter").subclass == "" and hero("wizard").subclass == ""
     c = Character.model_validate({"class": "Cleric", "features": ["Divine Domain (War): something"]})
-    assert c.subclass == ""  # a domain we have no data for isn't guessed
+    assert c.subclass == "War"  # a domain we have no data for is kept as written, not replaced
 
 
 def test_levelup_reconcile_adds_the_right_features_at_levels_2_to_5():
@@ -433,3 +433,112 @@ def test_levelup_reconcile_every_class_at_every_level_is_stable():
         progression.reconcile_features(c)
         assert [x for x in c.features if progression.is_class_feature(progression.feature_name(x))] == [
             x for x in hero(cls).features if progression.is_class_feature(progression.feature_name(x))]
+
+
+def _fighter_with_line(line, level=3):
+    c = hero("fighter")
+    c.level = level
+    c.features.append(line)
+    c.subclass = ""
+    return c
+
+
+def test_levelup_unrecognised_subclass_line_is_kept_not_rewritten():
+    assert progression.infer_subclass("Fighter", ["Martial Archetype (Battle Master): maneuvers"]) == "Battle Master"
+    assert progression.infer_subclass("Fighter", ["Martial Archetype (Champion): crits"]) == "Champion"
+    assert progression.infer_subclass("Fighter", ["Second Wind: heal"]) == ""
+    line = "Martial Archetype (Battle Master): hand-written maneuvers"
+    c = _fighter_with_line(line)
+    c.subclass = progression.infer_subclass(c.char_class, c.features)
+    result = progression.reconcile_features(c)
+    assert c.subclass == "Battle Master" and result["subclass"] == ""
+    assert line in c.features
+    assert not any(progression.feature_name(x) == "Improved Critical" for x in c.features)
+    # blank subclass with such a line on the sheet: reconcile reads it rather than defaulting to Champion
+    c2 = _fighter_with_line(line)
+    progression.reconcile_features(c2)
+    assert c2.subclass == "Battle Master" and line in c2.features
+    # no subclass line at all: the SRD subclass is the default
+    c3 = _fighter_with_line("Hand-written: x")
+    assert progression.reconcile_features(c3)["subclass"] == "Champion"
+
+
+def test_levelup_stale_subclass_is_cleared_on_class_change():
+    c = at(hero("cleric"), 5)
+    progression.reconcile_features(c)
+    assert c.subclass == "Life Domain" and line(c, "Disciple of Life")
+    c.char_class = "Fighter"
+    r = progression.reconcile_features(c)
+    names = [progression.feature_name(x) for x in c.features]
+    assert c.subclass == "Champion" and r["subclass"] == "Champion"
+    assert {"Martial Archetype", "Improved Critical", "Extra Attack"} <= set(names)
+    assert not {"Divine Domain", "Disciple of Life", "Bonus Proficiency", "Preserve Life"} & set(names)
+    # below the new class's subclass level the subclass stays blank
+    d = at(hero("cleric"), 2)
+    d.char_class = "Fighter"
+    progression.reconcile_features(d)
+    assert d.subclass == "" and "Divine Domain" not in " ".join(d.features)
+
+
+def test_levelup_fiend_gets_dark_ones_blessing_as_its_own_line():
+    w = hero("warlock")
+    assert "Dark One's Blessing" in progression.features_at("warlock", 1, "The Fiend")
+    blessing = line(w, "Dark One's Blessing")
+    assert "temporary hit points equal to your Charisma modifier + warlock level" in blessing
+    assert blessing in progression.class_features("warlock", 1)
+    before = list(w.features)
+    assert progression.reconcile_features(w) == {"added": [], "replaced": [], "removed": [], "subclass": ""}
+    assert w.features == before
+    # an old sheet whose patron line carried the text still gets the blessing line added
+    old = hero("warlock")
+    old.features = [x for x in old.features if progression.feature_name(x) != "Dark One's Blessing"]
+    assert [progression.feature_name(x) for x in progression.reconcile_features(old)["added"]] == ["Dark One's Blessing"]
+
+
+def test_levelup_divine_intervention_improvement_and_unarmored_movement_improvement():
+    assert "Divine Intervention Improvement" not in " ".join(progression.class_features("cleric", 19))
+    assert "automatically" in line_of(progression.class_features("cleric", 20), "Divine Intervention Improvement")
+    assert "Divine Intervention Improvement" in progression.features_at("cleric", 20)
+    assert "Unarmored Movement Improvement" not in " ".join(progression.class_features("monk", 8))
+    imp = line_of(progression.class_features("monk", 9), "Unarmored Movement Improvement")
+    assert "vertical surfaces" in imp and "liquids" in imp
+    assert "Unarmored Movement Improvement" in progression.features_at("monk", 9)
+    m = at(hero("monk"), 9)
+    progression.reconcile_features(m)
+    assert line(m, "Unarmored Movement Improvement") == imp
+    assert progression.is_class_feature("Divine Intervention Improvement")
+
+
+def test_levelup_life_domain_bonus_proficiency_is_its_own_line():
+    c = hero("cleric")
+    assert line(c, "Bonus Proficiency") == "Bonus Proficiency: proficiency with heavy armor"
+    assert "heavy armor" not in line(c, "Divine Domain")
+    assert line_of(progression.class_features("cleric", 1), "Bonus Proficiency") == line(c, "Bonus Proficiency")
+    before = list(c.features)
+    assert progression.reconcile_features(c) == {"added": [], "replaced": [], "removed": [], "subclass": ""}
+    assert c.features == before
+
+
+def test_levelup_choice_requests_outside_levels_1_to_20_is_empty():
+    for cls in ("warlock", "sorcerer", "fighter"):
+        assert progression.choice_requests(cls, 0) == []
+        assert progression.choice_requests(cls, 21) == []
+        assert progression.choice_requests(cls, -3) == []
+    assert progression.choice_requests("warlock", 2) and progression.choice_requests("warlock", 20) is not None
+
+
+def test_levelup_data_accessors_return_copies():
+    opts = progression.options()
+    key = next(iter(opts))
+    snapshot = json.dumps(progression.options(), sort_keys=True)
+    opts.pop(key)
+    opts["junk"] = 1
+    assert json.dumps(progression.options(), sort_keys=True) == snapshot
+    cd = progression.class_data("fighter")
+    cd["features"].clear()
+    cd["subclass"]["name"] = "Hacked"
+    assert progression.class_data("fighter")["features"] and progression.subclass_for("fighter") == "Champion"
+    sub = progression._sub("fighter", "")
+    sub["features"].clear()
+    assert progression._sub("fighter", "")["features"]
+    assert progression.class_features("fighter", 3, "")

@@ -25,7 +25,8 @@
     "skill_count": 2, "skills": ["history", "insight", "medicine", "persuasion", "religion"],
     "kit": {"weapons": [["mace", 1], ["light-crossbow", 1]], "armor": "scale-mail", "shield": true, "pack": "priest", "items": ["Holy symbol", "Crossbow bolts (20)"]},
     "features": [
-      "Divine Domain (Life): proficiency with heavy armor; Bless and Cure Wounds are always prepared",
+      "Divine Domain (Life): Bless and Cure Wounds are always prepared",
+      "Bonus Proficiency: proficiency with heavy armor",
       "Disciple of Life: healing spells of 1st level or higher restore an extra 2 + the spell's level hit points"
     ],
     "spellcasting": {"ability": "wisdom", "cantrips": 3, "prepared": true, "slots": 2, "list": "cleric", "always": ["bless", "cure-wounds"]},
@@ -120,7 +121,8 @@
     "skill_count": 2, "skills": ["arcana", "deception", "history", "intimidation", "investigation", "nature", "religion"],
     "kit": {"weapons": [["light-crossbow", 1], ["dagger", 2]], "armor": "leather", "shield": false, "pack": "scholar", "items": ["Component pouch", "Crossbow bolts (20)"]},
     "features": [
-      "Otherworldly Patron (the Fiend): when you reduce a hostile creature to 0 hit points, gain temporary hit points equal to your Charisma modifier + warlock level",
+      "Otherworldly Patron (the Fiend): you serve a fiend from the lower planes",
+      "Dark One's Blessing: when you reduce a hostile creature to 0 hit points, gain temporary hit points equal to your Charisma modifier + warlock level",
       "Pact Magic: your spell slots recover on a short rest"
     ],
     "spellcasting": {"ability": "charisma", "cantrips": 2, "known": 2, "slots": 1, "list": "warlock", "pact": true},
