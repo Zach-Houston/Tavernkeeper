@@ -108,7 +108,7 @@ The DM writes these inline. They don't pause the story:
 | `[[damage 7 slashing]]`, `[[heal 5]]`, `[[temp hp 5]]` | HP (temp HP absorbs damage first; 0 HP adds Unconscious) |
 | `[[item add Arrows x20]]`, `[[item remove Bram's letter]]` | Inventory, with quantities like `Torches (10)` |
 | `[[gold +25]]`, `[[gold -5 sp]]` | Money |
-| `[[condition add Poisoned]]`, `[[condition remove Poisoned]]` | Conditions |
+| `[[condition add Poisoned]]`, `[[condition remove Poisoned]]` | Conditions. Exhaustion is a 0-6 counter: `[[condition add Exhaustion 3]]` sets it to exactly 3 (clamped to 0-6), `[[condition add Exhaustion]]` adds 1, `[[condition remove Exhaustion]]` lowers it by 1, `[[condition remove Exhaustion 2]]` lowers it by 2 (never below 0) |
 | `[[xp 50]]`, `[[level up]]` | XP, and automatic level-ups at the 5e thresholds (+ average hit die + CON to max HP) |
 | `[[set strength 17]]`, `[[set ac +1]]`, `[[set max hp 20]]` | Lasting stat changes |
 | `[[cast Bless]]`, `[[cast Cure Wounds at 2nd level]]`, `[[cast Detect Magic ritual]]` | Spends a spell slot (cantrips and rituals are free) and tracks concentration; a new concentration spell ends the old one. A spell that isn't on the sheet, or with no slot left, is refused: nothing is spent and the DM is told next turn |

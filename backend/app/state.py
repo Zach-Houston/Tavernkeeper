@@ -396,13 +396,13 @@ def _apply_one(kind: str, body: str, c: Character) -> dict:
         name = rest.strip().title()
         if not name:
             return {"kind": kind, "text": f"Unreadable condition: {body}", "ok": False}
-        if re.fullmatch(r"exhaustion(?:\s+\d)?", name, re.IGNORECASE):  # a counter, not a condition
-            lvl = re.search(r"\d", name)
+        if re.fullmatch(r"exhaustion(?:\s+\d+)?", name, re.IGNORECASE):  # a counter, not a condition
+            lvl = re.search(r"\d+", name)
             removing = verb.lower() in ("remove", "-")
-            if removing:
-                c.exhaustion = max(0, c.exhaustion - 1)
-            else:
-                c.exhaustion = min(6, max(c.exhaustion + 1, int(lvl.group())) if lvl else c.exhaustion + 1)
+            if removing:  # remove: one level, or N levels
+                c.exhaustion = max(0, c.exhaustion - (int(lvl.group()) if lvl else 1))
+            else:  # add N: set to exactly N (0-6); add: one more level
+                c.exhaustion = min(6, int(lvl.group())) if lvl else min(6, c.exhaustion + 1)
             return {"kind": kind, "verb": "remove" if removing else "add", "target": "exhaustion",
                     "text": f"Exhaustion {c.exhaustion}" if c.exhaustion else "No longer exhausted", "ok": True}
         existing = next((x for x in c.conditions if x.lower() == name.lower()), None)
