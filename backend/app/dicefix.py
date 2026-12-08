@@ -17,8 +17,10 @@ Every correction returns a note for the DM's next update.
 
 from __future__ import annotations
 
+import json
 import random
 import re
+from functools import lru_cache
 
 from . import combat, content, dice, rolls
 from .character import Character
@@ -43,6 +45,9 @@ def _find_monster(label: str, campaign: dict) -> dict | None:
         hits = [m for m in pool if f" {_norm(m['name'])} " in words]
         if hits:
             return max(hits, key=lambda m: len(m["name"]))
+    for c in (campaign.get("combat") or {}).get("combatants", []):  # a named creature on the tracker ("Varga")
+        if c.get("monster") in known and not c.get("hero") and c.get("name") and f" {_norm(c['name'])} " in words:
+            return known[c["monster"]]
     return None
 
 
@@ -74,13 +79,60 @@ def _canon(expr: str) -> tuple | None:
 
 _NOT_AN_ATTACK_RE = re.compile(r"\b(?:save|saving|check|initiative|death)\b", re.IGNORECASE)
 _HIT_WORD_RE = re.compile(r"\b(?:hit|hits|strike|strikes|swing|swings|slash|slashes|damage|dmg)\b", re.IGNORECASE)
+_HIT_POINTS_RE = re.compile(r"\b(?:hit\s*points?|hp)\b", re.IGNORECASE)
+_TARGET_RE = re.compile(r"\b(?:vs\.?|against|on|at)\s+(.+)$", re.IGNORECASE)
+_GENERIC_WORDS = {"damage", "dmg", "hit", "hits", "strike", "strikes", "attack", "the", "a", "vs", "ac", "against", "on", "at"}
 
 
-def classify(expr: str, label: str, campaign: dict) -> tuple[str, dict, dict, int, str] | None:
-    """(role, monster, action, attack bonus, stat-block damage dice) for a monster roll, or None when it isn't
-    one. role is "attack" or "damage". The creature comes from the label; the action from the label or, when
-    the label only says "Orc hits", from the dice (the action whose damage dice the roll has, doubled or not,
-    in any order or spacing) or the creature's only attack. A label needn't say "damage" or "attack"."""
+@lru_cache
+def _spell_names() -> tuple[str, ...]:
+    data = json.loads((content.SRD_DIR / "spells.json").read_text(encoding="utf-8"))
+    return tuple(f" {_norm(s['name'])} " for s in data)
+
+
+def _names_a_spell(label: str, monster: dict) -> bool:
+    words = f" {_norm(label).replace(_norm(monster['name']), ' ')} "
+    return any(name in words for name in _spell_names())
+
+
+def _targets_a_creature(label: str) -> bool:
+    """True when the label's "vs X" / "on X" target is a bestiary creature, not the hero ("Longsword damage vs Wolf")."""
+    other = _TARGET_RE.search(_AC_CLAUSE_RE.sub("", label))
+    if not other:
+        return False
+    target = f" {_norm(other.group(1))} "
+    return any(f" {_norm(m['name'])} " in target for m in content.monsters().values())
+
+
+def _bare_label(label: str, monster: dict) -> bool:
+    """True when the label is only the creature and a hit/damage word ("Wolf damage", "Goblin 2 hits vs AC 15")."""
+    rest = _norm(_AC_CLAUSE_RE.sub("", label)).replace(_norm(monster["name"]), " ")
+    return all(w in _GENERIC_WORDS or w.isdigit() for w in rest.split())
+
+
+def _instance(label: str, monster: dict, campaign: dict) -> str:
+    """Which creature of its type a label means: "2" for "Goblin 2", the tracker name ("varga") for a named one, ""
+    when the label says only the type."""
+    name = _norm(monster["name"])
+    m = re.search(rf"\b{re.escape(name)}\s*#?\s*(\d+)\b", _norm(label))
+    if m:
+        return m.group(1)
+    words = f" {_norm(label)} "
+    best = ""
+    for c in (campaign.get("combat") or {}).get("combatants", []):
+        n = _norm(str(c.get("name", "")))
+        if n and n != name and not c.get("hero") and f" {n} " in words and len(n) > len(best):
+            best = n
+    return best
+
+
+def classify(expr: str, label: str, campaign: dict) -> tuple[str, dict, dict, int, str, str] | None:
+    """(role, monster, action, attack bonus, stat-block damage dice, instance) for a monster roll, or None when it
+    isn't one. role is "attack" or "damage". The creature comes from the label; the action from the label or, when
+    the label only says "Orc hits", from the dice (the action whose damage dice the roll has, doubled or not, in any
+    order or spacing) or, for a bare "Wolf damage", the creature's only attack. A label needn't say "damage" or
+    "attack". A roll that names a spell, targets another creature or is about hit points is never taken for one
+    unless its dice are the creature's. instance is "2" for "Goblin 2", a tracker name, or "" for just the type."""
     if _NOT_AN_ATTACK_RE.search(label):
         return None
     monster = _find_monster(label, campaign)
@@ -91,21 +143,27 @@ def classify(expr: str, label: str, campaign: dict) -> tuple[str, dict, dict, in
     named = [(a, m) for a, m in actions if f" {_norm(a['name'])} " in words]
     got = _canon(expr)
     is_d20 = bool(got) and len(got[0]) == 1 and got[0][0][2] == 20
+    plain = _HIT_POINTS_RE.sub(" ", label)  # "hit points" is not a hit
     if named:
         pick = named[0]
+    elif _names_a_spell(label, monster) or _targets_a_creature(label) or _HIT_POINTS_RE.search(label):
+        return None
     elif is_d20 or not got:
-        if len(actions) != 1 or not (_HIT_WORD_RE.search(label) or "attack" in label.lower()):
+        if len(actions) != 1 or not (_HIT_WORD_RE.search(plain) or "attack" in plain.lower()):
             return None
         pick = actions[0]
     else:
         match = [(a, m) for a, m in actions if got in (_canon(m.group(2)), _canon(dice.double_dice(m.group(2))))]
-        pick = match[0] if len(match) == 1 else (actions[0] if len(actions) == 1 else None)
-        if pick is None or not (match or _HIT_WORD_RE.search(label)):
+        if len(match) == 1:
+            pick = match[0]
+        elif not match and len(actions) == 1 and _bare_label(label, monster) and _HIT_WORD_RE.search(plain):
+            pick = actions[0]
+        else:
             return None
     action, m = pick
     low = label.lower()
     role = "damage" if "damage" in low or (not is_d20 and "attack" not in low) else "attack"
-    return role, monster, action, int(m.group(1)), re.sub(r"\s+", "", m.group(2))
+    return role, monster, action, int(m.group(1)), re.sub(r"\s+", "", m.group(2)), _instance(label, monster, campaign)
 
 
 def _with_words(label: str, *words: str) -> str:
@@ -144,7 +202,7 @@ def fix_monster_rolls(text: str, campaign: dict) -> tuple[str, list[str]]:
         found = classify(expr, label, campaign)
         if found is None:
             return tag
-        role, monster, action, bonus, dmg = found
+        role, monster, action, bonus, dmg, _ = found
         want = dice.normalize(dmg) if role == "damage" else dice.normalize(f"1d20{bonus:+d}")
         new_label = _with_words(label, action["name"], role)  # so the chat and the pairing can read the roll
         key = f"{want}|{new_label.lower()}"
@@ -235,11 +293,14 @@ def crit_request(req: rolls.RollRequest, campaign: dict, messages: list[dict], h
     def aimed_elsewhere(text: str) -> bool:
         return _aimed_elsewhere(text, names)
 
-    def key(roll: dict) -> tuple[str, str] | None:
+    def key(roll: dict) -> tuple[str, str, str] | None:
         b = classify(str((roll.get("roll") or {}).get("expression", "")), str(roll.get("label", "")), campaign)
-        return (b[1]["name"], b[2]["name"]) if b else None
+        return (b[1]["name"], b[2]["name"], b[5]) if b else None
 
-    mine = (block[1]["name"], block[2]["name"])
+    def same(a: tuple, b: tuple) -> bool:  # the same creature type and action, and the same one of them if both say
+        return a is not None and b is not None and a[:2] == b[:2] and (a[2] == b[2] or not a[2] or not b[2])
+
+    mine = (block[1]["name"], block[2]["name"], block[5])
     pending: list[dict] = []  # attacks that hit the hero and have no damage roll yet
     for m in _window(messages):
         r = m["data"]
@@ -250,15 +311,15 @@ def crit_request(req: rolls.RollRequest, campaign: dict, messages: list[dict], h
         if found[0] == "damage":
             if aimed_elsewhere(text):
                 continue
-            k = (found[1]["name"], found[2]["name"])
-            idx = next((i for i, a in enumerate(pending) if key(a) == k), None)
+            k = (found[1]["name"], found[2]["name"], found[5])
+            idx = next((i for i, a in enumerate(pending) if same(key(a), k)), None)
             if idx is not None:
                 pending.pop(idx)
         elif not aimed_elsewhere(text) and _hits(r, hero):
             pending.append(r)
     if aimed_elsewhere(label):
         return req
-    mate = next((a for a in pending if key(a) == mine), None)
+    mate = next((a for a in pending if same(key(a), mine)), None)
     if mate is None or mate.get("natural") != 20:
         return req
     return rolls.RollRequest(kind=req.kind, raw=req.raw, expression=dice.normalize(dice.double_dice(block[4])),

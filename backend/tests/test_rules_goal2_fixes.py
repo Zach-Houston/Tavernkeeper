@@ -5,7 +5,7 @@ import types
 
 import pytest
 
-from app import db, dice, engine, state
+from app import db, dice, dicefix, engine, state
 from app.character import Character
 
 from .rules_support import Scripted, fighter
@@ -19,10 +19,10 @@ MONSTERS = {"monsters": ["ogre", "orc", "goblin", "bandit-captain"], "combat": {
 ORC_ATTACK = "[[roll 1d20+5 | Orc greataxe attack vs AC 18]]"
 
 
-def turn(cid, replies, monkeypatch, faces, reply):
+def turn(cid, replies, monkeypatch, faces, reply, camp=None):
     """Run one DM turn whose first reply is `reply`, the dice scripted as `faces`; return the DM's roll messages."""
     set_hero(cid, fighter(hp=60, max_hp=60))
-    db.update_campaign(cid, MONSTERS)
+    db.update_campaign(cid, camp or MONSTERS)
     db.add_message(cid, "player", "I hold my ground.")
     rigged = Scripted(*faces)
     monkeypatch.setattr(dice, "random", types.SimpleNamespace(SystemRandom=lambda: rigged))
@@ -128,6 +128,61 @@ def test_rules_the_crit_damage_still_comes_off_the_heros_hp_once(game, monkeypat
                   "[[roll 2d8+4 | Ogre greatclub]] [[roll 1d20+6 | Ogre greatclub attack vs AC 18]]")
     assert rolled[-1]["total"] == 16  # 4d8 of 3s plus 4
     assert damage_exprs(rolled) == ["4d8+4"]
+
+
+# --- classification: only a creature's own attacks and damage are rewritten -----------------------------------------
+
+WOLF = {"monsters": ["wolf", "cult-fanatic", "goblin"], "combat": {"active": False, "combatants": []}}
+
+
+@pytest.mark.parametrize("roll", [
+    "[[roll 8d6 | Fireball damage vs Wolf]]",
+    "[[roll 1d8 | Longsword damage vs Wolf]]",
+    "[[roll 1d6 | Cult Fanatic Fire Bolt damage vs Bram]]",
+    "[[roll 2d8+2 | Wolf hit points]]",
+    "[[roll 2d8+2 | Wolf HP]]",
+    "[[roll 1d10 | Cult Fanatic Fire Bolt attack vs Bram]]",
+    "[[roll 1d6 | Wolf hit on the goblin]]",
+])
+def test_rules_rolls_that_are_not_a_creatures_own_attack_are_left_alone(roll):
+    assert dicefix.fix_monster_rolls(roll, WOLF) == (roll, [])
+
+
+def test_rules_single_attack_creatures_still_have_their_own_rolls_corrected():
+    fix = lambda t: dicefix.fix_monster_rolls(t, WOLF)[0]  # noqa: E731
+    assert fix("[[roll 2d4+2 | Wolf damage]]") == "[[roll 2d4+2 | Wolf damage Bite]]"
+    assert "2d4+2" in fix("[[roll 2d4 + 2 | wolf bite]]")
+    assert "2d4+2" in fix("[[roll 1d4 | Wolf bite]]")
+    assert "2d4+2" in fix("[[roll 1d6 | Wolf damage]]")  # a bare "Wolf damage" with the wrong dice
+    assert fix("[[roll 1d20+4 | Wolf attack vs AC 12]]").startswith("[[roll 1d20+4 ")
+
+
+def test_rules_single_attack_damage_before_its_attack_still_doubles_on_a_crit(game, monkeypatch):
+    cid, replies, _ = game
+    rolled = turn(cid, replies, monkeypatch, [20, 1, 1, 1, 1],
+                  "[[roll 2d4+2 | Wolf damage]] [[roll 1d20+4 | Wolf bite attack vs AC 18]]", camp=WOLF)
+    assert damage_exprs(rolled) == ["4d4+2"]
+    assert rolled[-1]["crit_damage"]
+
+
+GOBLINS = {"monsters": ["goblin"], "combat": {"active": True, "hero_init": 12, "combatants": [
+    {"name": "Goblin 1", "base": "Goblin", "monster": "goblin", "hp": 7, "max_hp": 7, "ac": 15, "init": 7},
+    {"name": "Goblin 2", "base": "Goblin", "monster": "goblin", "hp": 7, "max_hp": 7, "ac": 15, "init": 6}]}}
+G1A, G2A = "[[roll 1d20+4 | Goblin 1 scimitar attack vs AC 18]]", "[[roll 1d20+4 | Goblin 2 scimitar attack vs AC 18]]"
+G1D, G2D = "[[roll 1d6+2 | Goblin 1 scimitar damage]]", "[[roll 1d6+2 | Goblin 2 scimitar damage]]"
+
+
+@pytest.mark.parametrize("order", ["{g1a} {g2a} {g1d} {g2d}", "{g1a} {g2a} {g2d} {g1d}", "{g1d} {g2d} {g1a} {g2a}",
+                                   "{g2d} {g1d} {g2a} {g1a}"])
+def test_rules_one_goblins_crit_doubles_only_its_own_damage(game, monkeypatch, order):
+    cid, replies, _ = game
+    first_attack_is_g1 = order.index("{g1a}") < order.index("{g2a}")
+    faces = [15, 20, 1, 1, 1] if first_attack_is_g1 else [20, 15, 1, 1, 1]  # Goblin 2 is the crit either way
+    rolled = turn(cid, replies, monkeypatch, faces, order.format(g1a=G1A, g2a=G2A, g1d=G1D, g2d=G2D),
+                  camp=GOBLINS)
+    by_label = {r["label"]: r for r in rolled if "damage" in r["label"].lower()}
+    assert by_label["Goblin 1 scimitar damage"]["roll"]["expression"] == "1d6+2"
+    assert by_label["Goblin 2 scimitar damage"]["roll"]["expression"] == "2d6+2"
 
 
 # --- exhaustion -------------------------------------------------------------------------------------------------------
