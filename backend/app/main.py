@@ -177,11 +177,13 @@ class CampaignPatch(BaseModel):
 async def patch_campaign(campaign_id: int, body: CampaignPatch) -> dict:
     _campaign_or_404(campaign_id)
     fields = body.model_dump(exclude_none=True)
+    notes: list[str] = []
     if body.character is not None:
         stored = Character.model_validate(_campaign_or_404(campaign_id)["character"])
         edited = body.character
         if (edited.level, edited.char_class) != (stored.level, stored.char_class):
-            rules.sync_level(edited)  # slots and features follow a hand-edited level or class
+            # features, subclass, resources, slots, hit dice and spells follow a hand-edited level or class
+            notes = levelup.change_class_or_level(edited, stored)
         fields["character"] = edited.dump()
     if any(key in fields for key in db.SNAPSHOT_TABLES.values()):
         await engine.wait_background(campaign_id)  # don't let a pending update overwrite the edit
@@ -190,7 +192,10 @@ async def patch_campaign(campaign_id: int, body: CampaignPatch) -> dict:
         text = fields.pop(key, None)
         if text is not None and text != campaign[key]:
             db.set_snapshot_text(table, campaign_id, text)
-    return db.update_campaign(campaign_id, fields)  # type: ignore[return-value]
+    updated = db.update_campaign(campaign_id, fields)
+    if notes and updated is not None:
+        updated = {**updated, "notes": notes}  # what a hand-edited class or level changed on the sheet
+    return updated  # type: ignore[return-value]
 
 
 @app.post("/api/campaigns/{campaign_id}/condense")
