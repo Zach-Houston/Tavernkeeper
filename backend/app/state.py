@@ -103,18 +103,13 @@ def _fmt_item(name: str, count: int | None) -> str:
 # --- applying tags -----------------------------------------------------------------
 
 def _level_up(c: Character) -> str:
-    c.level = min(20, c.level + 1)
-    m = re.fullmatch(r"\s*(\d+)d(\d+)\s*", c.hit_dice)
-    gain = max(1, ability_mod(c.abilities.get("constitution", 10)) + (int(m.group(2)) // 2 + 1 if m else 5))
-    if m:
-        c.hit_dice = f"{int(m.group(1)) + 1}d{m.group(2)}"
-    c.max_hp += gain
-    c.hp += gain
-    gained = rules.sync_level(c)
-    text = f"Level {c.level}! +{gain} max HP."
-    if gained:
-        text += " New: " + ", ".join(gained) + "."
-    return text + " Check your class features for this level."
+    """The DM's level-up: the level at once, with the fixed average HP, the SRD subclass and no other choices;
+    what is still open waits on `Character.pending_levelup` for the player (see levelup.py)."""
+    from . import levelup  # local: levelup imports rules and builder
+
+    new, notes = levelup.apply(c, {}, defer=True)
+    levelup.copy_into(c, new)
+    return " ".join(notes)
 
 
 # --- hit points, death and concentration ----------------------------------------------------

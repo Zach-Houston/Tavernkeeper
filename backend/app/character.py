@@ -102,6 +102,11 @@ class Character(BaseModel):
     dead: bool = False
     exhaustion: int = Field(0, ge=0, le=6)
     rules_init: bool = False  # slots and class resources have been filled in from class and level
+    # Level-up (see levelup.py). armor: the equipment id of the worn armor, "none" for no armor, "" when the
+    # sheet has no record (AC is then never recomputed); pending_levelup: choices a level-up left open.
+    armor: str = ""
+    shield: bool = False
+    pending_levelup: list[dict] = Field(default_factory=list)
 
     model_config = {"populate_by_name": True}
 

@@ -49,6 +49,7 @@ export interface Character {
   race: string;
   class: string;
   level: number;
+  subclass?: string;
   xp: number;
   background: string;
   alignment: string;
@@ -81,6 +82,16 @@ export interface Character {
   exhaustion: number;
   arcane_budget?: number;
   rules_init: boolean;
+  armor?: string;
+  shield?: boolean;
+  pending_levelup?: PendingLevelUp[];
+}
+
+/** A level gained by the DM's [[level up]] or [[xp]] tag whose choices the player hasn't made yet. */
+export interface PendingLevelUp {
+  level: number;
+  hp_gain?: number;
+  open: Record<string, number | string | boolean>;
 }
 
 export interface SpellSlots {

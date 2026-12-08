@@ -9,7 +9,7 @@ import logging
 import random
 from typing import AsyncIterator, Awaitable
 
-from . import agency, combat, db, declared, dicefix, embed, ollama, prompts, referee, rolls, rules, state
+from . import agency, combat, db, declared, dicefix, embed, levelup, ollama, prompts, referee, rolls, rules, state
 from .character import Character
 
 log = logging.getLogger(__name__)
@@ -550,6 +550,34 @@ def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, l
     out["message"] = db.add_message(campaign["id"], "roll", text, data)
     out["character"] = db.get_campaign(campaign["id"])["character"]
     return out
+
+
+DM_LEVELUP_NOTE = ("(App: narrate this level-up exactly as listed, without adding any mechanics, features, spells, "
+                    "bonuses or numbers of your own.)")
+
+
+def level_up(campaign: dict, choices: dict | None = None, mode: str = "apply", rng: random.Random | None = None) -> dict:
+    """The player's level-up from the Character tab: `mode` "apply" takes the next level with the given choices,
+    "resolve" settles choices a DM-granted level left open. Recorded in the story like a sheet action (the DM is
+    told exactly what was gained; Rewind and Regenerate undo it). A refused level-up returns ok false and changes
+    nothing. Returns {"ok", "text", "message", "character"}."""
+    before = campaign["character"]
+    c = Character.model_validate(before)
+    try:
+        if mode == "resolve":
+            new, notes = levelup.resolve(c, choices, rng)
+        elif mode == "apply":
+            new, notes = levelup.apply(c, choices, rng)
+        else:
+            raise TurnError(f"Unknown level-up mode: {mode}")
+    except levelup.LevelUpError as e:
+        return {"ok": False, "text": str(e), "message": None, "character": before}
+    text = f"{c.name} " + (f"reaches level {new.level}. " if mode == "apply" else "settles level-up choices. ") + " ".join(notes)
+    data = {"by": "player", "kind": "sheet", "summary": f"{text}\n{DM_LEVELUP_NOTE}",
+            "changes": [{"kind": "level up", "text": text, "ok": True}], "state_before": before}
+    db.update_campaign(campaign["id"], {"character": new.dump()})
+    return {"ok": True, "text": text, "message": db.add_message(campaign["id"], "roll", text, data),
+            "character": db.get_campaign(campaign["id"])["character"]}
 
 
 def rewind(campaign_id: int, message_id: int) -> int:

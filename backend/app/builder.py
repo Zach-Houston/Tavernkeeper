@@ -255,6 +255,7 @@ def build(b: BuildIn) -> Character:
     max_hp = max(1, cls["hit_die"] + con + race.get("hp_per_level", 0) + cls.get("hp_per_level", 0))
     kit = cls["kit"]
     dex = ability_mod(final["dexterity"])
+    armor_id = kit["armor"] or "none"
     if kit["armor"]:
         armor = equipment()["armor"][kit["armor"]]
         cap = armor["dex_cap"]
@@ -318,6 +319,8 @@ def build(b: BuildIn) -> Character:
         "hp": max_hp,
         "temp_hp": 0,
         "ac": ac,
+        "armor": armor_id,
+        "shield": bool(kit["shield"]),
         "speed": race["speed"],
         "hit_dice": f"1d{cls['hit_die']}",
         "skill_proficiencies": all_skills,
