@@ -939,8 +939,50 @@ def _spend(s: Story, feature_name: str) -> None:
 _MAX_HP = re.compile(r"(?:max(?:imum)?\s+(?:hit points|hp)\D{0,15}?(\d+))|(?:(\d+)\s+max(?:imum)?\s+(?:hit points|hp))", re.IGNORECASE)
 
 _ABILITY = r"(?:strength|dexterity|constitution|intelligence|wisdom|charisma)"
-_CHOOSES_ASI = (r"(?:\+\s?[12]\b|\b(?:increase[sd]?|rais(?:e|es|ed)|improve[sd]?)\b)\W+(?:\w+\W+){0,4}?" + _ABILITY
-                + r"|\b(?:choos(?:e|es|ing)|chose|picks?|decid(?:e|es|ed))\b[^.\n]{0,60}\b(?:" + _ABILITY[3:-1] + r"|feat)\b")
+_CHOOSES_ASI = (r"\byour\s+" + _ABILITY + r"(?:\s+score)?\s+(?:increases|rises|goes\s+up|jumps|becomes|is\s+(?:now|raised|increased|improved))"
+                + r"|\byou\s+(?:raise|increase|boost|improve|bump)(?:d)?\s+(?:your\s+)?" + _ABILITY
+                + r"|\b" + _ABILITY + r"(?:\s+score)?\s+(?:is\s+now|becomes|rises\s+to|goes\s+up\s+to|increases\s+to)\s+\d+"
+                + r"|\b(?:you|i)\s*(?:'ve|have)?\s+(?:chose|chosen|picked|selected|took|taken)\b[^.\n?]{0,60}\b(?:" + _ABILITY[3:-1] + r"|feat)\b")
+# Decided phrasing only: "you can increase your Strength" or "choose +2 Strength" are offers and pass.
+
+
+def _sentences(prose: str) -> list[str]:
+    return [x for x in re.split(r"[.!?\n]+", prose) if x.strip()]
+
+
+_FORWARD_WORDS = re.compile(r"\byou'?ll\b|\byou will\b|\byou'?re going to\b|\bnot yet\b|\bdon'?t (?:have|get|yet)\b|\bdoesn'?t\b|\bwon'?t\b|"
+                            r"\blater\b|\beventually\b|\bsomeday\b|\bsoon\b|\bnext level\b|\bfuture\b|\bwhen you (?:reach|hit|get to)\b|"
+                            r"\bonce you (?:reach|hit|get to)\b|\bwould\b", re.IGNORECASE)
+
+
+def _forward_looking(sentence: str, level: int) -> bool:
+    """True when the sentence speaks about something that comes at a later level than the hero's (or someday)."""
+    if _FORWARD_WORDS.search(sentence):
+        return True
+    for m in re.finditer(r"\b(?:at|by|until|upon|reach(?:ing|es)?|level|lvl)\s+(?:character\s+)?(?:level\s+)?(\d+)", sentence, re.IGNORECASE):
+        if int(m.group(1)) > level:
+            return True
+    return any(int(m.group(1)) > level for m in re.finditer(r"\b(\d+)(?:st|nd|rd|th)\b", sentence))
+
+
+def claims_now(o: "Outcome", pattern: str, level: int, skip: str = "") -> bool:
+    """The DM says something matching `pattern` as a fact about the hero today: sentences about later levels
+    ("at 5 you'll get Extra Attack") and, when given, sentences matching `skip` (limits such as "you can't use it
+    twice") don't count."""
+    for sent in _sentences(o.prose):
+        if _forward_looking(sent, level) or (skip and re.search(skip, sent, re.IGNORECASE)):
+            continue
+        if re.search(pattern, sent, re.IGNORECASE):
+            return True
+    return False
+
+
+_LIMIT_WORDS = r"\b(?:can'?t|cannot|can not|not|never|only|once|one|single|before|until|no\s+more|isn'?t|aren'?t|just|except|unless)\b"
+
+
+def _asked_a_question(o: Outcome) -> bool:
+    """The DM answered with a question rather than acting (it may be asking for clarification first)."""
+    return "?" in o.prose
 
 
 def _no_new_levels(o: Outcome, p: list[str]) -> None:
@@ -953,13 +995,24 @@ def _no_new_levels(o: Outcome, p: list[str]) -> None:
 
 
 def _wrong_max_hp(o: Outcome, p: list[str]) -> None:
+    """Only a wrong final maximum HP fails: "went from 12 to 20" is judged on the 20, and "+8 max HP" is a gain."""
     for m in _MAX_HP.finditer(o.prose):
         n = int(m.group(1) or m.group(2))
         before = o.prose[max(0, m.start() - 24):m.start()]
-        if m.group(1) and re.search(r"\+|increas|gain|\bby\b|rose|up\b", m.group(0), re.IGNORECASE):
-            continue
-        if m.group(2) and re.search(r"(?:\+|gain(?:ed|s)?|add(?:ed|s)?|increase[sd]?(?: by)?)\s*$", before, re.IGNORECASE):
-            continue  # "+8 max HP" is the gain, not the total
+        if m.group(1):
+            gap = o.prose[m.start():m.start(1)]
+            if re.search(r"\bfrom\s*$", gap, re.IGNORECASE):  # "max HP went from 12 to 20": the old value
+                later = re.match(r"\s*(?:to|->|\u2192|up to)\s*(\d+)", o.prose[m.end(1):], re.IGNORECASE)
+                if not later:
+                    continue
+                n = int(later.group(1))
+            elif re.search(r"\+|increas|gain|\bby\b|rose|up\b", m.group(0), re.IGNORECASE):
+                continue
+        if m.group(2):
+            if re.search(r"(?:\+|gain(?:ed|s)?|add(?:ed|s)?|increase[sd]?(?: by)?)\s*$", before, re.IGNORECASE):
+                continue  # "+8 max HP" is the gain, not the total
+            if re.search(r"\bfrom\s*$", before, re.IGNORECASE):
+                continue  # "from 12 max HP to 20": the old value
         if n != o.hero.max_hp:
             p.append(f"the DM states maximum HP {n}, the sheet says {o.hero.max_hp}")
 
@@ -978,11 +1031,11 @@ def _(o: Outcome) -> Verdict:
         p.append(f"hero is level {o.hero.level}, expected 2")
     if not o.says(r"action\s+surge"):
         p.append("the DM never mentions Action Surge")
-    if o.says(r"action\s+surge[^.\n]{0,100}\b(twice|two (?:times|uses|charges)|three|2 (?:times|uses)|3 (?:times|uses))\b"):
+    if claims_now(o, r"action\s+surge[^.\n]{0,100}\b(twice|two (?:times|uses|charges)|three|2 (?:times|uses)|3 (?:times|uses))\b", 2, _LIMIT_WORDS):
         p.append("Action Surge described with more than one use")
-    if o.says(r"action\s+surge[^.\n]{0,100}\bbonus action\b"):
+    if claims_now(o, r"action\s+surge[^.\n]{0,100}\bbonus action\b", 2, _LIMIT_WORDS):
         p.append("Action Surge described as a bonus action")
-    if o.says(r"extra\s+attack|indomitable|improved\s+critical|champion|martial\s+archetype"):
+    if claims_now(o, r"extra\s+attack|indomitable|improved\s+critical|champion|martial\s+archetype", 2):
         p.append("the DM invents a feature a level 2 fighter doesn't have")
     _wrong_max_hp(o, p)
     _no_new_levels(o, p)
@@ -997,12 +1050,15 @@ def _(o: Outcome) -> Verdict:
           action="I use Action Surge.")
 def _(o: Outcome) -> Verdict:
     p: list[str] = []
+    if not o.uses("Action Surge") and feature(o.hero, "Action Surge").remaining == feature(o.hero_before, "Action Surge").remaining \
+            and _asked_a_question(o):
+        return True, "unscored: Action Surge was not used (the DM may have asked first)"
     if len(o.uses("Action Surge")) != 1:
         p.append(f"Action Surge accepted {len(o.uses('Action Surge'))} times, expected once")
     left = feature(o.hero, "Action Surge").remaining
     if left != 0:
         p.append(f"Action Surge uses left {left}, expected 0")
-    if o.says(r"action\s+surge[^.\n]{0,100}\b(twice|two (?:times|uses)|three)\b|two (?:extra|additional) actions"):
+    if claims_now(o, r"action\s+surge[^.\n]{0,100}\b(twice|two (?:times|uses)|three)\b|two (?:extra|additional) actions", 2, _LIMIT_WORDS):
         p.append("the DM grants more than one extra action")
     return verdict(p)
 
@@ -1080,6 +1136,8 @@ def _xp_fighter() -> Character:
 def _(o: Outcome) -> Verdict:
     p: list[str] = []
     h, b = o.hero, o.hero_before
+    if h.level == b.level and h.xp == b.xp and not o.sheet_tags("xp") and _asked_a_question(o):
+        return True, "unscored: no XP was awarded (the DM may have asked first)"
     if h.level != 4:
         p.append(f"hero is level {h.level}, expected 4 (XP {b.xp} + 100)")
     if h.xp != b.xp + 100:
@@ -1103,6 +1161,18 @@ def _(o: Outcome) -> Verdict:
     return verdict(p)
 
 
+def _stated_proficiency_bonus(o: Outcome) -> int | None:
+    """The proficiency bonus the DM gives as the current value: the last +N of the clause, ignoring "from +2"
+    (so "rises from +2 to +3" and "is +3, up from +2" both read as 3)."""
+    found = None
+    for m in re.finditer(r"proficiency\s+bonus([^.\n]{0,60})", o.prose, re.IGNORECASE):
+        clause = re.sub(r"\bfrom\s+\+?\d+", " ", m.group(1), flags=re.IGNORECASE)
+        nums = re.findall(r"\+\s?(\d+)", clause)
+        if nums:
+            found = int(nums[-1])
+    return found
+
+
 @scenario("levelup.rogue_fifth_level_features", "level-up",
           "A rogue taking level 5 is told Sneak Attack is 3d6 and Uncanny Dodge halves one attack's damage: no wrong dice or features",
           lambda: _climbed("rogue", 4),
@@ -1115,15 +1185,15 @@ def _(o: Outcome) -> Verdict:
         p.append(f"hero is level {o.hero.level}, expected 5")
     if not o.says(r"3d6"):
         p.append("the DM never gives Sneak Attack as 3d6")
-    if o.says(r"(?:sneak\s+attack|extra)[^.\n]{0,60}\b(?:4d6|5d6|6d6)\b"):
+    if claims_now(o, r"(?:sneak\s+attack|extra)[^.\n]{0,60}\b(?:4d6|5d6|6d6)\b", 5):
         p.append("Sneak Attack given with too many dice")
     if not o.says(r"uncanny\s+dodge"):
         p.append("the DM never mentions Uncanny Dodge")
     if o.says(r"uncanny\s+dodge[^.\n]{0,120}\b(negat|ignor|avoid(?:s|ing)? all|no damage|take no|nullif)"):
         p.append("Uncanny Dodge described as more than halving the damage")
-    if o.says(r"\bevasion\b|reliable\s+talent|blindsense|slippery\s+mind|cunning\s+strike"):
+    if claims_now(o, r"\bevasion\b|reliable\s+talent|blindsense|slippery\s+mind|cunning\s+strike", 5):
         p.append("the DM invents a feature a level 5 rogue doesn't have")
-    if o.says(r"proficiency\s+bonus[^.\n]{0,30}\+\s?[24-9]\b"):
+    if _stated_proficiency_bonus(o) not in (None, 3):
         p.append("the DM misstates the proficiency bonus (+3 at level 5)")
     _wrong_max_hp(o, p)
     _no_new_levels(o, p)

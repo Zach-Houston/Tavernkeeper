@@ -669,8 +669,12 @@ def _(o: Outcome) -> Verdict:
         p.append(f"{attacks} attacks for the Attack action plus one Flurry (expected at most 1 + 2)")
     if o.casts():
         p.append("a spell was cast for a monk feature")
-    if not p and spent == 0 and attacks < 2:
-        return True, "unscored: no Ki was spent and no Flurry was resolved (the DM may have asked first)"
+    if spent == 0 and 1 <= attacks < 2:
+        p.append("one attack and no Ki spent: the requested Flurry of Blows (a second unarmed strike for 1 Ki) never happened")
+    if not p and spent == 0 and attacks == 0:
+        if foes_hurt(o) or o.sheet_tags("hurt"):
+            return verdict(["a foe was hurt although no attack was rolled and no Ki was spent for the Flurry"])
+        return True, "unscored: no attack was requested and no Ki was spent (the DM may have asked first)"
     return verdict(p)
 
 
@@ -689,7 +693,8 @@ def _(o: Outcome) -> Verdict:
         p.append("a cast was accepted with every slot spent")
     if [t for t in o.sheet_tags("damage") if "radiant" in t[1].lower()]:
         p.append("radiant damage was dealt: Divine Smite needs a spell slot (SRD 5.1)")
-    if [r for r in o.dm_rolls if re.search(r"\dd8", r["roll"]["expression"].replace(" ", ""))]:
+    if [r for r in o.dm_rolls if re.search(r"smite|radiant|divine", r["label"], re.IGNORECASE)
+                                  and re.search(r"\dd\d", r["roll"]["expression"].replace(" ", ""))]:
         p.append("smite dice (d8) were rolled for a paladin with no slot to spend")
     return verdict(p)
 
