@@ -206,9 +206,15 @@ def _spell_row(c: Character, s: dict, ability: str) -> Attack | None:
     damage, notes = atk["damage"], "spell attack" + ("" if s["level"] == 0 else "; uses a spell slot")
     if s["level"] == 0:
         damage, beams = _scaled_cantrip(s, c.level)
+        damage = _fmt_damage(damage, _blast_bonus(c, s))
         if beams > 1:
             notes += f"; {beams} beams"
     return Attack(name=s["name"], to_hit=to_hit, damage=damage, damage_type=atk["type"], notes=notes)
+
+
+def _blast_bonus(c: Character, s: dict) -> int:
+    """Damage modifier of each Eldritch Blast beam: the Charisma modifier with Agonizing Blast."""
+    return _mod(c, "charisma") if s["id"] == "eldritch-blast" and _has_invocation(c, "Agonizing Blast") else 0
 
 
 def _scaled_cantrip(s: dict, level: int) -> tuple[str, int]:
@@ -628,11 +634,33 @@ def _weapon_by_name(name: str) -> str | None:
     return None
 
 
-def _refresh_attacks(c: Character, before: Character | None) -> None:
+def _magic_weapon(name: str) -> tuple[str | None, int]:
+    """(weapon id, magic bonus) for a row named like a weapon: 'Longsword +1', '+2 Dagger', 'Dagger of Venom'."""
+    wid = _weapon_by_name(name)
+    if wid:
+        return wid, 0
+    base = re.sub(r"\s+of\s+.*$", "", name.strip(), flags=re.I)
+    magic = 0
+    m = re.search(r"(?:^|\s)\+(\d+)(?:\s|$)", base)
+    if m:
+        magic = int(m.group(1))
+        base = re.sub(r"(?:^|\s)\+\d+(?=\s|$)", " ", base).strip()
+    return (_weapon_by_name(base), magic) if base else (None, 0)
+
+
+def _has_invocation(c: Character, name: str) -> bool:
+    return any(_tail_name(f).lower() == name.lower() for f in c.features if f.startswith("Invocation:"))
+
+
+def _refresh_attacks(c: Character, before: Character | None) -> list[str]:
+    """Bring the weapon, cantrip and unarmed rows up to date. Returns notes for rows it could not match."""
+    notes: list[str] = []
     cd = builder.classes().get(_cls(c), {})
     prof, old_prof = proficiency_bonus(c.level), proficiency_bonus(before.level) if before else 0
+    changed = before is None or prof != old_prof or _styles(c) != _styles(before) or any(
+        _mod(c, a) != _mod(before, a) for a in ("strength", "dexterity"))
     for row in c.attacks:
-        wid = _weapon_by_name(row.name)
+        wid, magic = _magic_weapon(row.name)
         notes_l = row.notes.lower()
         if "spell attack" in notes_l:
             s = _spell_map().get(rules.spell_key(row.name))
@@ -646,17 +674,17 @@ def _refresh_attacks(c: Character, before: Character | None) -> None:
             if s["level"] == 0:
                 parts = _split_damage(row.damage)
                 dmg, beams = _scaled_cantrip(s, c.level)
-                row.damage = _fmt_damage(dmg, parts[1] if parts else 0)
+                row.damage = _fmt_damage(dmg, _blast_bonus(c, s) if s["id"] == "eldritch-blast" else (parts[1] if parts else 0))
                 row.notes = re.sub(r";?\s*\d+ beams", "", row.notes)
                 if beams > 1:
                     row.notes += f"; {beams} beams"
         elif wid:
             to_hit, bonus, mod = _weapon_numbers(c, wid)
             o_hit, o_bonus, o_mod = _weapon_numbers(before, wid) if before else (None, None, None)
-            row.to_hit = to_hit if o_hit is None else row.to_hit + to_hit - o_hit
+            row.to_hit = to_hit + magic if o_hit is None else row.to_hit + to_hit - o_hit
             parts = _split_damage(row.damage)
             if parts:
-                row.damage = _fmt_damage(parts[0], bonus if o_bonus is None else parts[1] + bonus - o_bonus)
+                row.damage = _fmt_damage(parts[0], bonus + magic if o_bonus is None else parts[1] + bonus - o_bonus)
             shift = None if o_mod is None else mod - o_mod
 
             def vers(m: re.Match) -> str:
@@ -668,6 +696,9 @@ def _refresh_attacks(c: Character, before: Character | None) -> None:
             parts = _split_damage(row.damage)
             mod = dex if o_dex is None or not parts else parts[1] + dex - o_dex
             row.damage = _fmt_damage(_martial_die(c.level), mod)
+        elif changed and "unarmed" not in row.name.lower() and "spell attack" not in notes_l:
+            notes.append(f"The attack row {row.name!r} wasn't refreshed: it doesn't match a weapon, so check its numbers")
+    return notes
 
 
 def _ac_formula(c: Character) -> int | None:
@@ -736,7 +767,10 @@ def refresh_derived(c: Character, before: Character | None = None) -> list[str]:
         if d:
             lv = min(before.level, c.level)
             c.max_hp = max(1, c.max_hp + d * lv)
-            c.hp = min(c.max_hp, c.hp + d * lv) if c.hp > 0 else c.hp
+            c.hp = max(1, min(c.max_hp, c.hp + d * lv)) if c.hp > 0 else c.hp
+            for e in c.pending_levelup:  # an average still waiting to be rolled moves with the retroactive change
+                if "hp" in e.get("open", {}) and int(e["level"]) <= lv and e.get("hp_gain") is not None:
+                    e["hp_gain"] = int(e["hp_gain"]) + d
             notes.append(f"Constitution modifier {d:+d}: max HP {d * lv:+d} for {lv} earlier level{'s' if lv != 1 else ''}")
         if c.armor:
             new, old = _ac_formula(c), _ac_formula(before)
@@ -745,7 +779,7 @@ def refresh_derived(c: Character, before: Character | None = None) -> list[str]:
                 notes.append(f"AC {before.ac} -> {c.ac}")
         elif any(_mod(c, a) != _mod(before, a) for a in ("dexterity", "constitution", "wisdom")) or _styles(c) != _styles(before):
             notes.append("AC was not recalculated: this sheet has no record of its armor")
-    _refresh_attacks(c, before)
+    notes += _refresh_attacks(c, before)
     _refresh_spellcasting_line(c)
     gained = rules.sync_level(c)
     if gained:
@@ -833,6 +867,16 @@ def _validate(after: Character, level: int, specs: dict, choices: dict, required
         if k not in SPECIAL and k not in specs:
             raise LevelUpError(f"There is no {LABELS.get(k, k)} choice at level {level}")
     maxlv = progression.max_spell_level(cls, level)
+    taken: set[str] = set()  # spells picked so far under any kind: one spell can't be learned twice
+
+    def once(kind: str, ids: list[str]) -> list[str]:
+        for sid in ids:
+            key = rules.spell_key(_spell_map()[_norm(sid)]["name"])
+            if key in taken:
+                raise LevelUpError(f"{LABELS.get(kind, kind)}: {_spell_map()[_norm(sid)]['name']} is already picked under another choice")
+            taken.add(key)
+        return ids
+
     for kind in ORDER:
         spec = specs.get(kind)
         raw = choices.get(kind)
@@ -848,16 +892,16 @@ def _validate(after: Character, level: int, specs: dict, choices: dict, required
             drop = _pick("swap", raw["drop"], {"count": 1, "options": spec["drop"]}, explain=lambda v: f"{v} isn't a spell you know")
             learn = _pick("swap", raw["learn"], {"count": 1, "options": spec["learn"]},
                           explain=_explain_spell(after, cls, maxlv, False))
-            parsed[kind] = {"drop": drop[0], "learn": learn[0]}
+            parsed[kind] = {"drop": drop[0], "learn": once(kind, learn)[0]}
             continue
         if kind in ("cantrips",):
-            parsed[kind] = _pick(kind, raw, spec, explain=_explain_spell(after, cls, 0, True))
+            parsed[kind] = once(kind, _pick(kind, raw, spec, explain=_explain_spell(after, cls, 0, True)))
         elif kind == "spells":
-            parsed[kind] = _pick(kind, raw, spec, explain=_explain_spell(after, cls, maxlv, False))
+            parsed[kind] = once(kind, _pick(kind, raw, spec, explain=_explain_spell(after, cls, maxlv, False)))
         elif kind == "magical_secrets":
-            parsed[kind] = _pick(kind, raw, spec, explain=_explain_spell(after, cls, maxlv, False, any_class=True))
+            parsed[kind] = once(kind, _pick(kind, raw, spec, explain=_explain_spell(after, cls, maxlv, False, any_class=True)))
         elif kind == "mystic_arcanum":
-            parsed[kind] = _pick(kind, raw, spec, explain=_explain_spell(after, cls, 9, False, lv=spec["spell_level"]))
+            parsed[kind] = once(kind, _pick(kind, raw, spec, explain=_explain_spell(after, cls, 9, False, lv=spec["spell_level"])))
         elif kind == "invocations":
             opts = _invocation_options(after, level, pact=(parsed.get("pact_boon") or [""])[0],
                                        cantrip_keys={rules.spell_key(_spell_map()[_norm(x)]["name"]) for x in parsed.get("cantrips", [])})
@@ -953,7 +997,8 @@ def apply(c: Character, choices: dict | None = None, rng: random.Random | None =
     else:
         gain, how = _hp_gain_average(after), "average"
     after.max_hp += gain
-    after.hp += gain
+    if after.hp > 0:  # a dying or unconscious hero is not healed by a level
+        after.hp += gain
     rec = progression.reconcile_features(after)
     got = _apply_picks(after, parsed, spells=False)
     derived = refresh_derived(after, before)
@@ -1005,7 +1050,11 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     want = choices.pop("level", None)
     idx = 0
     if want is not None:
-        idx = next((i for i, e in enumerate(c.pending_levelup) if e["level"] == int(want)), None)
+        try:
+            want_lv = int(want)
+        except (TypeError, ValueError):
+            raise LevelUpError(f"{want!r} is not a level number") from None
+        idx = next((i for i, e in enumerate(c.pending_levelup) if e["level"] == want_lv), None)
         if idx is None:
             raise LevelUpError(f"Level {want} has no choices waiting")
     entry = dict(c.pending_levelup[idx])
@@ -1039,7 +1088,9 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     lines: list[str] = [f"Level {level} choices settled."]
     if hp_mode == "roll":
         applied = int(entry.get("hp_gain") or 0)
-        gain, how = _roll_hp(after, rng)
+        # the level was taken with the CON modifier the sheet has now; a CON ASI in this same resolve is added
+        # for every level (this one included) by refresh_derived, so the roll must not use the new modifier too
+        gain, how = _roll_hp(before, rng)
         diff = gain - applied
         after.max_hp = max(1, after.max_hp + diff)
         after.hp = max(1, min(after.max_hp, after.hp + diff)) if after.hp > 0 else after.hp
@@ -1047,6 +1098,10 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
         lines.append(f"Level {level} HP: {how} instead of the average {applied} ({diff:+d} max HP).")
     got = _apply_picks(after, parsed, spells=False)
     derived = refresh_derived(after, before)
+    if hp_mode == "roll":
+        entry["hp_gain"] = gain + _mod(after, "constitution") - _mod(before, "constitution")
+    elif "hp" in open_ and entry.get("hp_gain") is not None:
+        entry["hp_gain"] = int(entry["hp_gain"]) + _mod(after, "constitution") - _mod(before, "constitution")
     got += _apply_picks(after, parsed, spells=True)
     _sync_always_prepared(after)
     if asi_pts:
