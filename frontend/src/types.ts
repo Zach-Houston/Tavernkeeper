@@ -94,6 +94,70 @@ export interface PendingLevelUp {
   open: Record<string, number | string | boolean>;
 }
 
+/** One option of a level-up choice (the backend sends `value` back). */
+export interface LevelUpOption {
+  value: string;
+  label: string;
+  summary?: string;
+  level?: number;
+}
+
+export interface LevelUpSpec {
+  label: string;
+  required?: boolean;
+  count?: number;
+  exact?: boolean;
+  kind?: string;
+  prepared_count?: number;
+  spell_level?: number;
+  options?: LevelUpOption[];
+  drop?: LevelUpOption[];
+  learn?: LevelUpOption[];
+  points?: number;
+  max_score?: number;
+  abilities?: Record<string, { score: number; plus1: boolean; plus2: boolean }>;
+  /** hit points: the die, CON modifier, the average gain and the roll expression */
+  die?: number;
+  con_mod?: number;
+  bonus?: number;
+  average?: number;
+  gain_average?: number;
+  roll?: string;
+  /** pending levels: the average already applied */
+  applied?: number | null;
+}
+
+export interface LevelUpSlot { level: number; max: number; pact: boolean }
+export interface LevelUpResource { name: string; max: number; recharge: string }
+
+export interface LevelUpPlan {
+  level: number;
+  from_level: number;
+  class: string;
+  hp: LevelUpSpec;
+  proficiency_bonus: { before: number; after: number };
+  features: { added: string[]; replaced: { old: string; new: string }[]; removed: string[] };
+  slots: { before: LevelUpSlot[]; after: LevelUpSlot[] };
+  resources: { before: LevelUpResource[]; after: LevelUpResource[] };
+  choices: Record<string, LevelUpSpec>;
+}
+
+export interface LevelUpPendingView {
+  level: number;
+  hp_gain?: number | null;
+  open: Record<string, number | string | boolean>;
+  choices: Record<string, LevelUpSpec>;
+}
+
+export interface LevelUpInfo {
+  level: number;
+  xp: number;
+  xp_needed: number | null;
+  xp_reached: boolean;
+  plan: LevelUpPlan | null;
+  pending: LevelUpPendingView[];
+}
+
 export interface SpellSlots {
   level: number;
   max: number;

@@ -5,6 +5,7 @@ import type {
   Character,
   ContextReport,
   GenerateEvent,
+  LevelUpInfo,
   Message,
   Settings,
   SheetActionBody,
@@ -70,6 +71,12 @@ export const api = {
   condense: (id: number) => request<Campaign>(`/campaigns/${id}/condense`, { method: "POST" }),
   sheetAction: (id: number, body: SheetActionBody) =>
     request<SheetActionResult>(`/campaigns/${id}/sheet-action`, { method: "POST", body: JSON.stringify(body) }),
+  levelUpInfo: (id: number) => request<LevelUpInfo>(`/campaigns/${id}/level-up`),
+  levelUp: (id: number, mode: "apply" | "resolve", choices: Record<string, unknown>) =>
+    request<SheetActionResult>(`/campaigns/${id}/level-up${mode === "resolve" ? "/resolve" : ""}`, {
+      method: "POST",
+      body: JSON.stringify({ choices }),
+    }),
   roll: (id: number, expression: string) =>
     request<Message>(`/campaigns/${id}/roll`, {
       method: "POST",
