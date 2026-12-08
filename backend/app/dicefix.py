@@ -288,6 +288,19 @@ def crit_request(req: rolls.RollRequest, campaign: dict, messages: list[dict], h
     block = classify(req.expression, label, campaign)
     if block is None or block[0] != "damage":
         return req
+    mate = paired_attack(req, campaign, messages, hero)
+    if mate is None or mate.get("natural") != 20:
+        return req
+    return rolls.RollRequest(kind=req.kind, raw=req.raw, expression=dice.normalize(dice.double_dice(block[4])),
+                             label=label)  # the stat-block dice doubled, even if the DM wrote them doubled already
+
+
+def paired_attack(req: rolls.RollRequest, campaign: dict, messages: list[dict], hero: Character) -> dict | None:
+    """The attack roll on the hero that the monster damage roll `req` pairs with (see crit_request), or None."""
+    label = req.label or ""
+    block = classify(req.expression, label, campaign)
+    if block is None or block[0] != "damage":
+        return None
     names = _hero_names(hero)
 
     def aimed_elsewhere(text: str) -> bool:
@@ -318,12 +331,37 @@ def crit_request(req: rolls.RollRequest, campaign: dict, messages: list[dict], h
         elif not aimed_elsewhere(text) and _hits(r, hero):
             pending.append(r)
     if aimed_elsewhere(label):
-        return req
-    mate = next((a for a in pending if same(key(a), mine)), None)
-    if mate is None or mate.get("natural") != 20:
-        return req
-    return rolls.RollRequest(kind=req.kind, raw=req.raw, expression=dice.normalize(dice.double_dice(block[4])),
-                             label=label)  # the stat-block dice doubled, even if the DM wrote them doubled already
+        return None
+    return next((a for a in pending if same(key(a), mine)), None)
+
+
+_CRIT_WORD_RE = re.compile(r"\bcrit(?:ical)?\b", re.IGNORECASE)
+
+
+def damage_key(req: rolls.RollRequest, campaign: dict) -> tuple[str, str, str] | None:
+    """(creature, action, instance) of a monster damage roll, or None."""
+    block = classify(req.expression, req.label or "", campaign)
+    return (block[1]["name"], block[2]["name"], block[5]) if block and block[0] == "damage" else None
+
+
+def repeats_doubled_crit(req: rolls.RollRequest, campaign: dict, doubled: list[tuple[tuple, str]],
+                         messages: list[dict], hero: Character) -> str | None:
+    """The label of the damage roll this reply already doubled for a crit that `req` repeats, or None. A DM who
+    splits a monster's crit into its damage and a "crit damage" roll of the same dice ("1d12+3" twice, or the extra
+    "1d12") is asking again for the dice the app already doubled. Other dice (a 2d8 poison rider) are their own
+    damage, and a roll with an attack of its own to pair with is never one of these (see crit_request)."""
+    block = classify(req.expression, req.label or "", campaign)
+    if block is None or block[0] != "damage":
+        return None
+    got, base = _canon(req.expression), _canon(block[4])
+    if not got or not base or got[0] != base[0] or paired_attack(req, campaign, messages, hero) is not None:
+        return None
+    mine = (block[1]["name"], block[2]["name"], block[5])
+    for key, label in doubled:
+        if key and key[:2] == mine[:2] and (key[2] == mine[2] or not key[2] or not mine[2]) and (
+                _CRIT_WORD_RE.search(req.label or "") or _CRIT_WORD_RE.search(label)):
+            return label
+    return None
 
 
 def fix_hero_damage(text: str, campaign: dict, messages: list[dict], hero: Character,

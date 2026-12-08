@@ -368,12 +368,20 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
             return
         fresh = db.get_campaign(campaign_id)  # after this reply's [[spawn]] tags, so new monsters are known
         hero = Character.model_validate(fresh["character"])
+        doubled: list[tuple[tuple, str]] = []  # crit damage this reply already rolled with doubled dice
         for req in dicefix.attacks_first(dm_rolls, fresh):
             crit_req = dicefix.crit_request(req, fresh, db.list_messages(campaign_id), hero)
+            if crit_req is req and (first := dicefix.repeats_doubled_crit(req, fresh, doubled, db.list_messages(campaign_id), hero)):
+                result = {"by": "dm", "kind": "roll", "label": req.label, "total": 0, "crit_repeat": True,
+                          "summary": f"{req.label}: not rolled. The critical hit is already in {first} (the app "
+                                     f"doubled its dice), so this adds no damage"}
+                yield {"type": "message", "message": db.add_message(campaign_id, "roll", result["summary"], result)}
+                continue
             result = rolls.resolve_dm(crit_req)
             if crit_req is not req:
                 result["crit_damage"] = True  # not "crit": that key means a natural-20 attack roll
                 result["summary"] += " (critical hit: damage dice doubled)"
+                doubled.append((dicefix.damage_key(req, fresh), req.label))
             yield {"type": "message", "message": db.add_message(campaign_id, "roll", result["summary"], result)}
         if dm_msg["data"]["requests"]:
             return  # the player has a roll to make before the story continues

@@ -230,3 +230,42 @@ def test_rules_exhaustion_is_clamped_to_zero_through_six():
     assert c.exhaustion == 0
     c, _ = state.apply_tags("[[condition add Exhaustion 0]]", c)
     assert c.exhaustion == 0
+
+
+
+# --- a crit the DM splits into its damage and a "crit damage" roll ---------------------------------------------------
+
+def dm_dice(rolled):
+    return [(r["roll"]["expression"] if r.get("roll") else "not rolled") for r in rolled if "d20" not in str(r.get("roll", {}).get("expression", ""))]
+
+
+@pytest.mark.parametrize("split", [
+    "[[roll 1d12+3 | Orc greataxe damage]] [[roll 1d12+3 | Orc greataxe crit damage]]",
+    "[[roll 1d12+3 | Orc greataxe critical damage]] [[roll 1d12+3 | Orc greataxe damage]]",
+    "[[roll 1d12+3 | Orc greataxe damage]] [[roll 1d12 | Orc greataxe extra crit dice]]",
+])
+def test_rules_a_crit_split_into_two_damage_rolls_is_rolled_once_with_doubled_dice(game, monkeypatch, split):
+    cid, replies, _ = game
+    rolled = turn(cid, replies, monkeypatch, [20, 5, 5, 5, 5], f"The axe falls. {ORC_ATTACK} {split}")
+    assert dm_dice(rolled) == ["2d12+3", "not rolled"]
+    assert rolled[-1]["total"] == 0 and rolled[-1]["crit_repeat"]
+
+
+def test_rules_a_crit_damage_label_does_not_drop_the_next_hit_of_a_multiattack(game, monkeypatch):
+    cid, replies, _ = game
+    atk = "[[roll 1d20+5 | Bandit Captain scimitar attack vs AC 18]]"
+    reply = (f"Two blows. {atk} [[roll 1d6+3 | Bandit Captain scimitar crit damage]] "
+             f"{atk} [[roll 1d6+3 | Bandit Captain scimitar damage]]")
+    rolled = turn(cid, replies, monkeypatch, [20, 15, 1, 1, 1], reply)
+    assert dm_dice(rolled) == ["2d6+3", "1d6+3"]
+
+
+def test_rules_other_dice_after_a_crit_are_not_taken_for_its_repeat():
+    from app import rolls
+    doubled = [(("Orc", "Greataxe", ""), "Orc greataxe crit damage")]
+    hero_sheet = fighter()
+    same = rolls.RollRequest(kind="roll", raw="", expression="1d12+3", label="Orc greataxe crit damage")
+    other = rolls.RollRequest(kind="roll", raw="", expression="2d8", label="Orc greataxe crit fire damage")
+    assert dicefix.repeats_doubled_crit(same, MONSTERS, doubled, [], hero_sheet) == "Orc greataxe crit damage"
+    assert dicefix.repeats_doubled_crit(other, MONSTERS, doubled, [], hero_sheet) is None
+    assert dicefix.repeats_doubled_crit(same, MONSTERS, [], [], hero_sheet) is None  # nothing was doubled
