@@ -553,7 +553,8 @@ def sheet_action(campaign: dict, action: str, name: str = "", amount: int = 1, l
 
 
 DM_LEVELUP_NOTE = ("(App: narrate this level-up exactly as listed, without adding any mechanics, features, spells, "
-                    "bonuses or numbers of your own.)")
+                    "bonuses or numbers of your own. When the player asks what changed, give the listed features and "
+                    "numbers as written: dice, uses, HP.)")
 
 
 def level_up(campaign: dict, choices: dict | None = None, mode: str = "apply", rng: random.Random | None = None) -> dict:
