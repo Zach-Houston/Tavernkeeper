@@ -112,7 +112,8 @@ async def play(sc: Scenario, workdir: Path, model: str | None = None, seed: int 
             msg, index = pending
             o.resolved.append(engine.resolve_pending(db.get_campaign(cid), msg["id"], index, Dice(*faces, seed=seed)))
             o.hero_after_roll.append(_hero(cid))
-            await _drain(engine.run_dm(cid), o)
+            if not engine.awaiting_more_rolls(msg["id"]):  # like the app: the DM waits for the rest of a batch of attacks
+                await _drain(engine.run_dm(cid), o)
     finally:
         dice.random = real_random
     camp = db.get_campaign(cid)

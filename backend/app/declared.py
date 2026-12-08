@@ -44,13 +44,15 @@ def _heal_for_other(label: str, expression: str, rng: random.Random | None) -> t
     return {"kind": "heal", "text": f"{label} heals someone else for {total}", "ok": True, "other": True, "rolled": total}, roll
 
 
-def apply(character: Character, declared: dict, rng: random.Random | None = None) -> dict | None:
+def apply(character: Character, declared: dict, rng: random.Random | None = None, ruling: dict | None = None) -> dict | None:
     """Apply what the player declared to `character` (changed in place). Returns None if nothing was
     declared, else {"changes", "rolls", "note", "skip"}:
     - changes: sheet changes for the chat line (refused ones carry "refused": True)
     - rolls: dice results the app rolled (healing), to be recorded as the DM's dice
     - note: what the DM is told
     - skip: duplicates to ignore in the DM's reply, as tuples for state.apply_tags
+    - mods: {"reckless": bool, "flurry": bool}, what the app does to the attack roll requests that follow
+    `ruling` is the referee's ruling for the same action: Reckless Attack and Flurry of Blows need an attack.
     """
     c = character
     changes: list[dict] = []
@@ -58,6 +60,8 @@ def apply(character: Character, declared: dict, rng: random.Random | None = None
     notes: list[str] = []
     skip: list[tuple[str, str]] = []
     who = c.name
+    mods = {"reckless": False, "flurry": False}
+    attacking = bool(ruling) and ruling.get("kind") == "attack"
 
     def record(change: dict, ok_note: str, refused_note: str) -> None:
         changes.append(change)
@@ -97,7 +101,15 @@ def apply(character: Character, declared: dict, rng: random.Random | None = None
             if rules.spell_heal_expression(c, spell, 1):  # a healing spell: nothing heals, whatever the DM tags
                 skip.append(("heal", "all"))
 
-    if feature := declared.get("feature"):
+    if (feature_name := declared.get("feature")) and rules.ki_option(feature_name):
+        skip.append(("use", rules.spell_key("Ki")))
+        skip.append(("use", rules.spell_key(rules.ki_option(feature_name))))
+    if declared.get("reckless"):
+        _reckless(c, ruling, attacking, changes, notes, mods)
+
+    if (feature := declared.get("feature")) and (option := rules.ki_option(feature)):
+        _ki_option(c, option, attacking, changes, notes, mods)
+    elif feature := declared.get("feature"):
         body = feature + (f" {declared['amount']}" if declared.get("amount") else "")
         ch = state._use(c, body)
         res = rules.find_resource(c, feature)
@@ -123,7 +135,55 @@ def apply(character: Character, declared: dict, rng: random.Random | None = None
 
     if not changes:
         return None
-    return {"changes": changes, "rolls": rolls_made, "note": " ".join(notes), "skip": skip}
+    return {"changes": changes, "rolls": rolls_made, "note": " ".join(notes), "skip": skip, "mods": mods}
+
+
+def _reckless(c: Character, ruling: dict | None, attacking: bool, changes: list[dict], notes: list[str], mods: dict) -> None:
+    """Reckless Attack (barbarian 2): advantage on the melee Strength weapon attacks this turn, and attacks
+    against the hero have advantage until their next turn. The app puts the advantage on the attack rolls."""
+    who = c.name
+    why = ""
+    if not rules.has_reckless_attack(c):
+        why = f"{who} doesn't have Reckless Attack"
+    elif rules.cannot_act(c):
+        why = f"{who} can't act ({rules.cannot_act(c)})"
+    elif not attacking:
+        why = "it is declared with the first attack of the turn, and there is no attack"
+    elif not rules.reckless_applies(c, ruling.get("weapon", "")):
+        why = "it only helps melee weapon attacks made with Strength"
+    if why:
+        changes.append({"kind": "feature", "text": f"Reckless Attack refused: {why}", "ok": False, "refused": True})
+        notes.append(f"The app refused Reckless Attack: {why}. The attack is made normally; narrate it so.")
+        return
+    mods["reckless"] = True
+    changes.append({"kind": "feature", "text": "Reckless Attack: advantage on melee Strength attacks this turn", "ok": True})
+    notes.append(f"{who} attacks recklessly: the app rolls the melee Strength attacks this turn with advantage. Until "
+                 f"{who}'s next turn every attack roll against {who} has advantage: roll the enemies' attacks with 2d20kh1.")
+
+
+def _ki_option(c: Character, option: str, attacking: bool, changes: list[dict], notes: list[str], mods: dict) -> None:
+    """A monk's Ki option (Flurry of Blows, Patient Defense, Step of the Wind): spends 1 ki point, or is refused.
+    Flurry of Blows follows the Attack action, so it also needs an attack; the app then requests the two strikes."""
+    who = c.name
+    if option == "Flurry of Blows" and not attacking:
+        ch = {"kind": "use", "text": "Flurry of Blows refused: it follows the Attack action and there is no attack", "ok": False, "refused": True}
+    else:
+        ch = state._use(c, "Ki")
+    changes.append(ch)
+    if not ch["ok"]:
+        notes.append(f"The app refused {option}: {ch['text']}. No ki was spent; narrate {who} unable to do it.")
+        return
+    ch["text"] = f"{option}: {ch['text']}"
+    if option == "Flurry of Blows":
+        mods["flurry"] = True
+        notes.append(f"The app spent 1 ki for {who}'s Flurry of Blows ({ch['text'].split(': ', 1)[1]}) and requests the two "
+                     "unarmed strikes (bonus action) after the attack. Narrate from their rolls; no [[use]] tag is needed.")
+    elif option == "Patient Defense":
+        notes.append(f"The app spent 1 ki for {who}'s Patient Defense: {who} takes the Dodge action as a bonus action, so "
+                     "attack rolls against them have disadvantage until their next turn. No [[use]] tag is needed.")
+    else:
+        notes.append(f"The app spent 1 ki for {who}'s Step of the Wind: Disengage or Dash as a bonus action, and jump distance "
+                     "doubled for the turn. No [[use]] tag is needed.")
 
 
 def _heal_points(c: Character, label: str, points: int) -> tuple[dict, None]:

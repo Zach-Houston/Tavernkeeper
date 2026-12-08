@@ -157,6 +157,14 @@ def resolve_pending(campaign: dict, message_id: int, index: int, rng: random.Ran
     return roll_msg
 
 
+def awaiting_more_rolls(message_id: int) -> bool:
+    """The referee posts every attack of the hero's turn (Extra Attack, a Flurry of Blows) as one message of
+    several roll requests; the DM waits until the last of them is rolled."""
+    msg = db.get_message(message_id)
+    return bool(msg) and msg["role"] == "dm" and bool(msg["data"].get("referee")) and any(
+        not r.get("resolved") for r in msg["data"].get("requests", []))
+
+
 def _apply_combat_tags(campaign: dict, text: str, message_id: int) -> dict | None:
     """Apply [[spawn]], [[hurt]], [[remove]], [[end combat]]; returns the new tracker state."""
     # Hits the app already applied from the hero's attack rolls since the DM's previous message.
@@ -226,6 +234,9 @@ def _apply_sheet_tags(campaign: dict, text: str, exclude_id: int | None = None,
         data["changes"] = changes
         data["state_before"] = before
         for ch in changes:
+            if ch.get("duplicate") and ch["kind"] == "level up":
+                notes = (notes or []) + ["The app ignored your [[level up]]: your [[xp]] already levelled the hero. [[xp N]] is the "
+                                         "amount gained, and it levels the hero up by itself; never add [[level up]] after it."]
             if ch.get("duplicate") and ch["kind"] == "heal" and declared_now["heal_total"] is not None:
                 notes = (notes or []) + [f"The app ignored your [[heal]]: it had already rolled and applied {declared_now['heal_total']} HP of healing."]
     if notes:
@@ -377,21 +388,22 @@ async def _review_agency(campaign_id: int, dm_msg: dict) -> AsyncIterator[dict]:
     yield {"type": "status", "text": ""}
 
 
-def apply_declared(campaign_id: int, declared_action: dict, rng: random.Random | None = None) -> list[dict]:
+def apply_declared(campaign_id: int, declared_action: dict, rng: random.Random | None = None,
+                   ruling: dict | None = None) -> list[dict]:
     """Apply what the player declared their hero casts, uses or does (spell, feature, rest). Spends or
     refuses, rolls the hero's own healing, and records a sheet line the DM reads. Returns the new messages
     (healing dice first, then the sheet line); [] if there was nothing to apply."""
     campaign = db.get_campaign(campaign_id)
     before = campaign["character"]
     c = Character.model_validate(before)
-    done = declared.apply(c, declared_action, rng)
+    done = declared.apply(c, declared_action, rng, ruling)
     if done is None:
         return []
     out = [db.add_message(campaign_id, "roll", r["summary"], r) for r in done["rolls"]]
     heal_total = next((ch["rolled"] for ch in done["changes"] if ch.get("kind") == "heal" and ch.get("ok") and not ch.get("other")), None)
     text = "; ".join(ch["text"] for ch in done["changes"])
     data = {"by": "player", "kind": "sheet", "summary": f"{done['note']}", "changes": done["changes"], "state_before": before,
-            "declared": {"skip": [list(x) for x in done["skip"]], "heal_total": heal_total}}
+            "declared": {"skip": [list(x) for x in done["skip"]], "heal_total": heal_total, "mods": done["mods"]}}
     changed = c.dump() != before
     if changed:
         db.update_campaign(campaign_id, {"character": c.dump()})
@@ -413,10 +425,12 @@ async def _referee(campaign_id: int) -> tuple[dict | None, list[dict]]:
                                                      load_prompt_snapshot(campaign_id))
     except ollama.OllamaError:
         return None, []
-    sheet_msgs = apply_declared(campaign_id, declared_action) if declared_action else []
+    sheet_msgs = apply_declared(campaign_id, declared_action, ruling=ruling) if declared_action else []
     if ruling is None:
         return None, sheet_msgs
     campaign = db.get_campaign(campaign_id)
+    mods = next((m["data"]["declared"].get("mods") for m in reversed(sheet_msgs) if m["data"].get("declared")), None)
+    ruling = referee.plan_attacks(ruling, Character.model_validate(campaign["character"]), mods)
     text = referee.request_text(ruling, campaign.get("combat"))
     msg = db.add_message(campaign_id, "dm", text, {"requests": referee.pending_requests(text), "referee": ruling})
     if _apply_combat_tags(campaign, text, msg["id"]) is not None:  # an attack put its target on the tracker
@@ -450,6 +464,8 @@ async def player_turn(campaign_id: int, text: str | None = None, resolve: dict |
         yield {"type": "message", "message": roll_msg}
         if roll_msg["data"].get("state_before"):  # a death or concentration save changed the sheet
             yield {"type": "character", "character": db.get_campaign(campaign_id)["character"]}
+        if awaiting_more_rolls(int(resolve["message_id"])):
+            return  # the app's own batch of attacks (Extra Attack, Flurry): the DM narrates after the last roll
     async for event in run_dm(campaign_id):
         yield event
 

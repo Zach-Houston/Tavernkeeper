@@ -461,11 +461,14 @@ def item_key(body: str) -> tuple[str, str]:
 def apply_tags(text: str, character: Character, skip: list[tuple[str, str]] | None = None) -> tuple[Character, list[dict]]:
     """Apply every sheet tag in the DM's text. Returns the updated copy and a change log.
 
+    `[[xp N]]` is the amount gained (never a total) and levels the hero up by itself at the 5e thresholds, so a
+    `[[level up]]` in the same reply as an `[[xp]]` that levelled the hero is ignored (it would be a second level).
     Tags that repeat something the app already did for the player's declared action (see `duplicate_of`)
     are not applied again; they show up in the log as {"duplicate": True, "ok": False}."""
     c = character.model_copy(deep=True)
     pending = list(skip or [])
     changes = []
+    xp_levelled = False
     for kind, body in parse_tags(text):
         hit = duplicate_of(kind, body, c, pending) if pending else None
         if hit is not None:
@@ -473,5 +476,13 @@ def apply_tags(text: str, character: Character, skip: list[tuple[str, str]] | No
                 pending.remove(hit)
             changes.append({"kind": kind, "text": f"{kind} {body}".strip(), "ok": False, "duplicate": True})
             continue
+        if kind in ("level up", "levelup") and xp_levelled:
+            # The XP the same reply awarded already levelled the hero; a second [[level up]] would be a free extra level.
+            changes.append({"kind": "level up", "text": "level up ignored: the XP just awarded already levelled the hero",
+                            "ok": False, "duplicate": True})
+            continue
+        level_before = c.level
         changes.append(_apply_one(kind, body, c))
+        if kind == "xp" and c.level > level_before:
+            xp_levelled = True
     return c, changes

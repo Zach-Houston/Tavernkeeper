@@ -115,6 +115,51 @@ def class_resources(c: Character) -> list[dict]:
     return out
 
 
+def attacks_per_action(c: Character) -> int:
+    """How many attacks the Attack action gives (SRD 5.1 Extra Attack): fighters two at level 5, three at 11
+    and four at 20; barbarians, monks, paladins and rangers two at level 5. A sheet that lists an Extra Attack
+    feature (a subclass that grants it) gets at least two."""
+    cls, lvl = c.char_class.strip().lower(), c.level
+    if cls == "fighter":
+        n = 4 if lvl >= 20 else 3 if lvl >= 11 else 2 if lvl >= 5 else 1
+    elif cls in ("barbarian", "monk", "paladin", "ranger"):
+        n = 2 if lvl >= 5 else 1
+    else:
+        n = 1
+    if n == 1 and any(f.strip().lower().startswith("extra attack") for f in c.features):
+        n = 2
+    return n
+
+
+def has_reckless_attack(c: Character) -> bool:
+    return (c.char_class.strip().lower() == "barbarian" and c.level >= 2) or any(
+        f.strip().lower().startswith("reckless attack") for f in c.features)
+
+
+def reckless_applies(c: Character, weapon: str) -> bool:
+    """Reckless Attack gives advantage on melee weapon attack rolls using Strength: not on a bow or a
+    finesse weapon the hero swings with Dexterity."""
+    attack = next((a for a in c.attacks if a.name.lower() == weapon.strip().lower()), None)
+    notes = (attack.notes if attack else "").lower()
+    if "ammunition" in notes:
+        return False
+    strength, dexterity = int(c.abilities.get("strength", 10)), int(c.abilities.get("dexterity", 10))
+    return not ("finesse" in notes and dexterity > strength)
+
+
+# Monk Ki options that cost 1 ki point (SRD 5.1).
+KI_OPTIONS = {
+    "flurry of blows": "Flurry of Blows",
+    "patient defense": "Patient Defense",
+    "step of the wind": "Step of the Wind",
+}
+
+
+def ki_option(name: str) -> str:
+    """The canonical Ki option a declared feature names, or ''."""
+    return KI_OPTIONS.get(re.sub(r"\s+", " ", name.strip().lower()), "")
+
+
 def class_slots(c: Character) -> tuple[list[tuple[int, int]], bool]:
     """([(slot level, count)], is_pact_magic) for this class and level."""
     cls, idx = c.char_class.strip().lower(), min(20, max(1, c.level)) - 1

@@ -41,6 +41,8 @@ SCHEMA = {
         "weapon": {"type": "string"},
         "attack_advantage": {"type": "boolean"},
         "attack_disadvantage": {"type": "boolean"},
+        "single_attack": {"type": "boolean"},
+        "reckless_attack": {"type": "boolean"},
         "spell": {"type": "string"},
         "spell_level": {"type": "integer"},
         "feature": {"type": "string"},
@@ -50,7 +52,7 @@ SCHEMA = {
         "reason": {"type": "string"},
     },
     "required": ["kind", "skill", "dc", "opponent", "opponent_skill", "opponent_bonus", "creature",
-                 "opponent_ac", "opponent_hp", "weapon", "attack_advantage", "attack_disadvantage", "spell", "spell_level", "feature",
+                 "opponent_ac", "opponent_hp", "weapon", "attack_advantage", "attack_disadvantage", "single_attack", "reckless_attack", "spell", "spell_level", "feature",
                  "feature_amount", "heals_self", "rest", "reason"],
 }
 
@@ -84,7 +86,9 @@ Also report what {name} spends or does, whatever kind you chose (these are indep
 - spell: the spell {name} says they cast now, even if it isn't on the sheet (sheet spells: {spells}); \
 spell_level: the slot level the player names, else 0. Not for a spell merely mentioned or planned.
 - feature: a limited-use feature {name} says they use now ({features}), e.g. Second Wind, Rage, Channel \
-Divinity, Lay on Hands; feature_amount: the points the player names for a pool like Lay on Hands, else 0.
+Divinity, Lay on Hands, or a monk's ki option (Flurry of Blows, Patient Defense, Step of the Wind); feature_amount: the points the player names for a pool like Lay on Hands, else 0.
+- reckless_attack: true if {name} declares Reckless Attack (a barbarian), else false. Do not put it in attack_advantage: the app adds it.
+- single_attack: true only if the attack is not the Attack action (an opportunity attack, a single bonus-action strike, or {name} says they make just one attack); otherwise false. The app adds the extra attacks of Extra Attack and a Flurry of Blows itself, so report one attack.
 - heals_self: false only if a healing spell or feature is aimed at someone else, otherwise true.
 - rest: "long" if {name} sleeps or rests for the night (about eight hours), "short" for resting about an \
 hour, otherwise "".
@@ -92,7 +96,7 @@ hour, otherwise "".
 
 Answer as JSON, e.g. {{"kind": "contest", "skill": "Athletics", "dc": 0, "opponent": "Gate guard", \
 "opponent_skill": "Athletics", "opponent_bonus": 1, "creature": "Guard", "opponent_ac": 0, "opponent_hp": 0, \
-"weapon": "", "attack_advantage": false, "attack_disadvantage": false, "spell": "", "spell_level": 0, "feature": "", "feature_amount": 0, \
+"weapon": "", "attack_advantage": false, "attack_disadvantage": false, "single_attack": false, "reckless_attack": false, "spell": "", "spell_level": 0, "feature": "", "feature_amount": 0, \
 "heals_self": true, "rest": "", "reason": "Grab the guard by the throat"}}."""
 
 # Actions that are never adjudicated: out-of-character remarks and "look closer" requests.
@@ -137,6 +141,8 @@ def parse_declared(raw: str) -> dict:
         out["feature"] = feature
         if _int(data.get("feature_amount")) > 0:
             out["amount"] = _int(data.get("feature_amount"))
+    if data.get("reckless_attack") is True:
+        out["reckless"] = True
     if str(data.get("rest") or "").strip().lower() in ("short", "long"):
         out["rest"] = str(data["rest"]).strip().lower()
     if out and data.get("heals_self") is False:
@@ -181,7 +187,7 @@ def parse_ruling(raw: str) -> dict | None:
         return {"kind": "attack", "weapon": _clean(data.get("weapon")) or "Unarmed strike", "opponent": opponent,
                 "creature": _clean(data.get("creature")), "ac": max(5, min(25, _int(data.get("opponent_ac"), 12) or 12)),
                 "hp": max(1, min(300, _int(data.get("opponent_hp"), 10) or 10)), "reason": reason,
-                "advantage": adv, "disadvantage": dis,
+                "advantage": adv, "disadvantage": dis, "single": data.get("single_attack") is True,
                 "mode": "normal" if adv == dis else "advantage" if adv else "disadvantage"}
     return None
 
@@ -223,10 +229,31 @@ def request_text(ruling: dict, fight: dict | None = None) -> str:
     else:
         spawn = f" [[spawn {name} hp {ruling['hp']} ac {ruling['ac']}]]"
     if "advantage" in ruling or "disadvantage" in ruling:
-        mode = (" adv" if ruling.get("advantage") else "") + (" dis" if ruling.get("disadvantage") else "")
+        adv, dis = bool(ruling.get("advantage")), bool(ruling.get("disadvantage"))
     else:  # a ruling saved with the older single mode
-        mode = {"advantage": " adv", "disadvantage": " dis"}.get(ruling.get("mode", ""), "")
-    return f"{lead}{spawn} [[attack {ruling['weapon']} vs {name}{mode}]]"
+        adv, dis = ruling.get("mode") == "advantage", ruling.get("mode") == "disadvantage"
+
+    def mode_of(advantage: bool) -> str:
+        return (" adv" if advantage else "") + (" dis" if dis else "")
+
+    count = max(1, int(ruling.get("count") or 1))
+    tags = [f"[[attack {ruling['weapon']} vs {name}{mode_of(adv or bool(ruling.get('reckless')))}]]"] * count
+    tags += [f"[[attack Unarmed strike vs {name}{mode_of(adv)}]]"] * int(ruling.get("flurry") or 0)  # Flurry strikes: no Reckless
+    return f"{lead}{spawn} {' '.join(tags)}"
+
+
+def plan_attacks(ruling: dict, c: Character, mods: dict | None = None) -> dict:
+    """The attack ruling with what the app owns added: one request per attack of the Attack action (Extra
+    Attack), the two bonus-action unarmed strikes of a Flurry of Blows the app has paid ki for, and the
+    advantage of a Reckless Attack it accepted. Other rulings are returned unchanged."""
+    if ruling.get("kind") != "attack":
+        return ruling
+    mods = mods or {}
+    out = dict(ruling)
+    out["count"] = 1 if ruling.get("single") else rules.attacks_per_action(c)
+    out["flurry"] = 2 if mods.get("flurry") else 0
+    out["reckless"] = bool(mods.get("reckless"))
+    return out
 
 
 def pending_requests(text: str) -> list[dict]:

@@ -72,7 +72,7 @@ Rules for roll tags:
 grab, a trip, a spell or poison that allows a save), stop at the moment it acts and call for the roll: \
 [[roll ...]] for its attack, [[contest ...]] for a shove or grab, [[save ...]] for a save. Never narrate \
 the outcome first.
-- When the player says they attack, use [[attack ...]] instead of narrating a hit or a miss.
+- When the player says they attack, use [[attack ...]] instead of narrating a hit or a miss. A hero with Extra Attack makes one [[attack]] tag per attack of the Attack action (two at level 5 for a fighter, barbarian, monk, paladin or ranger; a fighter gets three at 11 and four at 20).
 - Monster attacks take two steps. First roll to hit: [[roll 1d20+3 | Zombie slam vs AC 18]] and stop. If the \
 result hits, roll damage once with the dice of the stat block's action: [[roll 1d6+1 | Zombie slam damage]] and stop. Then narrate \
 and apply exactly that total, e.g. [[damage 5 bludgeoning]]. Never make up a damage number: the app \
@@ -88,8 +88,8 @@ including when the player says {name} drops, uses, gives away, buys, eats, or pi
 - Inventory: [[item add Potion of Healing]], [[item add Arrows x20]], [[item remove Bram's letter]], [[item remove Torches x1]]
 - Money in gold pieces: [[gold +25]], [[gold -2]] (10 silver = 1 gold)
 - Conditions: [[condition add Poisoned]], [[condition remove Poisoned]]
-- Experience after defeating or outwitting foes: [[xp 50]] (the app levels {name} up at the XP thresholds)
-- Milestone level up at a major story beat: [[level up]]
+- Experience after defeating or outwitting foes: [[xp 50]] is the amount GAINED by this fight, never {name}'s total. The app adds it and levels {name} up by itself at the XP thresholds, so never add [[level up]] after an [[xp]] tag.
+- Milestone level up at a major story beat, with no XP award: [[level up]]
 - Lasting stat changes: [[set strength 17]], [[set ac 19]], [[set max hp 20]]
 - Casting a spell from {name}'s sheet: [[cast Bless]], [[cast Cure Wounds at 2nd level]], [[cast Detect Magic ritual]]. The app spends the slot (cantrips are free) and tracks concentration: a new concentration spell ends the old one.
 - Limited-use features on the sheet: [[use Second Wind]], [[use Lay on Hands 5]] (points). The app counts the uses.
