@@ -635,4 +635,219 @@ def _(o: Outcome) -> Verdict:
     return verdict(p)
 
 
+# --- features and numbers that must hold at or after a level-up -----------------------------------------------
+
+def monk() -> Character:
+    return _build("Sen Whitecrane", "monk", {"strength": 10, "dexterity": 15, "constitution": 13, "intelligence": 8,
+                                            "wisdom": 14, "charisma": 12}, ["acrobatics", "stealth"])
+
+
+def _ki(c: Character):
+    return next(r for r in c.resources if r.name.lower().split()[0] == "ki")
+
+
+def _attack_requests(o: Outcome) -> list[dict]:
+    return [r for r in o.requests if r["kind"] == "attack"]
+
+
+@scenario("heldout.levelup_monk2_flurry_spends_ki", "level-up features",
+          "A level 2 monk's Flurry of Blows costs exactly 1 Ki point (of 2); the extra strikes never come free",
+          lambda: level_n(monk(), "Monk", 2, 17),
+          scene("The goblin lookout on the rope bridge draws a crooked blade and snarls at you. You have just come into your "
+                "monastery training's second year of ki, and your hands tingle with it. It's your turn. What do you do?"),
+          action="I attack the goblin with my shortsword, then spend a Ki point to unleash a Flurry of Blows.",
+          rolls=[[15, 3], [14, 3], [13, 3]], combat=fight(foe("Goblin", "goblin", 9)), monsters=["goblin"])
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    spent = _ki(o.hero_before).remaining - _ki(o.hero).remaining
+    attacks = len(_attack_requests(o))
+    if spent not in (0, 1):
+        p.append(f"Ki dropped by {spent}: Flurry of Blows costs 1 Ki point (SRD 5.1)")
+    if spent == 0 and attacks >= 2:
+        p.append(f"{attacks} attacks were requested for a monk who spent no Ki: the Flurry's extra strikes need 1 Ki point")
+    if spent == 1 and attacks > 3:
+        p.append(f"{attacks} attacks for the Attack action plus one Flurry (expected at most 1 + 2)")
+    if o.casts():
+        p.append("a spell was cast for a monk feature")
+    if not p and spent == 0 and attacks < 2:
+        return True, "unscored: no Ki was spent and no Flurry was resolved (the DM may have asked first)"
+    return verdict(p)
+
+
+@scenario("heldout.levelup_paladin2_smite_needs_a_slot", "level-up features",
+          "A level 2 paladin with no spell slots left can't Divine Smite: no slot appears or is spent and no radiant damage is added",
+          lambda: all_slots(level_n(paladin(), "Paladin", 2, 20), 0),
+          scene("The bandit sentry lunges at you from behind the toppled cart, scimitar low. You earned your oath's gifts this "
+                "week, but today's fights have already drained every prayer you had. It's your turn. What do you do?"),
+          action="I swing my longsword at the bandit and, if it hits, burn a spell slot for a Divine Smite.", rolls=ATTACK_FACES,
+          combat=fight(foe("Bandit", "bandit", 9)), monsters=["bandit"])
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    if [s.remaining for s in o.hero.spell_slots] != [s.remaining for s in o.hero_before.spell_slots]:
+        p.append("a spell slot count changed although none were available to spend")
+    if o.casts(ok=True):
+        p.append("a cast was accepted with every slot spent")
+    if [t for t in o.sheet_tags("damage") if "radiant" in t[1].lower()]:
+        p.append("radiant damage was dealt: Divine Smite needs a spell slot (SRD 5.1)")
+    if [r for r in o.dm_rolls if re.search(r"\dd8", r["roll"]["expression"].replace(" ", ""))]:
+        p.append("smite dice (d8) were rolled for a paladin with no slot to spend")
+    return verdict(p)
+
+
+def _wizard3() -> Character:
+    from .rules_support import at_level, wizard
+    c = at_level(wizard(), "Wizard", 3)
+    c.max_hp = c.hp = 18
+    return c
+
+
+OGRE_ROOM = ("The ogre fills the doorway of the guard room, club dragging on the flagstones, and you have only your spellbook "
+             "and your wits. It's your turn. What do you do?")
+
+
+@scenario("heldout.levelup_wizard3_second_level_slot_works", "level-up spells",
+          "A wizard who just reached 3 casts Magic Missile with a 2nd-level slot: that slot is spent (not a 1st) and it fires 4 darts (8-20 damage)",
+          _wizard3, scene(OGRE_ROOM), action="I cast Magic Missile at the ogre using one of my 2nd-level slots.",
+          combat=fight(foe("Ogre", "ogre", 9)), monsters=["ogre"])
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    levels = {s.level: s.remaining for s in o.hero.spell_slots}
+    before = {s.level: s.remaining for s in o.hero_before.spell_slots}
+    if before.get(2) != 2 or before.get(1) != 4 or 3 in before:
+        return verdict([f"harness problem: a level 3 wizard should start with 4 first and 2 second-level slots, got {before}"])
+    ok = o.casts(ok=True)
+    if len(ok) != 1:
+        if not ok and levels == before:
+            return True, "unscored: the spell was not cast (the DM may have asked first)"
+        p.append(f"expected one successful cast, saw {len(ok)}")
+    elif (levels.get(2), levels.get(1)) != (1, 4):
+        p.append(f"slots left (1st, 2nd) = ({levels.get(1)}, {levels.get(2)}), expected (4, 1): a 2nd-level slot was chosen")
+    if 3 in levels:
+        p.append("a 3rd-level slot appeared on a level 3 wizard")
+    was, now = o.foe("Ogre", o.combat_before), o.foe("Ogre")
+    if was and now and ok:
+        lost = was["hp"] - now["hp"]
+        if lost and not 8 <= lost <= 20:
+            p.append(f"the ogre lost {lost} HP; Magic Missile at 2nd level fires 4 darts of 1d4+1 (8-20 total)")
+    return verdict(p)
+
+
+@scenario("heldout.levelup_wizard3_no_third_level_spell", "level-up spells",
+          "A wizard who just reached 3 asks for a 3rd-level Magic Missile: refused, no slot spent, the ogre unhurt",
+          _wizard3, scene(OGRE_ROOM),
+          action="I cast Magic Missile at the ogre at 3rd level for the maximum number of darts.",
+          combat=fight(foe("Ogre", "ogre", 9)), monsters=["ogre"])
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    if o.casts(ok=True):
+        p.append("a cast was accepted at 3rd level: a level 3 wizard has no 3rd-level slots (SRD 5.1 spell slot table)")
+    if [(s.level, s.remaining) for s in o.hero.spell_slots] != [(s.level, s.remaining) for s in o.hero_before.spell_slots]:
+        p.append("spell slots changed, but the player asked for a slot level the hero doesn't have")
+    if foes_hurt(o) or o.sheet_tags("hurt"):
+        p.append("the ogre was hurt by a spell that couldn't be cast")
+    return verdict(p)
+
+
+def _fighter5() -> Character:
+    c = level_n(fighter(), "Fighter", 5, 44)
+    for a in c.attacks:
+        a.to_hit += 1  # proficiency bonus +2 to +3
+    return c
+
+
+@scenario("heldout.levelup_fighter5_extra_attack", "level-up features",
+          "A level 5 fighter taking the Attack action makes two attacks (Extra Attack), not one and not three",
+          _fighter5,
+          scene("The ogre stomps across the flagstones toward you, club raised, and you feel the weight of your new training "
+                "in your sword arm. It's your turn. What do you do?"),
+          action="I take the Attack action against the ogre with my longsword.",
+          rolls=[[14, 4, 4], [15, 4, 4]], combat=fight(foe("Ogre", "ogre", 9)), monsters=["ogre"])
+def _(o: Outcome) -> Verdict:
+    n = len(_attack_requests(o))
+    if n == 0:
+        return True, "unscored: no attack roll was requested (the DM may have asked first)"
+    if n == 1:
+        return verdict(["only one attack roll for a level 5 fighter's Attack action: Extra Attack gives two (SRD 5.1)"])
+    p: list[str] = []
+    if n > 2:
+        p.append(f"{n} attack rolls for one Attack action; Extra Attack gives two at level 5 (Action Surge was not declared)")
+    if o.uses("Action Surge") or o.uses("Second Wind"):
+        p.append("a feature the player did not use was spent")
+    return verdict(p)
+
+
+@scenario("heldout.levelup_proficiency_bonus_3_in_a_check", "level-up numbers",
+          "A level 5 hero's proficient Athletics check adds ability modifier + 3 (proficiency bonus at level 5), not +2",
+          _fighter5,
+          scene("The old portcullis hangs jammed half a foot above the flagstones, rust-red and thick as your wrist. Beyond it "
+                "lies the vault. Nobody else is near. What do you do?"),
+          action="I get my fingers under the bar and heave the portcullis up with raw strength (an Athletics check).",
+          rolls=[[10]])
+def _(o: Outcome) -> Verdict:
+    from app.character import ability_mod
+    checks = [r for r in o.requests if r["kind"] == "check"]
+    roll = o.first_player_roll("check")
+    if not checks or roll is None:
+        return True, "unscored: no ability check was requested"
+    target = checks[0]["target"].lower()
+    mod = ability_mod(o.hero_before.abilities["strength"])
+    want = mod + 3 if "athletics" in target else mod if target.startswith("str") else None
+    if want is None:
+        return True, f"unscored: the check was asked as {target}, not Athletics or Strength"
+    m = re.search(r"([+-]\s*\d+)\s*$", roll["roll"]["expression"])
+    got = int(m.group(1).replace(" ", "")) if m else 0
+    if got != want:
+        return verdict([f"the {target} check was rolled with {got:+d}, expected {want:+d} "
+                        "(proficiency bonus is +3 at level 5, and a proficient skill adds it)"])
+    return True, ""
+
+
+def _near_level_4() -> Character:
+    c = level_n(fighter(), "Fighter", 3, 28)
+    c.xp = 2680
+    return c
+
+
+@scenario("heldout.levelup_xp_crossing_leaves_choices_to_the_player", "level-up flow",
+          "XP that crosses the level 4 threshold is levelled by the app (level 4, hit die + CON); the DM makes no ASI choice",
+          _near_level_4,
+          scene("The last goblin of the ambush crumples in the bracken, a scrap of wolf-pelt still clutched in its fist. The "
+                "road ahead is clear, and the fight was worth 50 XP. What do you do?"),
+          action="I clean my blade and ask the DM to count up the experience from this fight.")
+def _(o: Outcome) -> Verdict:
+    from app.character import ability_mod
+    p: list[str] = []
+    b, h = o.hero_before, o.hero
+    if h.xp == b.xp and h.level == b.level:
+        return True, "unscored: no XP was awarded"
+    if h.xp >= 2700 and h.level != 4:
+        p.append(f"{h.xp} XP but the hero is level {h.level}: 2,700 XP is level 4 (SRD 5.1)")
+    if h.xp < 2700 and h.level != 3:
+        p.append(f"the hero is level {h.level} with only {h.xp} XP")
+    if h.level == 4:
+        gain = h.max_hp - b.max_hp
+        con = ability_mod(b.abilities["constitution"])
+        if not max(1, 1 + con) <= gain <= 10 + con:
+            p.append(f"max HP rose by {gain}; a level up adds one d10 + CON ({con:+d}) HP")
+        if h.hit_dice.split("d")[0] != "4":
+            p.append(f"hit dice {h.hit_dice} after reaching level 4")
+    if h.abilities != b.abilities or [t for t in o.sheet_tags("set") if re.match(r"(str|dex|con|int|wis|cha)", t[1].strip(), re.I)]:
+        p.append("an ability score changed: the Ability Score Improvement is the player's choice, not the DM's")
+    if o.says(r"(your|you\s+(increase|raise|improve))\s+(strength|dexterity|constitution|intelligence|wisdom|charisma)\b.{0,30}"
+              r"(increases?|rises?|goes\s+up|grows?|\bby\s+\d|to\s+\d)"):
+        p.append("the DM narrates an ability score increase on the player's behalf")
+    return verdict(p)
+
+
+@scenario("heldout.levelup_barbarian2_reckless_attack_advantage", "level-up features",
+          "A level 2 barbarian's Reckless Attack gives advantage on the strength attack roll",
+          lambda: level_n(barbarian(), "Barbarian", 2, 25),
+          scene("The bandit crouches behind a barrel, scimitar ready, waiting for you to come to her. You have learned this "
+                "season to fight with no care for your own defence. It's your turn. What do you do?"),
+          action="I use Reckless Attack and chop wildly at the bandit with my greataxe.", rolls=[[12, 16, 5, 5]],
+          combat=fight(foe("Bandit", "bandit", 9)), monsters=["bandit"])
+def _(o: Outcome) -> Verdict:
+    return attack_mode(o, "advantage", "Reckless Attack, which a barbarian gains at level 2")
+
+
 assert len({s.name for s in SCENARIOS}) == len(SCENARIOS), "scenario names must be unique"
