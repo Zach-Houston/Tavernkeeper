@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import builder, consistency, content, db, embed, engine, generator, memory, notebook, ollama, prompts, rolls, rules
+from . import builder, consistency, content, db, embed, engine, generator, levelup, memory, notebook, ollama, prompts, rolls, rules
 from .character import Character
 from .dice import DiceError
 
@@ -351,6 +351,44 @@ async def sheet_action(campaign_id: int, body: SheetActionIn) -> dict:
             return engine.sheet_action(db.get_campaign(campaign_id), body.action, body.name, body.amount, body.level, levels=body.levels)
         except engine.TurnError as e:
             raise HTTPException(400, str(e))
+
+
+class LevelUpIn(BaseModel):
+    choices: dict = Field(default_factory=dict)  # see levelup.py for the shapes
+
+
+@app.get("/api/campaigns/{campaign_id}/level-up")
+def level_up_plan(campaign_id: int) -> dict:
+    """What the next level brings and the choices it needs (`plan`), the levels the DM granted whose choices are
+    still open (`pending`, each with its options) and XP progress. Changes nothing."""
+    campaign = _campaign_or_404(campaign_id)
+    return levelup.overview(Character.model_validate(campaign["character"]))
+
+
+async def _level_up(campaign_id: int, body: LevelUpIn, mode: str) -> dict:
+    _campaign_or_404(campaign_id)
+    lock = engine.lock_for(campaign_id)
+    if lock.locked():
+        raise HTTPException(409, "The DM is still responding")
+    async with lock:
+        await engine.wait_background(campaign_id)
+        try:
+            return engine.level_up(db.get_campaign(campaign_id), body.choices, mode)
+        except engine.TurnError as e:
+            raise HTTPException(400, str(e))
+
+
+@app.post("/api/campaigns/{campaign_id}/level-up")
+async def level_up(campaign_id: int, body: LevelUpIn) -> dict:
+    """Take the next level with the player's choices. Every choice is validated first; a refusal returns
+    ok false with the reason and changes nothing. The result is recorded in the story (Rewind undoes it)."""
+    return await _level_up(campaign_id, body, "apply")
+
+
+@app.post("/api/campaigns/{campaign_id}/level-up/resolve")
+async def level_up_resolve(campaign_id: int, body: LevelUpIn) -> dict:
+    """Settle choices a DM-granted level left open (`pending`); `choices.level` picks the level (default the oldest)."""
+    return await _level_up(campaign_id, body, "resolve")
 
 
 class RollIn(BaseModel):

@@ -74,8 +74,11 @@ def class_resources(c: Character) -> list[dict]:
         add("Bardic Inspiration", max(1, _cha_mod(c)), "short" if lvl >= 5 else "long")
     elif cls == "cleric" and lvl >= 2:
         add("Channel Divinity", 1 if lvl < 6 else 2 if lvl < 18 else 3, "short")
+        if lvl >= 10:
+            add("Divine Intervention", 1, "long")  # once per 7 days in the SRD; the nearest recharge we track
     elif cls == "druid" and lvl >= 2:
-        add("Wild Shape", 2, "short")
+        add("Wild Shape", UNLIMITED if lvl >= 20 else 2, "short")
+        add("Natural Recovery", 1, "long")  # Circle of the Land, the SRD circle (level 2)
     elif cls == "fighter":
         add("Second Wind", 1, "short", heal=f"1d10+{lvl}")
         if lvl >= 2:
@@ -87,10 +90,28 @@ def class_resources(c: Character) -> list[dict]:
     elif cls == "paladin":
         add("Divine Sense", 1 + max(0, _cha_mod(c)), "long")
         add("Lay on Hands", 5 * lvl, "long", pool=True, heal="points")
+        if lvl >= 3:
+            add("Channel Divinity", 1, "short")
+        if lvl >= 14:
+            add("Cleansing Touch", max(1, _cha_mod(c)), "long")
     elif cls == "sorcerer" and lvl >= 2:
         add("Sorcery Points", lvl, "long")
     elif cls == "wizard":
         add("Arcane Recovery", 1, "long")
+        if lvl >= 20:
+            add("Signature Spells", 2, "short")
+    elif cls == "warlock":
+        for at, spell_level in sorted(((11, 6), (13, 7), (15, 8), (17, 9))):
+            if lvl >= at:
+                add(f"Mystic Arcanum ({ordinal(spell_level)} level)", 1, "long")
+        if lvl >= 6:
+            add("Dark One's Own Luck", 1, "short")  # The Fiend, the SRD patron
+        if lvl >= 14:
+            add("Hurl Through Hell", 1, "long")
+        if lvl >= 20:
+            add("Eldritch Master", 1, "long")
+    elif cls == "rogue" and lvl >= 20:
+        add("Stroke of Luck", 1, "short")
     return out
 
 
