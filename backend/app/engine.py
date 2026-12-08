@@ -153,6 +153,11 @@ def resolve_pending(campaign: dict, message_id: int, index: int, rng: random.Ran
     if new_fight is not None:
         db.add_snapshot("encounters", campaign["id"], roll_msg["id"], json.dumps(new_fight))
     req["resolved"] = roll_msg["id"]
+    if foe is not None and new_fight is not None and (combat.find(new_fight, foe["name"]) or {}).get("hp", 1) <= 0:
+        # The foe dropped: the rest of the batch aimed at it is not rolled (the hero may turn on another foe).
+        for other in requests:
+            if not other.get("resolved") and other.get("kind") == "attack" and other.get("foe", "").lower() == request.foe.lower():
+                other["resolved"], other["skipped"] = roll_msg["id"], True
     db.update_message_data(message_id, msg["data"])
     return roll_msg
 
@@ -610,6 +615,7 @@ def rewind(campaign_id: int, message_id: int) -> int:
             for r in reqs:
                 if isinstance(r.get("resolved"), int) and r["resolved"] >= message_id:
                     r.pop("resolved")
+                    r.pop("skipped", None)
             db.update_message_data(m["id"], m["data"])
     return db.delete_messages_from(campaign_id, message_id)
 

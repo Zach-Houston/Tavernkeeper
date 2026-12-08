@@ -95,6 +95,10 @@ def test_rules_the_dm_waits_until_every_attack_of_the_batch_is_rolled(table):
     swing(mp)
     run(engine.player_turn(cid, "I attack the goblin."))
     msg = last_dm(cid)
+    fight = db.get_campaign(cid)["combat"]
+    for foe in fight["combatants"]:
+        foe["hp"] = foe["max_hp"] = 200  # the first hit can't drop it
+    db.add_snapshot("encounters", cid, msg["id"], json.dumps(fight))
     replies.append("The goblin staggers. What do you do?")
     first = run(engine.player_turn(cid, None, {"message_id": msg["id"], "index": 0}))
     assert replies, "the DM narrated before the second attack was rolled"
@@ -102,6 +106,25 @@ def test_rules_the_dm_waits_until_every_attack_of_the_batch_is_rolled(table):
     run(engine.player_turn(cid, None, {"message_id": msg["id"], "index": 1}))
     assert not replies  # now the DM answered
     assert all(r.get("resolved") for r in db.get_message(msg["id"])["data"]["requests"])
+
+
+
+def test_rules_the_rest_of_the_batch_is_skipped_when_the_foe_drops(table):
+    cid, replies, sent, mp = table
+    set_hero(cid, at_level(fighter(), "Fighter", 5))
+    swing(mp)
+    run(engine.player_turn(cid, "I attack the goblin."))
+    msg = last_dm(cid)
+    assert db.get_campaign(cid)["combat"]["combatants"], "the referee put the goblin on the tracker"
+    mp.setattr(rolls, "resolve_player", lambda req, c, rng=None: {
+        "kind": "attack", "label": "Longsword attack", "summary": "Longsword hits for 12", "damage": {"total": 12}})
+    replies.append("The goblin falls. What next?")
+    run(engine.player_turn(cid, None, {"message_id": msg["id"], "index": 0}))
+    assert not replies, "the DM answered: no second attack against a downed goblin"
+    second = db.get_message(msg["id"])["data"]["requests"][1]
+    assert second.get("skipped") and second.get("resolved")
+    engine.rewind(cid, second["resolved"])  # rewinding the hit offers both attacks again
+    assert not any(r.get("resolved") or r.get("skipped") for r in db.get_message(msg["id"])["data"]["requests"])
 
 
 # --- Reckless Attack -------------------------------------------------------------------------------------
@@ -152,6 +175,9 @@ def test_rules_reckless_attack_does_not_help_a_bow():
     c = barbarian(2)
     c.attacks.append(Attack(name="Longbow", to_hit=3, damage="1d8+1", damage_type="piercing", notes="ammunition, range 150/600"))
     assert rules.reckless_applies(c, "Longsword") and not rules.reckless_applies(c, "Longbow")
+    # The weapon is matched the way the roll matches it: "bow" is the Longbow, "sword" the Longsword.
+    assert not rules.reckless_applies(c, "bow") and rules.reckless_applies(c, "sword")
+    assert rules.reckless_applies(c, "unarmed strike")
     assert rules.has_reckless_attack(c) and not rules.has_reckless_attack(at_level(fighter(), "Barbarian", 1))
 
 
@@ -282,3 +308,17 @@ def test_rules_the_dm_is_told_when_its_level_up_tag_was_ignored(table):
 
 def reply_corrections(cid):
     return [m for m in db.list_messages(cid) if m["role"] == "dm"][-1]["data"].get("corrections", [])
+
+
+@pytest.mark.parametrize("text", ["[[xp 300]] [[level up]]", "[[level up]] [[xp 300]]"])
+def test_rules_xp_and_level_up_in_either_order_give_one_level_and_the_awarded_xp(text):
+    c, _ = state.apply_tags(text, at_level(fighter(), "Fighter", 1))
+    assert (c.level, c.xp) == (2, 300)
+
+
+@pytest.mark.parametrize("text", ["[[xp 700]] [[level up]]", "[[level up]] [[xp 700]]"])
+def test_rules_xp_enough_for_two_levels_gives_two_in_either_order(text):
+    hero = at_level(fighter(), "Fighter", 1)
+    hero.xp = 250
+    c, _ = state.apply_tags(text, hero)
+    assert (c.level, c.xp) == (3, 950)

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from . import dice
-from .character import Character, Resource, SpellSlots, ability_mod, fmt_mod
+from .character import Character, Resource, SpellSlots, ability_mod, find_attack, fmt_mod
 from .content import SRD_DIR
 
 # --- SRD tables ----------------------------------------------------------------------------
@@ -139,9 +139,11 @@ def has_reckless_attack(c: Character) -> bool:
 def reckless_applies(c: Character, weapon: str) -> bool:
     """Reckless Attack gives advantage on melee weapon attack rolls using Strength: not on a bow or a
     finesse weapon the hero swings with Dexterity."""
-    attack = next((a for a in c.attacks if a.name.lower() == weapon.strip().lower()), None)
-    notes = (attack.notes if attack else "").lower()
-    if "ammunition" in notes:
+    attack = find_attack(c, weapon)  # the same sheet attack the app will roll
+    if attack is None:  # no sheet attack: the app rolls an unarmed strike, a melee Strength attack
+        return True
+    notes = attack.notes.lower()
+    if "ammunition" in notes or ("ranged" in notes and "melee" not in notes):
         return False
     strength, dexterity = int(c.abilities.get("strength", 10)), int(c.abilities.get("dexterity", 10))
     return not ("finesse" in notes and dexterity > strength)

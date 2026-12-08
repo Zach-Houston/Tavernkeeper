@@ -469,6 +469,7 @@ def apply_tags(text: str, character: Character, skip: list[tuple[str, str]] | No
     pending = list(skip or [])
     changes = []
     xp_levelled = False
+    xp_before_level_up = None  # the hero's XP before a [[level up]] in this reply raised it to the threshold
     for kind, body in parse_tags(text):
         hit = duplicate_of(kind, body, c, pending) if pending else None
         if hit is not None:
@@ -481,8 +482,17 @@ def apply_tags(text: str, character: Character, skip: list[tuple[str, str]] | No
             changes.append({"kind": "level up", "text": "level up ignored: the XP just awarded already levelled the hero",
                             "ok": False, "duplicate": True})
             continue
-        level_before = c.level
-        changes.append(_apply_one(kind, body, c))
+        level_before, xp_before = c.level, c.xp
+        if kind == "xp" and xp_before_level_up is not None:
+            # [[level up]] then [[xp N]]: count N from the XP the hero had, as the other order does, so the
+            # level-up's bump to the threshold isn't added on top of the award.
+            c.xp = xp_before_level_up
+            changes.append(_apply_one(kind, body, c))
+            c.xp = max(c.xp, xp_before)
+        else:
+            changes.append(_apply_one(kind, body, c))
         if kind == "xp" and c.level > level_before:
             xp_levelled = True
+        if kind in ("level up", "levelup") and c.level > level_before and xp_before_level_up is None:
+            xp_before_level_up = xp_before
     return c, changes
