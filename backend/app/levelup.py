@@ -484,7 +484,9 @@ def _parse_asi(c: Character, raw) -> dict[str, int]:
                 raise LevelUpError("Ability Score Improvement: points must be numbers")
             if n < 1:
                 raise LevelUpError(f"Ability Score Improvement: {hint}")
-            adds[a] = adds.get(a, 0) + n
+            if a in adds:
+                raise LevelUpError(f"Ability Score Improvement: {a.title()} is named twice ({hint})")
+            adds[a] = n
     elif isinstance(raw, (list, tuple)):
         names = [resolve_ability(str(x)) for x in raw]
         if None in names:

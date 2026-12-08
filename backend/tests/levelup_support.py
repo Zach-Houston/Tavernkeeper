@@ -21,14 +21,17 @@ def hero(class_id: str, race_id: str = "human", scores: dict[str, int] | None = 
     return builder.build(builder.BuildIn.model_validate(choices))
 
 
-def legal(plan: dict, asi: dict | None = None, hp: str = "average", skip: tuple[str, ...] = ()) -> dict:
+def legal(plan: dict, asi: dict | list | str | None = None, hp: str = "average", skip: tuple[str, ...] = ()) -> dict:
     """The first legal option for every choice of a plan (ASI: +2 to the first ability with room unless given)."""
     out: dict = {"hp": hp}
     for kind, spec in plan["choices"].items():
         if kind in skip or kind == "swap":
             continue
         if kind == "asi":
-            if asi is not None:
+            if asi == "spread":  # +1 to the two lowest scores, so a long climb never hits the cap
+                low = sorted(ABILITIES, key=lambda a: spec["abilities"][a]["score"])[:2]
+                out["asi"] = {a: 1 for a in low}
+            elif asi is not None:
                 out["asi"] = asi
             else:
                 ab = next(a for a in ABILITIES if spec["abilities"][a]["plus2"])
