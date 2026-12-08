@@ -41,4 +41,4 @@ def test_scenario_registry_is_consistent():
     held = [s for s in SCENARIOS if scenario_set(s) == "heldout"]
     assert len(held) >= 15
     assert all(s.name.startswith("heldout.") for s in held)
-    assert len(SCENARIOS) - len(held) == 27
+    assert len(SCENARIOS) - len(held) == 27 + 8  # 27 rules + 8 level-up scenarios

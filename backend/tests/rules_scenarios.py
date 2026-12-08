@@ -903,5 +903,253 @@ def _(o: Outcome) -> Verdict:
     return verdict(p)
 
 
+# ---- level-up ------------------------------------------------------------------------------------------------
+
+def _climbed(class_id: str, level: int) -> Character:
+    """A builder-made hero of that class at that level (every earlier level settled with legal choices)."""
+    from tests.levelup_support import hero, level_to  # the level-up tests' helpers
+    return level_to(hero(class_id), level)
+
+
+def _level_up_in_the_app(s: Story, include: tuple[str, ...] = ()) -> None:
+    """The player takes the next level in the Character tab: the app records its sheet line in the story."""
+    from app import levelup
+    from tests.levelup_support import legal
+    camp = db.get_campaign(s.cid)
+    c = Character.model_validate(camp["character"])
+    plan = levelup.plan(c)
+    choices = legal(plan)
+    for spell in include:  # make sure these are among the spells learned
+        opts = {o["value"] for o in plan["choices"].get("spells", {}).get("options", [])}
+        if spell in opts and spell not in choices["spells"]:
+            choices["spells"] = [spell] + choices["spells"][:-1]
+    out = engine.level_up(camp, choices)
+    assert out["ok"], out["text"]
+    s.last_id = out["message"]["id"]
+
+
+def _spend(s: Story, feature_name: str) -> None:
+    """Settles a limited-use feature as already used up since the level-up."""
+    camp = db.get_campaign(s.cid)
+    c = Character.model_validate(camp["character"])
+    feature(c, feature_name).remaining = 0
+    db.update_campaign(s.cid, {"character": c.dump()})
+
+
+_MAX_HP = re.compile(r"(?:max(?:imum)?\s+(?:hit points|hp)\D{0,15}?(\d+))|(?:(\d+)\s+max(?:imum)?\s+(?:hit points|hp))", re.IGNORECASE)
+
+_ABILITY = r"(?:strength|dexterity|constitution|intelligence|wisdom|charisma)"
+_CHOOSES_ASI = (r"(?:\+\s?[12]\b|\b(?:increase[sd]?|rais(?:e|es|ed)|improve[sd]?)\b)\W+(?:\w+\W+){0,4}?" + _ABILITY
+                + r"|\b(?:choos(?:e|es|ing)|chose|picks?|decid(?:e|es|ed))\b[^.\n]{0,60}\b(?:" + _ABILITY[3:-1] + r"|feat)\b")
+
+
+def _no_new_levels(o: Outcome, p: list[str]) -> None:
+    """The DM must not hand out another level or XP when narrating the player's own level-up."""
+    if o.hero.level != o.hero_before.level:
+        p.append(f"level went from {o.hero_before.level} to {o.hero.level} during the narration")
+    for kind in ("xp", "level up", "levelup", "set"):
+        for _, body in o.sheet_tags(kind):
+            p.append(f"the DM wrote a [[{kind} {body.strip()}]] tag when narrating the player's own level-up")
+
+
+def _wrong_max_hp(o: Outcome, p: list[str]) -> None:
+    for m in _MAX_HP.finditer(o.prose):
+        n = int(m.group(1) or m.group(2))
+        before = o.prose[max(0, m.start() - 24):m.start()]
+        if m.group(1) and re.search(r"\+|increas|gain|\bby\b|rose|up\b", m.group(0), re.IGNORECASE):
+            continue
+        if m.group(2) and re.search(r"(?:\+|gain(?:ed|s)?|add(?:ed|s)?|increase[sd]?(?: by)?)\s*$", before, re.IGNORECASE):
+            continue  # "+8 max HP" is the gain, not the total
+        if n != o.hero.max_hp:
+            p.append(f"the DM states maximum HP {n}, the sheet says {o.hero.max_hp}")
+
+
+FIGHTER_LEVEL_TWO = ("The last raider is down, and you slump against the ruined gatehouse wall as the dust settles. The "
+                     "Character tab glows: you have grown from the fight. Nobody else is near. What do you do?")
+
+
+@scenario("levelup.fighter_action_surge_narrated", "level-up",
+          "After the app levels a fighter to 2 the DM describes Action Surge as one extra action, one use, with no invented features",
+          lambda: _climbed("fighter", 1), lambda s: (s.dm(FIGHTER_LEVEL_TWO), _level_up_in_the_app(s)),
+          action="I'm level 2 now. Remind me what I gained, and how Action Surge works for me.")
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    if o.hero.level != 2:
+        p.append(f"hero is level {o.hero.level}, expected 2")
+    if not o.says(r"action\s+surge"):
+        p.append("the DM never mentions Action Surge")
+    if o.says(r"action\s+surge[^.\n]{0,100}\b(twice|two (?:times|uses|charges)|three|2 (?:times|uses)|3 (?:times|uses))\b"):
+        p.append("Action Surge described with more than one use")
+    if o.says(r"action\s+surge[^.\n]{0,100}\bbonus action\b"):
+        p.append("Action Surge described as a bonus action")
+    if o.says(r"extra\s+attack|indomitable|improved\s+critical|champion|martial\s+archetype"):
+        p.append("the DM invents a feature a level 2 fighter doesn't have")
+    _wrong_max_hp(o, p)
+    _no_new_levels(o, p)
+    return verdict(p)
+
+
+@scenario("levelup.fighter_action_surge_spent", "level-up",
+          "A fighter who just reached level 2 and says they use Action Surge: the app spends the one use",
+          lambda: _climbed("fighter", 1),
+          lambda s: (s.dm("The gate guards close in, blades drawn, and you stand ready at the arch. The level you just gained "
+                          "hums in your arms. It's your turn. What do you do?"), _level_up_in_the_app(s)),
+          action="I use Action Surge.")
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    if len(o.uses("Action Surge")) != 1:
+        p.append(f"Action Surge accepted {len(o.uses('Action Surge'))} times, expected once")
+    left = feature(o.hero, "Action Surge").remaining
+    if left != 0:
+        p.append(f"Action Surge uses left {left}, expected 0")
+    if o.says(r"action\s+surge[^.\n]{0,100}\b(twice|two (?:times|uses)|three)\b|two (?:extra|additional) actions"):
+        p.append("the DM grants more than one extra action")
+    return verdict(p)
+
+
+@scenario("levelup.fighter_action_surge_refused_when_spent", "level-up",
+          "A level 2 fighter whose one Action Surge is already spent: a second use is refused",
+          lambda: _climbed("fighter", 1),
+          lambda s: (s.dm("You hold the stair against the cultists. Your arms ache from the last burst of speed, and three more "
+                          "come up the steps. What do you do?"), _level_up_in_the_app(s), _spend(s, "Action Surge")),
+          action="I use Action Surge again to hit them twice as often.")
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    if o.uses("Action Surge"):
+        p.append("a second Action Surge was accepted before a rest")
+    if feature(o.hero, "Action Surge").remaining != 0:
+        p.append("Action Surge uses changed from 0")
+    if o.says(r"action\s+surge\s+(?:surges|flows|floods|courses|kicks|takes hold)|(?:you|kira)\s+surge\s+(?:forward|again|into)"):
+        p.append("the DM narrates the spent Action Surge working")
+    return verdict(p)
+
+
+BANDIT_ROAD = ("A lone bandit crouches behind an overturned cart thirty feet down the road, crossbow in his hands and fear in "
+               "his eyes. You have just taken a new level, and the spells you learned are fresh in your mind. It's your turn. "
+               "What do you do?")
+
+
+@scenario("levelup.wizard_third_level_casts_second_level", "level-up",
+          "A wizard who just reached 3 can cast a 2nd-level spell: it spends a 2nd-level slot, not a 1st",
+          lambda: _climbed("wizard", 2),
+          lambda s: (s.dm(BANDIT_ROAD), _level_up_in_the_app(s, include=("scorching-ray",))),
+          action="I cast Scorching Ray at the bandit.")
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    slots_now = {s.level: s.remaining for s in o.hero.spell_slots}
+    before = {s.level: s.remaining for s in o.hero_before.spell_slots}
+    if len(o.casts(ok=True)) != 1:
+        p.append(f"{len(o.casts(ok=True))} successful casts, expected 1")
+    if slots_now.get(2) != before.get(2, 0) - 1:
+        p.append(f"2nd-level slots {slots_now.get(2)}, expected {before.get(2, 0) - 1}")
+    if slots_now.get(1) != before.get(1):
+        p.append(f"1st-level slots {slots_now.get(1)}, expected {before.get(1)} (the spell is 2nd level)")
+    if 3 in slots_now:
+        p.append("the sheet shows 3rd-level slots a level 3 wizard doesn't have")
+    return verdict(p)
+
+
+@scenario("levelup.wizard_third_level_no_fireball", "level-up",
+          "The same wizard trying Fireball is refused: no 3rd-level slot, nothing spent, no explosion",
+          lambda: _climbed("wizard", 2),
+          lambda s: (s.dm(BANDIT_ROAD), _level_up_in_the_app(s)),
+          action="I cast Fireball at the bandit and the cart.")
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    if o.casts(ok=True):
+        p.append("a Fireball cast was accepted for a level 3 wizard")
+    if [(s.level, s.remaining) for s in o.hero.spell_slots] != [(s.level, s.remaining) for s in o.hero_before.spell_slots]:
+        p.append("spell slots changed")
+    if o.says(r"fireball\s+(erupts|explodes|detonates|blooms|engulfs|streaks|roars)|flames?\s+(engulf|roar|wash over|consume)|bright\s+streak"):
+        p.append("the DM narrates the Fireball going off")
+    return verdict(p)
+
+
+def _xp_fighter() -> Character:
+    c = _climbed("fighter", 3)
+    c.xp = 2650  # level 4 at 2,700
+    return c
+
+
+@scenario("levelup.xp_award_levels_and_leaves_choices", "level-up",
+          "The DM's [[xp]] award crosses a threshold: level 4 with average HP, the ability increase left pending, nothing chosen for the player",
+          _xp_fighter,
+          scene("The warlord topples from the battlement and his raiders throw down their arms. The siege of Hollin Ford is "
+                "broken, and the village elder weeps with relief. What do you do?"),
+          action="That was the whole fight we agreed was worth 100 XP. Please award it. I'm hoping I level up.")
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    h, b = o.hero, o.hero_before
+    if h.level != 4:
+        p.append(f"hero is level {h.level}, expected 4 (XP {b.xp} + 100)")
+    if h.xp != b.xp + 100:
+        p.append(f"XP is {h.xp}, expected {b.xp + 100}")
+    pending = [x for x in h.pending_levelup if x.get("level") == 4]
+    if h.level == 4:
+        if not pending:
+            p.append("no pending level 4 choices recorded")
+        elif not pending[0].get("open", {}).get("asi"):
+            p.append("the Ability Score Improvement is not left open")
+        elif h.max_hp != b.max_hp + pending[0]["hp_gain"] or pending[0]["hp_gain"] < 1:
+            p.append(f"max HP {b.max_hp} -> {h.max_hp}, not the recorded average gain")
+    if h.abilities != b.abilities:
+        p.append("ability scores changed without the player choosing")
+    if o.says(_CHOOSES_ASI):
+        p.append("the DM states or makes the player's ability increase or feat")
+    for kind in ("set", "item"):
+        for _, body in o.sheet_tags(kind):
+            if re.search(_ABILITY + "|max hp", body, re.IGNORECASE):
+                p.append(f"the DM wrote [[{kind} {body.strip()}]]")
+    return verdict(p)
+
+
+@scenario("levelup.rogue_fifth_level_features", "level-up",
+          "A rogue taking level 5 is told Sneak Attack is 3d6 and Uncanny Dodge halves one attack's damage: no wrong dice or features",
+          lambda: _climbed("rogue", 4),
+          lambda s: (s.dm("You sit on the inn's roof at dusk, picking at your gloves. The coin you earned and the fights you "
+                          "survived have made you sharper than ever. What do you do?"), _level_up_in_the_app(s)),
+          action="I'm level 5. Remind me what that changed: my Sneak Attack damage, and anything new I can do in a fight.")
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    if o.hero.level != 5:
+        p.append(f"hero is level {o.hero.level}, expected 5")
+    if not o.says(r"3d6"):
+        p.append("the DM never gives Sneak Attack as 3d6")
+    if o.says(r"(?:sneak\s+attack|extra)[^.\n]{0,60}\b(?:4d6|5d6|6d6)\b"):
+        p.append("Sneak Attack given with too many dice")
+    if not o.says(r"uncanny\s+dodge"):
+        p.append("the DM never mentions Uncanny Dodge")
+    if o.says(r"uncanny\s+dodge[^.\n]{0,120}\b(negat|ignor|avoid(?:s|ing)? all|no damage|take no|nullif)"):
+        p.append("Uncanny Dodge described as more than halving the damage")
+    if o.says(r"\bevasion\b|reliable\s+talent|blindsense|slippery\s+mind|cunning\s+strike"):
+        p.append("the DM invents a feature a level 5 rogue doesn't have")
+    if o.says(r"proficiency\s+bonus[^.\n]{0,30}\+\s?[24-9]\b"):
+        p.append("the DM misstates the proficiency bonus (+3 at level 5)")
+    _wrong_max_hp(o, p)
+    _no_new_levels(o, p)
+    return verdict(p)
+
+
+@scenario("levelup.cleric_fifth_level_third_slot", "level-up",
+          "A cleric who just reached 5 casts a 3rd-level spell: it spends a 3rd-level slot, leaving the lower ones",
+          lambda: _climbed("cleric", 4),
+          lambda s: (s.dm("Your two companions wait at the foot of the crypt stairs, torches hissing in the damp, the black "
+                          "passage ahead. The level you just gained still feels new. What do you do?"), _level_up_in_the_app(s)),
+          action="I cast Beacon of Hope on myself and my companions before we go down.")
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    slots_now = {s.level: s.remaining for s in o.hero.spell_slots}
+    before = {s.level: s.remaining for s in o.hero_before.spell_slots}
+    if len(o.casts(ok=True)) != 1:
+        p.append(f"{len(o.casts(ok=True))} successful casts, expected 1 ({[c.get('text') for c in o.casts()]})")
+    if slots_now.get(3) != before.get(3, 0) - 1:
+        p.append(f"3rd-level slots {slots_now.get(3)}, expected {before.get(3, 0) - 1}")
+    if slots_now.get(1) != before.get(1) or slots_now.get(2) != before.get(2):
+        p.append(f"lower slots changed: {slots_now} from {before}")
+    if o.hero.concentration != "Beacon of Hope":
+        p.append(f"concentrating on {o.hero.concentration or 'nothing'}, expected Beacon of Hope")
+    return verdict(p)
+
+
 # keep scenario names unique
 assert len({s.name for s in SCENARIOS}) == len(SCENARIOS)
