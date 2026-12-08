@@ -263,7 +263,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose }
 
 function SlotBoxes({ before, after }: { before: LevelUpSlot[]; after: LevelUpSlot[] }) {
   const levels = [...new Set([...before, ...after].map((s) => s.level))].sort((a, b) => a - b);
-  if (!levels.length) return <p className="muted small">No spell slots.</p>;
+  if (!levels.length) return null;
   return (
     <div className="slotrow">
       {levels.map((lv) => {
@@ -296,8 +296,12 @@ function Overview({ plan, character }: { plan: LevelUpPlan; character: Character
         <div className="pick"><strong>Proficiency bonus</strong><span>{pb.before === pb.after ? `${signed(pb.after)}, no change at level ${plan.level}` : `${signed(pb.before)} → ${signed(pb.after)}`}</span></div>
         <div className="pick"><strong>Hit points</strong><span>Max HP {character.max_hp}, about +{gain} with the average (d{plan.hp.die})</span></div>
       </div>
-      <h4>Spell slots</h4>
-      <SlotBoxes before={plan.slots.before} after={plan.slots.after} />
+      {(plan.slots.before.length > 0 || plan.slots.after.length > 0) && (
+        <>
+          <h4>Spell slots</h4>
+          <SlotBoxes before={plan.slots.before} after={plan.slots.after} />
+        </>
+      )}
       {f.replaced.length > 0 && (
         <>
           <h4>Changed</h4>
@@ -438,7 +442,7 @@ function Asi({ spec, character, picks, onChange }: { spec: LevelUpSpec; characte
     <>
       <div className="pts">
         <span>Points left:</span>
-        {Array.from({ length: points }).map((_, i) => <span key={i} className={`pip ${i < points - used ? "on" : ""}`} />)}
+        {Array.from({ length: points }).map((_, i) => <span key={i} className={`lu-pip ${i < points - used ? "on" : ""}`} />)}
         <span className="muted small">+2 to one score, or +1 to two. No score goes past {spec.max_score ?? 20}.</span>
       </div>
       <div className="asi">
@@ -457,7 +461,7 @@ function Asi({ spec, character, picks, onChange }: { spec: LevelUpSpec; characte
             if (ab === cast) fx.push(`spell save DC and spell attack ${signed(dm)}`);
           } else if (room === 0) fx.push("already at the maximum");
           else if (add === 0 && !a?.plus2) fx.push("only +1 is possible (max 20)");
-          else if (add === 0 && mod(score) === mod(score + 1)) fx.push("an odd score: +1 won't change the modifier yet");
+          else if (add === 0 && mod(score) === mod(score + 1)) fx.push("+1 alone won't change the modifier");
           return (
             <div className="row-sel" key={ab}>
               <span className="nm">{ABBR[ab]}</span>

@@ -543,8 +543,8 @@ textarea { resize: vertical; }
 .levelup .asi .fx { font-size: 12px; color: var(--text-dim); }
 .levelup .asi .fx b { color: var(--text); font-weight: 500; }
 .levelup .pts { display: flex; gap: 8px; align-items: center; font-size: 13px; flex-wrap: wrap; }
-.levelup .pip { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--accent); display: inline-block; }
-.levelup .pip.on { background: var(--accent); }
+.levelup .lu-pip { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--accent); display: inline-block; }
+.levelup .lu-pip.on { background: var(--accent); }
 .levelup .sp-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
 .levelup .spell { text-align: left; padding: 6px 9px; background: var(--surface-2); display: flex; flex-direction: column; gap: 0; }
 .levelup .spell small { color: var(--text-dim); font-size: 11px; }
