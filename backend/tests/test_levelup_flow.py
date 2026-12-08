@@ -198,7 +198,8 @@ def test_levelup_plan_lists_the_changed_and_removed_features_and_slots():
     c = level_to(hero("barbarian"), 2)
     p = levelup.plan(c)  # level 3: Rage uses 2 -> 3, subclass arrives
     assert any(x["old"].startswith("Rage (2 per long rest)") and x["new"].startswith("Rage (3 per long rest)") for x in p["features"]["replaced"])
-    assert p["choices"]["subclass"]["options"] == [{"value": "Path of the Berserker", "label": "Path of the Berserker"}]
+    assert p["choices"]["subclass"]["options"] == [{"value": "Path of the Berserker", "label": "Path of the Berserker",
+                                                          "summary": "You channel your rage into raw violence"}]
     stale = Character.model_validate({**c.dump(), "features": c.features + ["Reckless Attack (stale copy): x"]})
     assert levelup.plan(stale)["level"] == 3
     w = hero("wizard")
@@ -480,3 +481,18 @@ def test_levelup_dm_path_never_refuses_even_for_a_sheet_with_odd_data():
     odd = Character(name="Odd", char_class="Artificer", level=3, features=["Tinker: fix things"])
     odd, ch = state.apply_tags("[[level up]]", odd)
     assert odd.level == 4 and "Level 4!" in ch[0]["text"] and odd.features == ["Tinker: fix things"]
+
+
+def test_levelup_subclass_option_carries_the_intro_summary():
+    for cls, lvl in (("wizard", 1), ("barbarian", 2), ("cleric", 0), ("sorcerer", 0)):
+        if lvl == 0:
+            continue
+        pl = levelup.plan(level_to(hero(cls), lvl))
+        opt = pl["choices"]["subclass"]["options"][0]
+        assert opt["summary"] and opt["summary"][0].isupper(), cls
+
+
+def test_levelup_dm_tag_line_names_finish_level_up():
+    c = level_to(hero("wizard"), 3)
+    _, ch = state.apply_tags("[[level up]]", c)
+    assert "use Finish level-up on the Character tab" in ch[0]["text"]

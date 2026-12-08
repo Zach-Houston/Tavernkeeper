@@ -44,9 +44,46 @@ interface Props {
   mode: "apply" | "resolve";
   onSubmit: (mode: "apply" | "resolve", choices: Record<string, unknown>) => Promise<SheetActionResult>;
   onClose: () => void;
+  /** A DM turn or another sheet write is running: Confirm waits so it can't build on a sheet about to change. */
+  locked?: boolean;
 }
 
-export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose }: Props) {
+/** The specs a fetched plan puts in front of the player for this mode. */
+function specsOf(info: LevelUpInfo | null, resolving: boolean): Record<string, LevelUpSpec> {
+  return (resolving ? info?.pending[0]?.choices : info?.plan?.choices) ?? {};
+}
+
+/** Keep the picks that are still legal against freshly fetched specs, drop the rest. */
+function prunePicks(p: Picks, specs: Record<string, LevelUpSpec>): Picks {
+  const has = (kind: string, list: "options" | "drop" | "learn", v: string) => !!specs[kind]?.[list]?.some((o) => o.value === v);
+  const multi: Record<string, string[]> = {};
+  for (const [k, vals] of Object.entries(p.multi)) {
+    const kept = vals.filter((v) => has(k, "options", v));
+    if (kept.length) multi[k] = kept.slice(0, specs[k]?.count ?? kept.length);
+  }
+  const asi: Record<string, number> = {};
+  const total = specs.asi?.points ?? 2;
+  let used = 0;
+  for (const [a, n] of Object.entries(p.asi)) {
+    const row = specs.asi?.abilities?.[a];
+    if (row && n > 0 && (n === 1 ? row.plus1 : row.plus2) && used + n <= total) {
+      asi[a] = n;
+      used += n;
+    }
+  }
+  const dropOk = !!p.swapDrop && has("swap", "drop", p.swapDrop);
+  const learn = dropOk ? p.swapLearn.filter((v) => has("swap", "learn", v)).slice(0, 1) : [];
+  return {
+    ...p,
+    subclass: p.subclass && has("subclass", "options", p.subclass) ? p.subclass : "",
+    asi,
+    multi,
+    swapDrop: dropOk ? p.swapDrop : "",
+    swapLearn: learn,
+  };
+}
+
+export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, locked = false }: Props) {
   const [info, setInfo] = useState<LevelUpInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [step, setStep] = useState(0);
@@ -55,15 +92,38 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose }
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
 
+  const resolving = mode === "resolve";
+
+  /** Fetch the plan again; the picks that are still legal against it stay, the rest go. */
+  const reload = () =>
+    api
+      .levelUpInfo(campaignId)
+      .then((i) => {
+        setInfo(i);
+        setLoadError(null);
+        setPicks((p) => prunePicks(p, specsOf(i, resolving)));
+      })
+      .catch((e) => setLoadError(String((e as Error).message)));
+
+  // The plan is fetched on open and again whenever the sheet changes under the dialog (a DM turn, a save).
+  const sheetKey = JSON.stringify(character);
   useEffect(() => {
     let live = true;
-    api.levelUpInfo(campaignId).then((i) => live && setInfo(i)).catch((e) => live && setLoadError(String((e as Error).message)));
+    api
+      .levelUpInfo(campaignId)
+      .then((i) => {
+        if (!live) return;
+        setInfo(i);
+        setLoadError(null);
+        setPicks((p) => prunePicks(p, specsOf(i, resolving)));
+      })
+      .catch((e) => live && setLoadError(String((e as Error).message)));
     return () => {
       live = false;
     };
-  }, [campaignId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [campaignId, sheetKey]);
 
-  const resolving = mode === "resolve";
   const pending = resolving ? info?.pending[0] : undefined;
   const plan: LevelUpPlan | null = info?.plan ?? null;
   const targetLevel = resolving ? pending?.level ?? character.level : (plan?.level ?? character.level + 1);
@@ -127,7 +187,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose }
     const n = countOf(kind);
     const need = spec.count ?? 0;
     if (resolving) return n === 0 || !spec.exact || n === need;
-    if (spec.exact || spec.required) return n === need;
+    if ((spec.exact && spec.required !== false) || spec.required) return n === need;
     return n <= need;
   };
   const stepDone = (id: string): boolean => {
@@ -173,9 +233,13 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose }
     try {
       const out = await onSubmit(mode, choicesBody());
       if (out.ok) onClose();
-      else setRefusal(out.text || "The level-up was refused.");
+      else {
+        setRefusal(out.text || "The level-up was refused.");
+        void reload(); // the sheet may have moved on: show the plan as it is now
+      }
     } catch (e) {
       setRefusal(String((e as Error).message));
+      void reload();
     } finally {
       setBusy(false);
     }
@@ -247,7 +311,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose }
                   <button className="primary" disabled={!stepDone(cur.id)} onClick={() => setStep(step + 1)}>Next: {steps[step + 1]?.title}</button>
                 </>
               ) : (
-                <button className="primary" disabled={busy || nothingToApply} onClick={confirm_}>
+                <button className="primary" disabled={busy || locked || nothingToApply} onClick={confirm_} title={locked ? "Wait for the DM's turn to finish" : undefined}>
                   {busy ? "Applying…" : resolving ? "Apply choices" : "Confirm level-up"}
                 </button>
               )}
@@ -400,7 +464,11 @@ function HitPoints({ spec, character, resolving, pick, onPick, level }: { spec: 
 
 function Subclass({ spec, plan, selected, onPick }: { spec: LevelUpSpec; plan: LevelUpPlan; selected: string; onPick: (v: string) => void }) {
   const gained = plan.features.added.map(parseFeature);
-  const chosen = gained.find((g) => g.value && spec.options?.some((o) => o.value === g.value));
+  // The intro line reads "Arcane Tradition (School of Evocation): ..."; match it to an option loosely (names differ by prefix).
+  const norm = (t: string) => t.toLowerCase().replace(/^(the|school of|path of the|path of|college of|circle of the|circle of|domain of|oath of)\s+/, "").trim();
+  const chosen = gained.find((g) => g.value && spec.options?.some((o) => [o.value, o.label].some((t) => norm(t) === norm(g.value) || t === g.value)));
+  const picked = spec.options?.find((o) => o.value === selected);
+  const intro = chosen?.text || picked?.summary || spec.options?.[0]?.summary || "";
   const rest = gained.filter((g) => g !== chosen);
   return (
     <>
@@ -413,7 +481,7 @@ function Subclass({ spec, plan, selected, onPick }: { spec: LevelUpSpec; plan: L
           </button>
         ))}
       </div>
-      {chosen?.text && <p className="sdesc">{chosen.text}</p>}
+      {intro && <p className="sdesc">{intro}</p>}
       {rest.length > 0 && (
         <>
           <h4>You gain at level {plan.level}</h4>

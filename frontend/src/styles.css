@@ -165,6 +165,9 @@ textarea { resize: vertical; }
 
 .error-banner { background: rgba(208, 96, 79, 0.12); border: 1px solid var(--bad); color: #f2b2a8; padding: 8px 12px; border-radius: 8px; }
 
+.notice-banner { background: rgba(212, 169, 79, 0.1); border: 1px solid var(--accent); color: var(--text); padding: 8px 12px; border-radius: 8px; }
+.notice-banner ul { margin: 4px 0; padding-left: 18px; }
+
 .composer { border-top: 1px solid var(--border); padding: 10px 20px 14px; background: var(--surface); }
 .composer > * { max-width: 760px; margin-left: auto; margin-right: auto; }
 .dice-tray { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }

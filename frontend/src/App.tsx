@@ -37,6 +37,10 @@ export default function App() {
   const [panelOpen, setPanelOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [chatReload, setChatReload] = useState(0);
+  const [turnBusy, setTurnBusy] = useState(false);
+  const [sheetNotes, setSheetNotes] = useState<string[]>([]);
+
+  useEffect(() => setSheetNotes([]), [current?.id]);
 
   const refreshStatus = useCallback(() => {
     api.status().then(setStatus).catch(() => setStatus(null));
@@ -101,7 +105,9 @@ export default function App() {
         );
         next = changed.reduce((acc, k) => ({ ...acc, [k]: character[k] }), latest);
       }
-      setCurrent(await api.updateCampaign(current.id, { character: next }));
+      const { notes, ...saved } = await api.updateCampaign(current.id, { character: next });
+      setCurrent(saved);
+      setSheetNotes(notes ?? []);
       refreshList();
     });
 
@@ -189,6 +195,7 @@ export default function App() {
               onCharacter={(character) => setCurrent((c) => (c ? { ...c, character } : c))}
               reloadKey={chatReload}
               onSheetAction={sheetAction}
+              onBusy={setTurnBusy}
             />
           </ErrorBoundary>
         ) : (
@@ -223,7 +230,7 @@ export default function App() {
           <div className="panel-body">
             <ErrorBoundary key={`${current.id}:${tab}`} label={`${tab} panel`}>
             {tab === "character" ? (
-              <CharacterPanel campaignId={current.id} onLevelUp={levelUp} character={current.character} onSave={saveCharacter} onSheetAction={sheetAction} locked={sheetPending > 0} />
+              <CharacterPanel campaignId={current.id} onLevelUp={levelUp} character={current.character} onSave={saveCharacter} onSheetAction={sheetAction} locked={sheetPending > 0} turnBusy={turnBusy} notes={sheetNotes} onDismissNotes={() => setSheetNotes([])} />
             ) : tab === "codex" ? (
               <CodexPanel
                 name={current.character.name}

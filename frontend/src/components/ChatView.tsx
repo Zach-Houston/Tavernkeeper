@@ -21,6 +21,8 @@ interface Props {
   /** Bumped when something outside the chat added a message (a rest from the sheet). */
   reloadKey: number;
   onSheetAction: SheetRunner;
+  /** Told whenever a DM turn starts or ends, so the sheet can hold changes that would collide with it. */
+  onBusy?: (busy: boolean) => void;
 }
 
 interface Popover {
@@ -29,10 +31,15 @@ interface Popover {
   y: number;
 }
 
-export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, onSheetAction }: Props) {
+export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, onSheetAction, onBusy }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [streaming, setStreaming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    onBusy?.(busy);
+    return () => onBusy?.(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy]);
   const [error, setError] = useState<string | null>(null);
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [status, setStatus] = useState("");

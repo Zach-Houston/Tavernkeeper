@@ -130,3 +130,66 @@ def test_levelup_a_hand_edit_over_the_api_returns_notes_and_the_new_sheet(client
     # no class/level change: no notes
     plain = client.patch(f"/api/campaigns/{cid}", json={"name": "Renamed"}).json()
     assert "notes" not in plain
+
+
+# --- review round 3: a level edit keeps what the class itself didn't hand out ---------------------
+
+def _spell_names(c: Character) -> set[str]:
+    return {s["name"] for s in levelup._sheet_spells(c)}
+
+
+def test_levelup_bard_level_edit_keeps_magical_secrets():
+    b = level_to(hero("bard"), 10)
+    before = _spell_names(b)
+    assert {"Acid Splash", "Eldritch Blast"} <= before
+    n, notes = _edit(b, level=11)
+    assert _spell_names(n) == before
+    assert not any(x.startswith("Spells removed") for x in notes)
+
+
+def test_levelup_fiend_warlock_level_edit_keeps_patron_spells():
+    w = level_to(hero("warlock"), 5)
+    assert w.subclass == "The Fiend"
+    n, notes = _edit(w, level=6)
+    assert {"Burning Hands", "Command"} <= _spell_names(n)
+    assert not any(x.startswith("Spells removed") for x in notes)
+
+
+def test_levelup_level_edit_down_drops_spells_above_the_new_highest_level():
+    w = level_to(hero("wizard"), 5)
+    w.spells.append("Fireball (level 3): 20 ft. radius, 8d6 fire.")
+    assert any(s["level"] == 3 for s in levelup._sheet_spells(w))
+    n, notes = _edit(w, level=4)
+    assert not any(s["level"] == 3 for s in levelup._sheet_spells(n))
+    assert any(x.startswith("Spells removed") for x in notes)
+
+
+def test_levelup_class_change_drops_old_patron_spells_and_secrets_unless_bard():
+    b = level_to(hero("bard"), 10)
+    w, notes = _edit(b, "Warlock")
+    names = _spell_names(w)
+    assert "Acid Splash" not in names and "Druidcraft" not in names  # secrets came from the bard class
+    assert "Eldritch Blast" not in names  # secrets line too, even though warlocks have it on their list
+    wl = level_to(hero("warlock"), 5)
+    s, _ = _edit(wl, "Sorcerer")
+    sn = _spell_names(s)
+    assert "Burning Hands" not in sn and "Command" not in sn  # the Fiend's list went with the patron
+    assert "Chill Touch" in sn  # an ordinary known cantrip on the new list stays
+
+
+def test_levelup_class_change_to_bard_keeps_secrets_and_racial_spells():
+    b = level_to(hero("bard"), 10)
+    b.char_class = "Bard"
+    b2 = b.model_copy(deep=True)
+    b2.spells.append("Thaumaturgy (cantrip, racial): A booming voice.")
+    new = b2.model_copy(deep=True)
+    new.char_class = "Sorcerer"
+    levelup.change_class_or_level(new, b2)
+    assert "Thaumaturgy" in _spell_names(new)
+    cl = level_to(hero("wizard"), 5)
+    cl.spells.append("Eldritch Blast (cantrip, magical secrets): x")
+    # wizard -> bard keeps a secrets line
+    nb = cl.model_copy(deep=True)
+    nb.char_class = "Bard"
+    levelup.change_class_or_level(nb, cl)
+    assert "Eldritch Blast" in _spell_names(nb)

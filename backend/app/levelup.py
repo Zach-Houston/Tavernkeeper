@@ -351,6 +351,13 @@ def _known_target(cls: str, level: int) -> int | None:
     return n
 
 
+def _subclass_summary(cls: str) -> str:
+    """The subclass's intro text (what the dialog shows under its name)."""
+    sub = progression._sub(cls, "")
+    intro = str(sub.get("intro", "")) if sub else ""
+    return intro[:1].upper() + intro[1:]
+
+
 def _specs(c: Character, level: int) -> dict[str, dict]:
     """Every choice the hero faces on reaching `level`, each with count, options and whether it is required.
     `c` is the sheet being levelled (its features and spells say what is already chosen)."""
@@ -363,7 +370,7 @@ def _specs(c: Character, level: int) -> dict[str, dict]:
                  "bonus": _hp_bonus_per_level(c), "average": sides // 2 + 1, "gain_average": _hp_gain_average(c)}
     if level == progression.subclass_level(cls) and not c.subclass and progression.subclass_for(cls):
         out["subclass"] = {"label": "Subclass", "required": False, "count": 1,
-                           "options": [_opt(progression.subclass_for(cls))]}
+                           "options": [_opt(progression.subclass_for(cls), summary=_subclass_summary(cls))]}
     if level in progression.asi_levels(cls):
         out["asi"] = {"label": "Ability Score Improvement", "required": True, "points": 2, "max_score": 20,
                       "abilities": {a: {"score": int(c.abilities.get(a, 10)), "plus1": int(c.abilities.get(a, 10)) <= 19,
@@ -795,8 +802,9 @@ def change_class_or_level(c: Character, before: Character) -> list[str]:
     `progression.reconcile_features`; the old class's resources are dropped (hand-added ones kept, see
     `rules.class_resource_names`), slots follow the new class (a class change starts them full, a level
     change keeps what's left, capped), hit dice keep the count = level with the new die, class spell lines
-    that aren't on the new class's list (or are above its highest spell level) go, racial spells and lines that
-    aren't spells stay, and derived values refresh. Max HP and current HP are NOT recomputed: the player
+    go on a class change when they aren't on the new class's list (magical secrets only stay for a bard, the old
+    subclass's expanded list goes); a level change drops only spells above the new highest spell level; racial
+    spells and lines that aren't spells always stay, and derived values refresh. Max HP and current HP are NOT recomputed: the player
     edits them by hand (AC does follow the new class's unarmored formula when the sheet records its armor).
     Returns the notes of what changed."""
     notes: list[str] = []
@@ -829,11 +837,27 @@ def change_class_or_level(c: Character, before: Character) -> list[str]:
     maxlv = progression.max_spell_level(cls, c.level)
     keep: list[str] = []
     dropped: list[str] = []
+    old_sub_keys: set[str] = set()
+    if class_changed:  # the old subclass's expanded list goes with it
+        old_cls = _cls(before)
+        ids = list(progression.always_prepared_spells(old_cls, before.level, before.subclass))
+        if old_cls == "druid" and _terrain(before):
+            ids += progression.circle_spells(_terrain(before), before.level)
+        old_sub_keys = {rules.spell_key(builder.spells()[i]["name"]) for i in ids if i in builder.spells()}
     for s in _iter_sheet(c):
         spell = _spell_map().get(s["key"]) if s["name"] else None
         if spell is None or s["racial"]:
             keep.append(s["line"])
-        elif cls not in spell["classes"] or s["level"] > maxlv:
+        elif s["level"] > maxlv:
+            dropped.append(s["name"])
+        elif not class_changed:
+            keep.append(s["line"])  # a level edit keeps secrets, patron/domain/circle/oath lists and the like
+        elif s["secrets"]:
+            if cls == "bard":
+                keep.append(s["line"])
+            else:
+                dropped.append(s["name"])
+        elif cls not in spell["classes"] or s["key"] in old_sub_keys:
             dropped.append(s["name"])
         else:
             keep.append(s["line"])
@@ -1107,7 +1131,7 @@ def apply(c: Character, choices: dict | None = None, rng: random.Random | None =
             entry["hp_gain"] = gain
         if entry["open"]:
             after.pending_levelup = [*after.pending_levelup, entry]
-            lines.append("Choices are waiting on the Character tab: " + ", ".join(_kind_label(k) for k in entry["open"]) + ".")
+            lines.append("Choices are waiting: " + ", ".join(_kind_label(k) for k in entry["open"]) + ": use Finish level-up on the Character tab.")
     return after, lines
 
 

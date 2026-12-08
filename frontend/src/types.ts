@@ -183,6 +183,8 @@ export interface CampaignSummary {
 
 export interface Campaign {
   id: number;
+  /** Only on a PATCH response: what a hand-edited class or level changed on the sheet. */
+  notes?: string[];
   name: string;
   description: string;
   setting: string;

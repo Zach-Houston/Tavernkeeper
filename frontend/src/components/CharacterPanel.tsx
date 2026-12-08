@@ -52,9 +52,14 @@ interface Props {
   onSheetAction: SheetRunner;
   /** A sheet write is in flight somewhere: quick edits wait so they can't build on an old copy. */
   locked?: boolean;
+  /** A DM turn is running: the level-up dialog's Confirm waits for it. */
+  turnBusy?: boolean;
+  /** What the last sheet save changed beyond the edit itself (features, spells or resources dropped or added). */
+  notes?: string[];
+  onDismissNotes?: () => void;
 }
 
-export function CharacterPanel({ campaignId, onLevelUp, character, onSave, onSheetAction, locked = false }: Props) {
+export function CharacterPanel({ campaignId, onLevelUp, character, onSave, onSheetAction, locked = false, turnBusy = false, notes = [], onDismissNotes }: Props) {
   const [levelUp, setLevelUp] = useState<"apply" | "resolve" | null>(null);
   const [editing, setEditing] = useState(false);
   const [rest, setRest] = useState<"short" | "long" | null>(null);
@@ -182,7 +187,7 @@ export function CharacterPanel({ campaignId, onLevelUp, character, onSave, onShe
         </div>
       )}
       {levelUp && campaignId && onLevelUp && (
-        <LevelUpDialog campaignId={campaignId} character={c} mode={levelUp} onSubmit={onLevelUp} onClose={() => setLevelUp(null)} />
+        <LevelUpDialog campaignId={campaignId} character={c} mode={levelUp} onSubmit={onLevelUp} onClose={() => setLevelUp(null)} locked={wait || turnBusy} />
       )}
 
       <div className="vitals">
@@ -219,6 +224,13 @@ export function CharacterPanel({ campaignId, onLevelUp, character, onSave, onShe
         <HitDiceRow c={c} onSave={wait ? undefined : save} />
       </div>
       {error && <div className="error-banner small">{error}</div>}
+      {notes.length > 0 && (
+        <div className="notice-banner small" role="status">
+          <b>Your sheet was updated:</b>
+          <ul>{notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
+          {onDismissNotes && <button className="link" onClick={onDismissNotes}>Dismiss</button>}
+        </div>
+      )}
       <ResourcesBlock c={c} onSave={save} run={run} busy={wait} onRest={setRest} />
       {rest === "short" && <ShortRestDialog c={c} run={run} onClose={() => setRest(null)} />}
       {rest === "long" && <LongRestDialog c={c} run={run} onClose={() => setRest(null)} />}
