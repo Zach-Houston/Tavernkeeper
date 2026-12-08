@@ -496,3 +496,79 @@ textarea { resize: vertical; }
 @media (max-width: 760px) { .status-strip { flex-wrap: wrap; } }
 .roll-card.sheet-card { background: none; border-top-color: transparent; border-right-color: transparent; border-bottom-color: transparent; padding: 3px 10px; }
 .sheet.saving { pointer-events: none; opacity: 0.85; }
+
+/* ---------- level-up ---------- */
+.xpbar { height: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 3px; overflow: hidden; margin-top: 4px; }
+.xpbar div { height: 100%; background: var(--dm-roll); }
+.xpbar.ready div { background: var(--accent); }
+.lu-block { display: flex; flex-direction: column; gap: 4px; }
+.lu-btn { width: 100%; }
+.lu-ready { animation: lu-glow 2s ease-in-out infinite; }
+@keyframes lu-glow { 50% { box-shadow: 0 0 12px rgba(212, 169, 79, 0.4); } }
+@media (prefers-reduced-motion: reduce) { .lu-ready { animation: none; } }
+.lu-note { font-size: 12px; color: var(--text-dim); }
+.lu-pending { display: flex; gap: 8px; align-items: center; border: 1px dashed var(--accent); background: rgba(212, 169, 79, 0.07); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+.lu-pending .sp { flex: 1; }
+.modal.levelup { width: min(720px, 100%); }
+.levelup .form-actions { display: flex; justify-content: flex-end; gap: 8px; align-items: center; }
+.levelup .form-actions .sp { flex: 1; }
+.levelup .error.lu-refusal { border: 1px solid var(--bad); border-radius: 6px; padding: 6px 10px; }
+.levelup .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.levelup .opt { text-align: left; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; background: var(--surface-2); width: 100%; }
+.levelup .opt.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.levelup .opt span { font-size: 12px; color: var(--text-dim); }
+.levelup .opt span.big { font-family: var(--font-title); font-size: 20px; color: var(--accent-strong); }
+.levelup .arrow { color: var(--text-dim); padding: 0 4px; }
+.levelup .delta b { color: var(--accent-strong); }
+.levelup .tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.levelup .tbl td, .levelup .tbl th { padding: 4px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.levelup .tbl th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-dim); font-weight: 500; white-space: nowrap; }
+.levelup .tbl td.r { text-align: right; white-space: nowrap; }
+.levelup .fl { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.levelup .fl li { background: var(--surface-2); border: 1px solid var(--border); border-left: 3px solid var(--good); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+.levelup .fl li.chg { border-left-color: var(--accent); }
+.levelup .fl li.rem { border-left-color: var(--bad); opacity: 0.8; }
+.levelup .fl li.sub-f { border-left-color: var(--dm-roll); }
+.levelup .fl strong { font-family: var(--font-title); font-size: 13px; letter-spacing: 0.02em; }
+.levelup .fl .tg { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; margin-right: 6px; color: var(--good); }
+.levelup .fl .chg .tg { color: var(--accent); }
+.levelup .fl .rem .tg { color: var(--bad); }
+.levelup .fl p { margin: 2px 0 0; color: var(--text-dim); font-size: 12px; }
+.levelup .asi { display: grid; grid-template-columns: 44px 36px 30px 30px 1fr; gap: 6px 8px; align-items: center; font-size: 13px; }
+.levelup .asi .row-sel { display: contents; }
+.levelup .asi .nm { font-weight: 600; letter-spacing: 0.06em; font-size: 12px; }
+.levelup .asi .sc { text-align: center; font-size: 17px; }
+.levelup .asi .sc.up { color: var(--accent-strong); font-weight: 700; }
+.levelup .asi button { padding: 0; width: 28px; height: 26px; line-height: 1; }
+.levelup .asi .fx { font-size: 12px; color: var(--text-dim); }
+.levelup .asi .fx b { color: var(--text); font-weight: 500; }
+.levelup .pts { display: flex; gap: 8px; align-items: center; font-size: 13px; flex-wrap: wrap; }
+.levelup .lu-pip { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--accent); display: inline-block; }
+.levelup .lu-pip.on { background: var(--accent); }
+.levelup .sp-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
+.levelup .spell { text-align: left; padding: 6px 9px; background: var(--surface-2); display: flex; flex-direction: column; gap: 0; }
+.levelup .spell small { color: var(--text-dim); font-size: 11px; }
+.levelup .spell.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.levelup .spell.known { opacity: 0.45; }
+.levelup .slotrow { display: flex; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.levelup .slotbox { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; text-align: center; }
+.levelup .slotbox small { display: block; font-size: 10px; letter-spacing: 0.08em; color: var(--text-dim); }
+.levelup .slotbox.new { border-color: var(--good); }
+.levelup .slotbox.chg { border-color: var(--accent); }
+.levelup .hint { background: var(--surface-2); border: 1px dashed var(--border); border-radius: 6px; padding: 6px 10px; font-size: 12px; color: var(--text-dim); }
+.levelup .hint.warn { border-color: #f0b46a; color: #f0b46a; }
+.levelup .sdesc { font-family: var(--font-story); font-size: 16px; line-height: 1.45; margin: 0; }
+.levelup .lu-sec { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.levelup .lu-sec:first-child { border-top: 0; padding-top: 0; }
+.levelup .lu-sec h4 { margin: 0; display: flex; justify-content: space-between; }
+.levelup .lu-count { color: var(--accent); text-transform: none; letter-spacing: 0; }
+.levelup .lu-group h5 { margin: 4px 0; font-size: 12px; color: var(--text-dim); }
+.levelup .lu-filter { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.levelup .lu-filter input { flex: 1; min-width: 160px; }
+.levelup .lu-chips button.active { color: var(--accent); border-bottom: 1px solid var(--accent); }
+.levelup .lu-one { grid-template-columns: 1fr; }
+.levelup .lu-swap { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+@media (max-width: 560px) { .levelup .two { grid-template-columns: 1fr; } }
+.levelup-line { border: 1px solid rgba(140, 155, 181, 0.6); border-radius: 8px; padding: 6px 10px; background: var(--surface-2); max-width: 560px; }
+.levelup-line strong { color: #b9c6ef; }
+.levelup-line p { margin: 4px 0 0; font-size: 12px; color: var(--text-dim); line-height: 1.5; }

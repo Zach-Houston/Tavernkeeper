@@ -7,9 +7,21 @@ export function RollCard({ message }: { message: Message }) {
       <div className="roll-card by-player sheet-card">
         {(d.changes ?? []).length === 0 && message.content}
         <div className="changes">
-          {(d.changes ?? []).map((c, i) => (
-            <span key={i} className={`change ${c.ok ? "" : "failed"}`}>{c.text}</span>
-          ))}
+          {(d.changes ?? []).map((c, i) => {
+            if (c.kind === "level up") {
+              // "Name reaches level 3. Level 3: ... New: ..." -> the headline, then what was gained
+              const cut = c.text.indexOf(". ");
+              const head = cut < 0 ? c.text : c.text.slice(0, cut + 1);
+              const rest = cut < 0 ? "" : c.text.slice(cut + 2);
+              return (
+                <div key={i} className={`levelup-line ${c.ok ? "" : "failed"}`}>
+                  <strong>{head}</strong>
+                  {rest && <p>{rest}</p>}
+                </div>
+              );
+            }
+            return <span key={i} className={`change ${c.ok ? "" : "failed"}`}>{c.text}</span>;
+          })}
         </div>
       </div>
     );

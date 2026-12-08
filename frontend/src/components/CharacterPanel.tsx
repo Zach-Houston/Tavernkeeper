@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CharacterWizard } from "./CharacterWizard";
-import { ABILITIES, SKILLS, type Ability, type Attack, type Character, type Resource, type SpellSlots } from "../types";
+import { LevelUpDialog } from "./LevelUpDialog";
+import { ABILITIES, SKILLS, type Ability, type Attack, type Character, type Resource, type SheetActionResult, type SpellSlots } from "../types";
 import {
   DeathSaves, HitDiceRow, LongRestDialog, ResourcesBlock, ShortRestDialog, StateTag, Stepper, slotsOf, resourcesOf,
   type SheetRunner,
@@ -32,7 +33,19 @@ function saveMod(c: Character, a: Ability) {
   return mod(c.abilities[a] ?? 10) + (c.save_proficiencies.includes(a) ? prof(c.level) : 0);
 }
 
+const OPEN_LABELS: Record<string, string> = {
+  hp: "hit points (roll instead of the average)", asi: "ability scores", subclass: "subclass", cantrips: "cantrips", spells: "spells",
+  swap: "spell swap", magical_secrets: "Magical Secrets", mystic_arcanum: "Mystic Arcanum", fighting_style: "fighting style",
+  expertise: "expertise", bonus_skills: "bonus skills", invocations: "invocations", pact_boon: "pact boon", metamagic: "metamagic",
+  favored_enemy: "favored enemy", natural_explorer: "favored terrain", circle_terrain: "circle terrain", dragon_ancestor: "dragon ancestor",
+  hunters_prey: "Hunter's Prey", defensive_tactics: "defensive tactics", hunter_multiattack: "Multiattack",
+  superior_hunters_defense: "Superior Hunter's Defense",
+};
+
 interface Props {
+  campaignId?: number;
+  /** Takes the next level (`apply`) or settles a DM-granted level's open choices (`resolve`). */
+  onLevelUp?: (mode: "apply" | "resolve", choices: Record<string, unknown>) => Promise<SheetActionResult>;
   character: Character;
   /** `base` is the character the edit was made from, so only what it changed is written over the latest sheet. */
   onSave: (c: Character, base?: Character) => Promise<void>;
@@ -41,7 +54,8 @@ interface Props {
   locked?: boolean;
 }
 
-export function CharacterPanel({ character, onSave, onSheetAction, locked = false }: Props) {
+export function CharacterPanel({ campaignId, onLevelUp, character, onSave, onSheetAction, locked = false }: Props) {
+  const [levelUp, setLevelUp] = useState<"apply" | "resolve" | null>(null);
   const [editing, setEditing] = useState(false);
   const [rest, setRest] = useState<"short" | "long" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -100,6 +114,11 @@ export function CharacterPanel({ character, onSave, onSheetAction, locked = fals
   }
 
   const hpPct = Math.max(0, Math.min(100, (c.hp / Math.max(1, c.max_hp)) * 100));
+  const xpNeeded = c.level < 20 ? XP_THRESHOLDS[c.level - 1] : null;
+  const xpReady = xpNeeded !== null && (c.xp ?? 0) >= xpNeeded;
+  const xpPct = xpNeeded ? Math.min(100, ((c.xp ?? 0) / xpNeeded) * 100) : 100;
+  const openLevel = (c.pending_levelup ?? [])[0];
+  const canLevel = !!campaignId && !!onLevelUp;
 
   return (
     <div className={`sheet ${saving ? "saving" : ""}`}>
@@ -114,6 +133,7 @@ export function CharacterPanel({ character, onSave, onSheetAction, locked = fals
             {(c.xp ?? 0).toLocaleString()} XP
             {c.level < 20 && ` / ${XP_THRESHOLDS[c.level - 1].toLocaleString()} for level ${c.level + 1}`}
           </div>
+          {c.level < 20 && <div className={`xpbar ${xpReady ? "ready" : ""}`}><div style={{ width: `${xpPct}%` }} /></div>}
         </div>
         <div className="sheet-actions">
           <button className="link" onClick={() => setEditing(true)}>Edit</button>
@@ -129,6 +149,40 @@ export function CharacterPanel({ character, onSave, onSheetAction, locked = fals
             setCreating(false);
           }}
         />
+      )}
+
+      {canLevel && (
+        <div className="lu-block">
+          <button
+            className={`lu-btn ${xpReady ? "primary lu-ready" : ""}`}
+            disabled={c.level >= 20 || wait}
+            onClick={() => setLevelUp("apply")}
+            title={c.level >= 20 ? "Level 20 is the highest level" : "Choose what the next level brings"}
+          >
+            {xpReady ? `Level up to ${c.level + 1}` : "Level up"}
+          </button>
+          {xpNeeded !== null && !xpReady && (
+            <div className="lu-note">
+              {(xpNeeded - (c.xp ?? 0)).toLocaleString()} XP short of level {c.level + 1}. Your DM may level you at a milestone, so you can go ahead anyway.
+            </div>
+          )}
+          {openLevel && (
+            <div className="lu-pending">
+              <div className="sp">
+                <strong>Level {openLevel.level} reached.</strong>
+                <br />
+                <span className="muted small">
+                  Still to choose: {Object.keys(openLevel.open).map((k) => OPEN_LABELS[k] ?? k).join(", ")}.
+                  {(c.pending_levelup ?? []).length > 1 && ` (${(c.pending_levelup ?? []).length} levels are waiting.)`}
+                </span>
+              </div>
+              <button className="primary" disabled={wait} onClick={() => setLevelUp("resolve")}>Finish level-up</button>
+            </div>
+          )}
+        </div>
+      )}
+      {levelUp && campaignId && onLevelUp && (
+        <LevelUpDialog campaignId={campaignId} character={c} mode={levelUp} onSubmit={onLevelUp} onClose={() => setLevelUp(null)} />
       )}
 
       <div className="vitals">

@@ -118,6 +118,19 @@ export default function App() {
       return out;
     });
 
+  /** Level-up from the Character tab: the app applies it, the chat gets a line, Rewind undoes it. */
+  const levelUp = (mode: "apply" | "resolve", choices: Record<string, unknown>): Promise<SheetActionResult> =>
+    enqueueSheet(async () => {
+      if (!current) throw new Error("No campaign is open");
+      const out = await api.levelUp(current.id, mode, choices);
+      if (out.ok) {
+        setCurrent((c) => (c?.id === current.id ? { ...c, character: out.character } : c));
+        setChatReload((n) => n + 1);
+        refreshList();
+      }
+      return out;
+    });
+
   const ready = !!status?.ollama && !!status?.model_available;
 
   return (
@@ -210,7 +223,7 @@ export default function App() {
           <div className="panel-body">
             <ErrorBoundary key={`${current.id}:${tab}`} label={`${tab} panel`}>
             {tab === "character" ? (
-              <CharacterPanel character={current.character} onSave={saveCharacter} onSheetAction={sheetAction} locked={sheetPending > 0} />
+              <CharacterPanel campaignId={current.id} onLevelUp={levelUp} character={current.character} onSave={saveCharacter} onSheetAction={sheetAction} locked={sheetPending > 0} />
             ) : tab === "codex" ? (
               <CodexPanel
                 name={current.character.name}
