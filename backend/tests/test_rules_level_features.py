@@ -322,3 +322,35 @@ def test_rules_xp_enough_for_two_levels_gives_two_in_either_order(text):
     hero.xp = 250
     c, _ = state.apply_tags(text, hero)
     assert (c.level, c.xp) == (3, 950)
+
+
+# --- final review fixes ----------------------------------------------------------------------------------
+
+def test_rules_a_spell_attack_is_one_attack_even_with_extra_attack():
+    c = at_level(fighter(), "Fighter", 5)
+    assert referee.plan_attacks({"kind": "attack", "weapon": "Fire Bolt"}, c)["count"] == 1
+    assert referee.plan_attacks({"kind": "attack", "weapon": "Longsword", "spell": "Shocking Grasp"}, c)["count"] == 1
+    assert referee.plan_attacks({"kind": "attack", "weapon": "Longsword"}, c)["count"] == 2
+
+
+def test_rules_fiend_resources_only_for_the_fiend():
+    from app import progression
+    fiend = at_level(fighter(), "Warlock", 6, charisma=16)
+    fiend.subclass = progression.subclass_for("Warlock")
+    other = at_level(fighter(), "Warlock", 6, charisma=16)
+    other.subclass = "The Archfey"
+    assert "Dark One's Own Luck" in [r["name"] for r in rules.class_resources(fiend)]
+    assert "Dark One's Own Luck" not in [r["name"] for r in rules.class_resources(other)]
+    assert "Mystic Arcanum (6th level)" not in [r["name"] for r in rules.class_resources(other)]  # level 11, not 6
+
+
+def test_rules_a_dm_level_up_the_engine_refuses_keeps_the_rest_of_the_reply(monkeypatch):
+    from app import levelup
+
+    def refuse(*a, **k):
+        raise levelup.LevelUpError("this sheet can't level up")
+    monkeypatch.setattr(levelup, "apply", refuse)
+    c, changes = state.apply_tags("[[xp 500]] [[gold +10]]", at_level(fighter(), "Fighter", 1))
+    assert c.level == 1 and c.xp == 500 and c.gold == fighter().gold + 10
+    c, changes = state.apply_tags("[[level up]]", at_level(fighter(), "Fighter", 1))
+    assert c.level == 1 and c.xp == 0 and changes[0]["ok"] is False and "refused" in changes[0]["text"]

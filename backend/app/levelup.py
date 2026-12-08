@@ -434,7 +434,9 @@ def _as_list(raw) -> list:
         return []
     if isinstance(raw, (str, int)):
         return [raw]
-    return list(raw)
+    if isinstance(raw, (list, tuple)):
+        return list(raw)
+    raise LevelUpError(f"A choice must be a name or a list of names, not {raw!r}")
 
 
 def _pick(kind: str, raw, spec: dict, options: list[dict] | None = None, explain=None) -> list[str]:
@@ -1063,6 +1065,14 @@ def apply(c: Character, choices: dict | None = None, rng: random.Random | None =
     _check_level_free(c)
     choices = dict(choices or {})
     level = c.level + 1
+    if not defer and choices.get("level") not in (None, ""):
+        try:
+            asked = int(choices["level"])
+        except (TypeError, ValueError):
+            raise LevelUpError("The level must be a number") from None
+        if asked != level:
+            raise LevelUpError(f"The sheet is at level {c.level} now, so the next level is {level}, not {asked}: "
+                               "look over the new plan and confirm again")
     cls = _cls(c)
     before, after = _copy(c), _copy(c)
 

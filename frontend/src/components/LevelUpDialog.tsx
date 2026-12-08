@@ -157,6 +157,8 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolving, hpSpec, specs]);
   const cur = steps[Math.min(step, steps.length - 1)];
+  const stepKey = steps.map((s) => s.id).join(",");
+  useEffect(() => setStep(0), [stepKey]); // a reloaded plan with other steps starts again from the first
 
   const touch = (fn: (p: Picks) => Picks) => {
     setDirty(true);
@@ -216,9 +218,12 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
   const choicesBody = (): Record<string, unknown> => {
     const out: Record<string, unknown> = {};
     if (resolving) {
-      if (picks.hp === "roll") out.hp = "roll";
+      if (hpSpec) out.hp = picks.hp; // keeping the average settles the open HP choice too
       if (pending) out.level = pending.level;
-    } else out.hp = picks.hp;
+    } else {
+      out.hp = picks.hp;
+      if (plan) out.level = plan.level; // the server refuses if the sheet has moved on to another level
+    }
     if (specs.subclass && picks.subclass) out.subclass = picks.subclass;
     if (asiTotal > 0) out.asi = Object.fromEntries(Object.entries(picks.asi).filter(([, v]) => v > 0));
     for (const [k, v] of Object.entries(picks.multi)) if (specs[k] && v.length) out[k] = v;

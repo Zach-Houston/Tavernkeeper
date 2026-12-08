@@ -107,7 +107,10 @@ def _level_up(c: Character) -> str:
     what is still open waits on `Character.pending_levelup` for the player (see levelup.py)."""
     from . import levelup  # local: levelup imports rules and builder
 
-    new, notes = levelup.apply(c, {}, defer=True)
+    try:
+        new, notes = levelup.apply(c, {}, defer=True)
+    except levelup.LevelUpError as e:
+        return f"Level up refused: {e}"
     levelup.copy_into(c, new)
     return " ".join(notes)
 
@@ -416,15 +419,23 @@ def _apply_one(kind: str, body: str, c: Character) -> dict:
         c.xp += amount
         text = f"+{amount} XP"
         while (nxt := xp_for_next_level(c.level)) is not None and c.xp >= nxt:
+            level = c.level
             text += ". " + _level_up(c)
+            if c.level == level:  # refused: don't try again
+                break
         return {"kind": kind, "text": text, "ok": True}
 
     if kind in ("level up", "levelup"):
         if c.level >= 20:
             return {"kind": "level up", "text": "Already level 20", "ok": False}
+        level, xp = c.level, c.xp
         if (nxt := xp_for_next_level(c.level)) is not None:
             c.xp = max(c.xp, nxt)
-        return {"kind": "level up", "text": _level_up(c), "ok": True}
+        text = _level_up(c)
+        if c.level == level:
+            c.xp = xp
+            return {"kind": "level up", "text": text, "ok": False}
+        return {"kind": "level up", "text": text, "ok": True}
 
     if kind == "set":
         m = re.match(r"^(.*?)\s*(?:to\s+)?([+-]?\d+)$", body)

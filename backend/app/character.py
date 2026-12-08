@@ -59,6 +59,15 @@ class DeathSaves(BaseModel):
     failures: int = Field(0, ge=0, le=3)
 
 
+def _pending_ok(entry) -> bool:
+    if not isinstance(entry, dict) or not isinstance(entry.get("open", {}), dict):
+        return False
+    try:
+        return 1 <= int(entry.get("level")) <= 20
+    except (TypeError, ValueError):
+        return False
+
+
 class Character(BaseModel):
     name: str = "Adventurer"
     race: str = "Human"
@@ -124,6 +133,9 @@ class Character(BaseModel):
             levels = [int(m.group(1) or 1) for x in legacy if (m := re.fullmatch(r"\s*exhaustion(?:\s+(\d))?\s*", x, re.IGNORECASE))]
             self.exhaustion = min(6, max(self.exhaustion, *levels))
             self.conditions = [x for x in self.conditions if x not in legacy]
+        # An open level-up entry needs a whole-number level and a dict of open choices; a hand-made one that
+        # doesn't have them can't be settled, so it is dropped rather than break every read of the sheet.
+        self.pending_levelup = [e for e in self.pending_levelup if _pending_ok(e)]
         if not self.subclass and self.features:
             from . import progression  # local: progression imports this module for typing only
 

@@ -58,10 +58,21 @@ def spellcasting_mod(c: Character) -> int:
     return ability_mod(int(c.abilities.get(ability, 10))) if ability else 0
 
 
+def follows_srd_subclass(c: Character) -> bool:
+    """False when the sheet names a subclass other than the class's SRD one (a hand-written "The Archfey");
+    a sheet with no subclass yet is taken to follow the SRD."""
+    from . import progression  # local: keeps this module's imports light
+
+    sub = (c.subclass or progression.infer_subclass(c.char_class, c.features)).strip().lower()
+    srd = progression.subclass_for(c.char_class).strip().lower()
+    return not sub or not srd or sub == srd
+
+
 def class_resources(c: Character) -> list[dict]:
     """The limited-use features this class has at this level: dicts of name, max, recharge, pool."""
     cls, lvl = c.char_class.strip().lower(), c.level
     out: list[dict] = []
+    srd_sub = follows_srd_subclass(c)  # subclass features only for the SRD subclass
 
     def add(name: str, mx: int, recharge: str, pool: bool = False, heal: str = "") -> None:
         # `heal`: what the feature restores when used on oneself: a dice expression, or "points" for a pool
@@ -78,7 +89,8 @@ def class_resources(c: Character) -> list[dict]:
             add("Divine Intervention", 1, "long")  # once per 7 days in the SRD; the nearest recharge we track
     elif cls == "druid" and lvl >= 2:
         add("Wild Shape", UNLIMITED if lvl >= 20 else 2, "short")
-        add("Natural Recovery", 1, "long")  # Circle of the Land, the SRD circle (level 2)
+        if srd_sub:
+            add("Natural Recovery", 1, "long")  # Circle of the Land, the SRD circle (level 2)
     elif cls == "fighter":
         add("Second Wind", 1, "short", heal=f"1d10+{lvl}")
         if lvl >= 2:
@@ -104,9 +116,9 @@ def class_resources(c: Character) -> list[dict]:
         for at, spell_level in sorted(((11, 6), (13, 7), (15, 8), (17, 9))):
             if lvl >= at:
                 add(f"Mystic Arcanum ({ordinal(spell_level)} level)", 1, "long")
-        if lvl >= 6:
+        if lvl >= 6 and srd_sub:
             add("Dark One's Own Luck", 1, "short")  # The Fiend, the SRD patron
-        if lvl >= 14:
+        if lvl >= 14 and srd_sub:
             add("Hurl Through Hell", 1, "long")
         if lvl >= 20:
             add("Eldritch Master", 1, "long")
@@ -304,6 +316,11 @@ def summary_lines(c: Character) -> list[str]:
 def srd_spells() -> dict[str, dict]:
     data = json.loads((SRD_DIR / "spells.json").read_text(encoding="utf-8"))
     return {spell_key(s["name"]): s for s in data}
+
+
+def names_a_spell(name: str) -> bool:
+    """True when `name` is an SRD spell (a "weapon" like Fire Bolt is a spell attack)."""
+    return bool(name.strip()) and spell_key(name) in srd_spells()
 
 
 def spell_key(name: str) -> str:

@@ -110,8 +110,8 @@ export function CharacterPanel({ campaignId, onLevelUp, character, onSave, onShe
       <CharacterEditor
         character={c}
         onCancel={() => setEditing(false)}
-        onSave={async (next) => {
-          await onSave(next);
+        onSave={async (next, base) => {
+          await onSave(next, base);
           setEditing(false);
         }}
       />
@@ -338,12 +338,16 @@ function CharacterEditor({
   onCancel,
 }: {
   character: Character;
-  onSave: (c: Character) => Promise<void>;
+  onSave: (c: Character, base: Character) => Promise<void>;
   onCancel: () => void;
 }) {
   const [c, setC] = useState<Character>(character);
+  const [base, setBase] = useState<Character>(character); // what the edit started from: only changes are written
   const [saving, setSaving] = useState(false);
-  useEffect(() => setC(character), [character]);
+  useEffect(() => {
+    setC(character);
+    setBase(character);
+  }, [character]);
 
   const set = <K extends keyof Character>(k: K, v: Character[K]) => setC((p) => ({ ...p, [k]: v }));
   const num = (v: string) => (v === "" ? 0 : parseInt(v, 10) || 0);
@@ -368,7 +372,7 @@ function CharacterEditor({
         e.preventDefault();
         setSaving(true);
         try {
-          await onSave(c);
+          await onSave(c, base);
         } finally {
           setSaving(false);
         }

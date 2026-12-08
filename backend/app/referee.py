@@ -88,7 +88,7 @@ spell_level: the slot level the player names, else 0. Not for a spell merely men
 - feature: a limited-use feature {name} says they use now ({features}), e.g. Second Wind, Rage, Channel \
 Divinity, Lay on Hands, or a monk's ki option (Flurry of Blows, Patient Defense, Step of the Wind); feature_amount: the points the player names for a pool like Lay on Hands, else 0.
 - reckless_attack: true if {name} declares Reckless Attack (a barbarian), else false. Do not put it in attack_advantage: the app adds it.
-- single_attack: true only if the attack is not the Attack action (an opportunity attack, a single bonus-action strike, or {name} says they make just one attack); otherwise false. The app adds the extra attacks of Extra Attack and a Flurry of Blows itself, so report one attack.
+- single_attack: true only if the attack is not the Attack action (an opportunity attack, a single bonus-action strike, a spell attack, or {name} says they make just one attack); otherwise false. The app adds the extra attacks of Extra Attack and a Flurry of Blows itself, so report one attack.
 - heals_self: false only if a healing spell or feature is aimed at someone else, otherwise true.
 - rest: "long" if {name} sleeps or rests for the night (about eight hours), "short" for resting about an \
 hour, otherwise "".
@@ -250,7 +250,9 @@ def plan_attacks(ruling: dict, c: Character, mods: dict | None = None) -> dict:
         return ruling
     mods = mods or {}
     out = dict(ruling)
-    out["count"] = 1 if ruling.get("single") else rules.attacks_per_action(c)
+    spell_attack = bool(ruling.get("spell")) or rules.names_a_spell(ruling.get("weapon", ""))
+    # Extra Attack is for weapon attacks of the Attack action; a spell attack (Fire Bolt) is one attack.
+    out["count"] = 1 if ruling.get("single") or spell_attack else rules.attacks_per_action(c)
     out["flurry"] = 2 if mods.get("flurry") else 0
     out["reckless"] = bool(mods.get("reckless"))
     return out
