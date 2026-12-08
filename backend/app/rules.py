@@ -145,6 +145,31 @@ def ensure_resources(c: Character) -> None:
     c.rules_init = True
 
 
+def class_resource_names() -> set[str]:
+    """Lower-cased names of every limited-use resource any class can have at any level (what `class_resources`
+    can produce). Used to tell class resources from ones a player added by hand: a resource whose name is
+    on this list is a class's own, any other name is the player's and is never removed automatically."""
+    from . import builder
+
+    probe = Character()
+    names: set[str] = set()
+    for cls in builder.classes():
+        for lvl in range(1, 21):
+            names |= {r["name"].lower() for r in class_resources(probe.model_copy(update={"char_class": cls, "level": lvl}))}
+    return names
+
+
+def drop_stale_resources(c: Character) -> list[str]:
+    """After a hand-edited class or level: remove the class resources the sheet's class no longer has at its
+    level (Rage on a wizard, Action Surge below level 2). Resources with names no class uses stay."""
+    wanted = {r["name"].lower() for r in class_resources(c)}
+    ours = class_resource_names()
+    gone = [r.name for r in c.resources if r.name.lower() in ours and r.name.lower() not in wanted]
+    if gone:
+        c.resources = [r for r in c.resources if r.name not in gone]
+    return gone
+
+
 def sync_level(c: Character) -> list[str]:
     """After a level-up: raise the maxima to the new level's. New slots and uses arrive full."""
     notes: list[str] = []
