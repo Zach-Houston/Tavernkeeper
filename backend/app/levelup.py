@@ -787,6 +787,78 @@ def refresh_derived(c: Character, before: Character | None = None) -> list[str]:
     return notes
 
 
+# --- a hand-edited class or level ------------------------------------------------------------
+
+def change_class_or_level(c: Character, before: Character) -> list[str]:
+    """Make a sheet whose class and/or level was edited by hand consistent with the new ones (mutates `c`;
+    `before` is the stored sheet). Class lines, choice lines and the subclass go through
+    `progression.reconcile_features`; the old class's resources are dropped (hand-added ones kept, see
+    `rules.class_resource_names`), slots follow the new class (a class change starts them full, a level
+    change keeps what's left, capped), hit dice keep the count = level with the new die, class spell lines
+    that aren't on the new class's list (or are above its highest spell level) go, racial spells and lines that
+    aren't spells stay, and derived values refresh. Max HP and current HP are NOT recomputed: the player
+    edits them by hand (AC does follow the new class's unarmored formula when the sheet records its armor).
+    Returns the notes of what changed."""
+    notes: list[str] = []
+    cls = _cls(c)
+    known = progression.class_data(cls) is not None
+    class_changed = cls != _cls(before)
+    if class_changed:
+        c.pending_levelup = []
+        c.spell_slots = []  # the new class's slots arrive full
+        c.pact_magic = False
+        die = builder.classes().get(cls, {}).get("hit_die")
+        if die:
+            c.hit_dice = f"{c.level}d{int(die)}"
+            c.hit_dice_spent = min(c.hit_dice_spent, c.level)
+            notes.append(f"Hit dice {c.hit_dice}")
+        if c.subclass and known:
+            c.subclass = ""  # the old class's subclass; reconcile re-derives the new one
+    else:
+        c.pending_levelup = [e for e in c.pending_levelup if int(e.get("level", 0)) <= c.level]
+    if known and c.level < progression.subclass_level(cls):
+        c.subclass = ""
+    rec = progression.reconcile_features(c)
+    if known and c.level < progression.subclass_level(cls):
+        c.subclass = ""  # reconcile may have inferred it from a line it then removed
+    notes += [f"Feature added: {progression.feature_name(x)}" for x in rec["added"]]
+    notes += [f"Feature changed: {progression.feature_name(x['new'])}" for x in rec["replaced"]]
+    notes += [f"Feature removed: {progression.feature_name(x)}" for x in rec["removed"]]
+    if c.subclass != before.subclass:
+        notes.append(f"Subclass: {c.subclass or 'none'}")
+    maxlv = progression.max_spell_level(cls, c.level)
+    keep: list[str] = []
+    dropped: list[str] = []
+    for s in _iter_sheet(c):
+        spell = _spell_map().get(s["key"]) if s["name"] else None
+        if spell is None or s["racial"]:
+            keep.append(s["line"])
+        elif cls not in spell["classes"] or s["level"] > maxlv:
+            dropped.append(s["name"])
+        else:
+            keep.append(s["line"])
+    if dropped:
+        c.spells = keep
+        gone = {rules.spell_key(n) for n in dropped}
+        c.attacks = [a for a in c.attacks if not ("spell attack" in a.notes.lower() and rules.spell_key(a.name) in gone)]
+        notes.append("Spells removed: " + ", ".join(dropped))
+    for name in rules.drop_stale_resources(c):
+        notes.append(f"Resource removed: {name}")
+    old_slots = [(s.level, s.max) for s in c.spell_slots]
+    # the player's other edits (scores, armor, HP) are theirs: compare against the same sheet with the old class and level
+    base = c.model_copy(deep=True)
+    base.char_class, base.level = before.char_class, before.level
+    notes += refresh_derived(c, base)
+    added_sp = _sync_always_prepared(c)
+    if added_sp:
+        notes.append("Always-prepared spells added: " + ", ".join(added_sp))
+    if [(s.level, s.max) for s in c.spell_slots] != old_slots or class_changed:
+        notes.append("Spell slots: " + (", ".join(f"{rules.ordinal(s.level)} {s.max}" for s in c.spell_slots) or "none"))
+    if class_changed and progression.spellcasting_ability(cls):
+        notes.append("No cantrips or spells were added for the new class: pick them on the sheet")
+    return notes
+
+
 # --- plan ------------------------------------------------------------------------------------
 
 def _slot_list(c: Character) -> list[dict]:
