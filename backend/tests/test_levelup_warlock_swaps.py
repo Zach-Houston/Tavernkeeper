@@ -1,5 +1,5 @@
 """Warlock level-up swaps (SRD 5.1): one known invocation for another legal one, and one known warlock spell for
-another (a cantrip can't be swapped: SRD 5.1 only lets the warlock replace a spell). Both optional and skippable,
+another (plus an optional, labelled cantrip swap that goes beyond SRD 5.1). Both optional and skippable,
 validated like every level-up choice, offered on a DM-granted level too."""
 
 from __future__ import annotations
@@ -136,11 +136,132 @@ def test_warlock_spell_swap_is_offered_and_applied(lock4):
     assert drop["label"] not in _spell_names(new) and spec["learn"][-1]["label"] in _spell_names(new)
 
 
-def test_warlock_cantrip_is_not_swappable(lock4):
+def test_warlock_spell_swap_still_refuses_a_cantrip_as_the_spell(lock4):
     spec = levelup.plan(lock4)["choices"]["swap"]
     cantrip = next(s["key"] for s in levelup._sheet_spells(lock4) if s["level"] == 0)
     with pytest.raises(levelup.LevelUpError, match="isn't a spell you know"):
         levelup.apply(lock4, {**legal(levelup.plan(lock4)), "swap": {"drop": cantrip, "learn": spec["learn"][0]["value"]}})
+
+
+# --- the optional cantrip swap (beyond SRD 5.1) ---------------------------------------------------------
+
+def test_cantrip_swap_is_offered_labelled_and_optional(lock4):
+    spec = levelup.plan(lock4)["choices"]["cantrip_swap"]
+    assert spec["required"] is False and spec["count"] == 1 and spec["defer_open"] is True
+    assert "beyond SRD 5.1" in spec["note"] and "DM may not use it" in spec["note"]
+    known = _spell_names(lock4)
+    assert spec["drop"] and all(o["label"] in known for o in spec["drop"])
+    assert spec["learn"] and not {o["label"] for o in spec["learn"]} & known
+    assert all(levelup._spell_map()[levelup._norm(o["value"])]["level"] == 0 for o in spec["learn"])
+    assert "cantrip_swap" not in levelup.plan(level_to(hero("wizard"), 3))["choices"]
+    new, _ = levelup.apply(lock4, legal(levelup.plan(lock4)))  # skipping it changes nothing
+    assert {o["label"] for o in spec["drop"]} <= _spell_names(new)
+
+
+def test_eldritch_blast_cannot_be_dropped_while_an_invocation_needs_it():
+    w = level_to(hero("warlock"), 3)
+    w.features.append("Invocation: Agonizing Blast: add Charisma to Eldritch Blast damage.")
+    spec = levelup.plan(w)["choices"]["cantrip_swap"]
+    assert "eldritchblast" not in {o["value"] for o in spec["drop"]}
+    with pytest.raises(levelup.LevelUpError, match="needs it"):
+        levelup.apply(w, {**legal(levelup.plan(w)), "cantrip_swap": {"drop": "eldritchblast", "learn": spec["learn"][0]["value"]}})
+
+
+def test_cantrip_swap_is_applied_with_its_attack_row(lock4):
+    spec = levelup.plan(lock4)["choices"]["cantrip_swap"]
+    drop = spec["drop"][0]
+    learn = next((o for o in spec["learn"] if levelup._spell_map()[levelup._norm(o["value"])].get("attack")), spec["learn"][-1])
+    new, notes = levelup.apply(lock4, {**legal(levelup.plan(lock4)), "cantrip_swap": {"drop": drop["value"], "learn": learn["value"]}})
+    names = _spell_names(new)
+    assert drop["label"] not in names and learn["label"] in names
+    assert drop["label"] not in {a.name for a in new.attacks}
+    assert "replaces " + drop["value"] in " ".join(notes)
+    if levelup._spell_map()[levelup._norm(learn["value"])].get("attack"):
+        row = next(a for a in new.attacks if a.name == learn["label"])
+        assert row.to_hit == levelup.proficiency_bonus(new.level) + levelup._mod(new, "charisma")
+
+
+def test_cantrip_swap_refused_cases(lock4):
+    plan = levelup.plan(lock4)
+    spec = plan["choices"]["cantrip_swap"]
+    drop, learn = spec["drop"][0]["value"], spec["learn"][0]["value"]
+    base = legal(plan)
+
+    def refused(swap, match):
+        with pytest.raises(levelup.LevelUpError, match=match):
+            levelup.apply(lock4, {**base, "cantrip_swap": swap})
+    refused({"drop": "Nonsense Spell", "learn": learn}, "not an SRD spell")
+    refused({"drop": "Vicious Mockery", "learn": learn}, "isn't a cantrip you know")
+    refused({"drop": "Fireball", "learn": learn}, "isn't a cantrip you know")
+    refused({"drop": drop, "learn": drop}, "already known|same cantrip")  # same cantrip
+    refused({"drop": drop, "learn": "Nonsense Spell"}, "not an SRD spell")
+    refused({"drop": drop, "learn": "Fireball"}, "isn't a cantrip")
+    refused({"drop": drop, "learn": "Vicious Mockery"}, "not on the warlock spell list")  # a bard cantrip
+    refused({"drop": drop}, "give")
+    for other in spec["drop"][1:2]:  # a cantrip already known
+        refused({"drop": drop, "learn": other["value"]}, "already known")
+    assert lock4.level == 4
+
+
+def test_cantrip_swap_kept_open_on_a_dm_granted_level_and_resolved(lock4):
+    c, _ = state.apply_tags("[[level up]]", lock4)
+    assert "cantrip_swap" in c.pending_levelup[0]["open"]
+    view = levelup._pending_view(c)[0]["choices"]["cantrip_swap"]
+    drop, learn = view["drop"][0]["value"], view["learn"][-1]
+    with pytest.raises(levelup.LevelUpError):
+        levelup.resolve(c, {"cantrip_swap": {"drop": drop, "learn": drop}})
+    new, _ = levelup.resolve(c, {"cantrip_swap": {"drop": drop, "learn": learn["value"]}})
+    assert learn["label"] in _spell_names(new)
+    kept, _ = levelup.resolve(c, {"cantrip_swap": "keep"})
+    assert not kept.pending_levelup or "cantrip_swap" not in kept.pending_levelup[0]["open"]
+
+
+def test_resolve_with_only_optional_swaps_open_finishes_in_one_empty_apply(lock4):
+    c, _ = state.apply_tags("[[level up]]", lock4)
+    picks = {k: v for k, v in legal(levelup.plan(lock4)).items() if k in c.pending_levelup[0]["open"] or k == "hp"}
+    c, _ = levelup.resolve(c, picks)
+    assert set(c.pending_levelup[0]["open"]) <= set(levelup.SWAP_KINDS)
+    new, notes = levelup.resolve(c, {})
+    assert not new.pending_levelup
+    assert new.spells == c.spells and _inv_names(new) == _inv_names(c)
+    assert "Kept as they are" in " ".join(notes)
+
+
+def test_apply_with_only_optional_swaps_untouched_levels_up_in_one_click(client, fake_dm):
+    w = level_to(hero("warlock"), 4)
+    c = _campaign_with(client, w)
+    got = client.get(f"/api/campaigns/{c['id']}/level-up").json()
+    assert {"swap", "cantrip_swap", "invocation_swap"} <= set(got["plan"]["choices"])
+    assert "beyond SRD 5.1" in got["plan"]["choices"]["cantrip_swap"]["note"]
+    ok = client.post(f"/api/campaigns/{c['id']}/level-up", json={"choices": legal(levelup.plan(w))}).json()
+    assert ok["ok"] is True and _char(client, c["id"]).level == 5
+
+
+def test_api_cantrip_swap_post_and_resolve(client, fake_dm):
+    script, _ = fake_dm
+    w = level_to(hero("warlock"), 4)
+    c = _campaign_with(client, w)
+    spec = client.get(f"/api/campaigns/{c['id']}/level-up").json()["plan"]["choices"]["cantrip_swap"]
+    drop, learn = spec["drop"][0], spec["learn"][-1]
+    base = legal(levelup.plan(w))
+    bad = client.post(f"/api/campaigns/{c['id']}/level-up", json={"choices": {**base, "cantrip_swap": {"drop": drop["value"], "learn": drop["value"]}}}).json()
+    assert bad["ok"] is False and _char(client, c["id"]).level == 4
+    ok = client.post(f"/api/campaigns/{c['id']}/level-up", json={"choices": {**base, "cantrip_swap": {"drop": drop["value"], "learn": learn["value"]}}}).json()
+    assert ok["ok"] is True
+    assert learn["label"] in _spell_names(_char(client, c["id"]))
+    c2 = _campaign_with(client, level_to(hero("warlock"), 4))  # a DM-granted level
+    script.append("The patron stirs. [[level up]]")
+    events(client.post(f"/api/campaigns/{c2['id']}/turn", json={"text": "I pray."}))
+    pending = client.get(f"/api/campaigns/{c2['id']}/level-up").json()["pending"]
+    pspec = pending[0]["choices"]["cantrip_swap"]
+    url = f"/api/campaigns/{c2['id']}/level-up/resolve"
+    ok = client.post(url, json={"choices": {"cantrip_swap": {"drop": pspec["drop"][0]["value"], "learn": pspec["learn"][-1]["value"]}}}).json()
+    assert ok["ok"] is True and pspec["learn"][-1]["label"] in _spell_names(_char(client, c2["id"]))
+    others = {k: v for k, v in legal(levelup.plan(level_to(hero("warlock"), 4))).items() if k != "hp" and k in pending[0]["choices"]}
+    assert client.post(url, json={"choices": {**others, "hp": "average"}}).json()["ok"] is True
+    done = client.post(url, json={"choices": {}}).json()  # the remaining swaps close with one empty apply
+    assert done["ok"] is True
+    assert not client.get(f"/api/campaigns/{c2['id']}/level-up").json()["pending"]
 
 
 def test_warlock_spell_swap_to_a_spell_level_without_slots_is_refused(lock4):

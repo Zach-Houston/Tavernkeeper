@@ -235,18 +235,20 @@ LABELS = {
     "circle_terrain": "Circle terrain", "dragon_ancestor": "Dragon ancestor", "hunters_prey": "Hunter's Prey",
     "defensive_tactics": "Defensive Tactics", "hunter_multiattack": "Multiattack", "magical_secrets": "Magical Secrets",
     "superior_hunters_defense": "Superior Hunter's Defense", "mystic_arcanum": "Mystic Arcanum",
-    "invocation_swap": "Replace an invocation", "swap": "Replace a known spell",
+    "invocation_swap": "Replace an invocation", "swap": "Replace a known spell", "cantrip_swap": "Replace a cantrip (optional rule)",
     "expertise": "Expertise", "bonus_skills": "Bonus proficiencies", "cantrips": "Cantrips", "spells": "Spells",
 }
 LINE_NAMES = {"hunters_prey": "Hunter's Prey", "defensive_tactics": "Defensive Tactics", "hunter_multiattack": "Multiattack",
               "superior_hunters_defense": "Superior Hunter's Defense"}
 OPTION_LISTS = {"hunters_prey", "defensive_tactics", "hunter_multiattack", "superior_hunters_defense"}
 # the order choices are applied in (pact boon and cantrips before invocations: their prerequisites)
-ORDER = ["cantrips", "spells", "swap", "magical_secrets", "mystic_arcanum", "pact_boon", "fighting_style", "expertise",
+ORDER = ["cantrips", "spells", "swap", "cantrip_swap", "magical_secrets", "mystic_arcanum", "pact_boon", "fighting_style", "expertise",
          "bonus_skills", "invocations", "invocation_swap", "metamagic", "favored_enemy", "natural_explorer", "circle_terrain",
          "dragon_ancestor", "hunters_prey", "defensive_tactics", "hunter_multiattack", "superior_hunters_defense"]
 SPECIAL = {"hp", "subclass", "asi", "level"}
 KEEP = "keep"  # resolve only: close an open optional swap without changing anything
+SWAP_KINDS = ("swap", "cantrip_swap", "invocation_swap")
+CANTRIP_SWAP_NOTE = "Optional rule (beyond SRD 5.1): your DM may not use it"
 
 
 def _feature_lines(c: Character, name: str) -> list[str]:
@@ -426,6 +428,9 @@ def _specs(c: Character, level: int) -> dict[str, dict]:
             if opts:
                 out[kind] = {"label": LABELS.get(kind, kind), "required": True, "count": min(count, len(opts)), "exact": True, "options": opts}
     if cls == "warlock" and level > 1:
+        cs = _cantrip_swap_spec(c, known)
+        if cs:
+            out["cantrip_swap"] = cs
         known_inv = [_tail_name(x) for x in _feature_lines(c, "Invocation")]
         learn = _invocation_options(c, level)
         if known_inv and learn:
@@ -436,6 +441,21 @@ def _specs(c: Character, level: int) -> dict[str, dict]:
         out["dragon_ancestor"] = {"label": LABELS["dragon_ancestor"], "required": False, "count": 1, "exact": True,
                                   "options": _choice_options(c, "dragon_ancestor", level)}
     return out
+
+
+def _cantrip_swap_spec(c: Character, known: set[str]) -> dict | None:
+    """The optional warlock cantrip swap (not SRD 5.1): one known warlock cantrip for another not yet known. A cantrip
+    that a known invocation needs (Eldritch Blast for Agonizing Blast and the like) can't be dropped."""
+    have = {_norm(_tail_name(x)) for x in _feature_lines(c, "Invocation")}
+    needed = {rules.spell_key(i["cantrip"].replace("-", " ")) for i in progression.options()["invocations"]
+              if i.get("cantrip") and _norm(i["name"]) in have}
+    drop = [_opt(s["key"], s["name"], level=0) for s in _regular(c, 0)
+            if s["level"] == 0 and "warlock" in (_spell_map().get(_norm(s["key"])) or {}).get("classes", ()) and s["key"] not in needed]
+    learn = _class_spell_options("warlock", 0, 0, known)
+    if not drop or not learn:
+        return None
+    return {"label": "Replace a cantrip", "note": CANTRIP_SWAP_NOTE, "required": False, "defer_open": True, "count": 1,
+            "drop": drop, "learn": learn}
 
 
 # --- validation ------------------------------------------------------------------------------
@@ -1005,6 +1025,16 @@ def _validate(after: Character, level: int, specs: dict, choices: dict, required
                           explain=_explain_spell(after, cls, maxlv, False))
             parsed[kind] = {"drop": drop[0], "learn": once(kind, learn)[0]}
             continue
+        if kind == "cantrip_swap":
+            if not isinstance(raw, dict) or not raw.get("drop") or not raw.get("learn"):
+                raise LevelUpError('Replace a cantrip: give {"drop": cantrip, "learn": cantrip}')
+            drop = _pick(kind, raw["drop"], {"count": 1, "options": spec["drop"]}, explain=lambda v: _why_cantrip_drop(after, v))
+            learn = _pick(kind, raw["learn"], {"count": 1, "options": spec["learn"]},
+                          explain=_explain_spell(after, cls, 0, True))
+            if drop[0] == learn[0]:
+                raise LevelUpError("Replace a cantrip: that is the same cantrip, keep it instead")
+            parsed[kind] = {"drop": drop[0], "learn": once(kind, learn)[0]}
+            continue
         if kind == "invocation_swap":
             if not isinstance(raw, dict) or not raw.get("drop") or not raw.get("learn"):
                 raise LevelUpError('Replace an invocation: give {"drop": invocation, "learn": invocation}')
@@ -1042,7 +1072,20 @@ def _validate(after: Character, level: int, specs: dict, choices: dict, required
     return parsed
 
 
-SPELL_KINDS = ("cantrips", "spells", "swap", "magical_secrets", "mystic_arcanum")
+def _why_cantrip_drop(c: Character, v) -> str:
+    s = _spell_map().get(_norm(v))
+    if s is None:
+        return f"{v} is not an SRD spell"
+    if _norm(s["name"]) not in {_norm(x["name"]) for x in _sheet_spells(c)}:
+        return f"{s['name']} isn't a cantrip you know"
+    if s["level"] != 0:
+        return f"{s['name']} isn't a cantrip"
+    if "warlock" not in s["classes"]:
+        return f"{s['name']} isn't a warlock cantrip"
+    return f"{s['name']} can't be replaced: one of your invocations needs it"
+
+
+SPELL_KINDS = ("cantrips", "spells", "swap", "cantrip_swap", "magical_secrets", "mystic_arcanum")
 
 
 def _apply_picks(after: Character, parsed: dict, spells: bool) -> list[str]:
@@ -1066,6 +1109,11 @@ def _apply_picks(after: Character, parsed: dict, spells: bool) -> list[str]:
             after.attacks = [a for a in after.attacks if rules.spell_key(a.name) != val["drop"]]
             s = _add_spell(after, val["learn"])
             got.append(f"{s['name']} ({_spell_label(s)}) replaces {val['drop']}: {s['summary']}")
+        elif kind == "cantrip_swap":
+            after.spells = [x for x in after.spells if rules.spell_key(re.split(r"\s*[(:]", x, maxsplit=1)[0]) != val["drop"]]
+            after.attacks = [a for a in after.attacks if rules.spell_key(a.name) != val["drop"]]
+            s = _add_spell(after, val["learn"])
+            got.append(f"{s['name']} (cantrip) replaces {val['drop']}: {s['summary']}")
         elif kind == "invocation_swap":
             after.features = [f for f in after.features
                               if not (progression.feature_name(f) == "Invocation" and _norm(_tail_name(f)) == _norm(val["drop"]))]
@@ -1224,6 +1272,8 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     specs = _specs(after, level)
     specs = {k: v for k, v in specs.items() if k in open_ or k == "hp"}
     given = {k: v for k, v in choices.items() if k not in ("hp", "asi")}
+    if not choices and open_ and all(k in SWAP_KINDS for k in open_):
+        given = {k: KEEP for k in open_}  # nothing but optional swaps left: applying with nothing picked keeps them all
     kept = [k for k, v in given.items() if isinstance(v, str) and v.strip().lower() == KEEP]
     for k in kept:
         if k not in specs:

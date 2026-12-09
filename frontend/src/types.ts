@@ -107,6 +107,8 @@ export interface LevelUpSpec {
   required?: boolean;
   /** an optional choice a DM-granted level keeps open (the warlock's swaps) */
   defer_open?: boolean;
+  /** a caveat shown above an optional choice (the cantrip swap is beyond SRD 5.1) */
+  note?: string;
   count?: number;
   exact?: boolean;
   kind?: string;

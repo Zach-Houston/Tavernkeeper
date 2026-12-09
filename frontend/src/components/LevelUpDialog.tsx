@@ -16,7 +16,8 @@ const ABILITIES = ["strength", "dexterity", "constitution", "intelligence", "wis
 const ABBR: Record<string, string> = { strength: "STR", dexterity: "DEX", constitution: "CON", intelligence: "INT", wisdom: "WIS", charisma: "CHA" };
 const CASTING: Record<string, string> = { wizard: "intelligence", cleric: "wisdom", druid: "wisdom", ranger: "wisdom", bard: "charisma", sorcerer: "charisma", warlock: "charisma", paladin: "charisma" };
 const SPELL_KINDS = ["cantrips", "spells", "magical_secrets", "mystic_arcanum"];
-const NOT_GENERIC = new Set(["hp", "subclass", "asi", "swap", "invocation_swap", ...SPELL_KINDS]);
+const NOT_GENERIC = new Set(["hp", "subclass", "asi", "swap", "cantrip_swap", "invocation_swap", ...SPELL_KINDS]);
+const SWAP_KINDS = ["swap", "cantrip_swap", "invocation_swap"];
 
 const mod = (score: number) => Math.floor((score - 10) / 2);
 const signed = (n: number) => (n >= 0 ? `+${n}` : `−${Math.abs(n)}`);
@@ -38,6 +39,9 @@ type Picks = {
   /** warlock: the invocation to replace and the one to learn instead */
   invDrop: string;
   invLearn: string[];
+  /** warlock, optional rule beyond SRD 5.1: the cantrip to replace and the one to learn instead */
+  cantDrop: string;
+  cantLearn: string[];
   /** finishing a DM-granted level: optional swaps closed as they are ("Keep my invocations") */
   keep: string[];
 };
@@ -80,8 +84,12 @@ function prunePicks(p: Picks, specs: Record<string, LevelUpSpec>): Picks {
   const learn = dropOk ? p.swapLearn.filter((v) => has("swap", "learn", v)).slice(0, 1) : [];
   const invDropOk = !!p.invDrop && has("invocation_swap", "drop", p.invDrop);
   const invLearn = invDropOk ? p.invLearn.filter((v) => has("invocation_swap", "learn", v)).slice(0, 1) : [];
+  const cantDropOk = !!p.cantDrop && has("cantrip_swap", "drop", p.cantDrop);
+  const cantLearn = cantDropOk ? p.cantLearn.filter((v) => has("cantrip_swap", "learn", v)).slice(0, 1) : [];
   return {
     ...p,
+    cantDrop: cantDropOk ? p.cantDrop : "",
+    cantLearn,
     invDrop: invDropOk ? p.invDrop : "",
     invLearn,
     keep: p.keep.filter((k) => !!specs[k]),
@@ -97,7 +105,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
   const [info, setInfo] = useState<LevelUpInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [step, setStep] = useState(0);
-  const [picks, setPicks] = useState<Picks>({ hp: "average", subclass: "", asi: {}, multi: {}, swapDrop: "", swapLearn: [], invDrop: "", invLearn: [], keep: [] });
+  const [picks, setPicks] = useState<Picks>({ hp: "average", subclass: "", asi: {}, multi: {}, swapDrop: "", swapLearn: [], invDrop: "", invLearn: [], cantDrop: "", cantLearn: [], keep: [] });
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -152,7 +160,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
   }, [specs, picks.subclass]);
 
   const genericKinds = Object.keys(specs).filter((k) => !NOT_GENERIC.has(k));
-  const spellKinds = [...SPELL_KINDS, "swap"].filter((k) => specs[k]);
+  const spellKinds = [...SPELL_KINDS, "swap", "cantrip_swap"].filter((k) => specs[k]);
 
   const steps = useMemo(() => {
     const s: { id: string; title: string }[] = [];
@@ -180,7 +188,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
     touch((p) => ({
       ...p,
       keep: p.keep.includes(kind) ? p.keep.filter((k) => k !== kind) : [...p.keep, kind],
-      ...(kind === "invocation_swap" ? { invDrop: "", invLearn: [] } : { swapDrop: "", swapLearn: [] }),
+      ...(kind === "invocation_swap" ? { invDrop: "", invLearn: [] } : kind === "cantrip_swap" ? { cantDrop: "", cantLearn: [] } : { swapDrop: "", swapLearn: [] }),
     }));
   const setMulti = (kind: string, vals: string[]) => touch((p) => ({ ...p, multi: { ...p.multi, [kind]: vals } }));
 
@@ -220,7 +228,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
       case "invswap":
         return !!picks.invDrop === (picks.invLearn.length > 0);
       case "spells":
-        return SPELL_KINDS.every(kindDone) && (!!picks.swapDrop === (picks.swapLearn.length > 0));
+        return SPELL_KINDS.every(kindDone) && (!!picks.swapDrop === (picks.swapLearn.length > 0)) && (!!picks.cantDrop === (picks.cantLearn.length > 0));
       default:
         return true;
     }
@@ -230,6 +238,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
     if (id === "invswap") return "Finish or clear the invocation swap";
     if (id === "asi") return `Spend ${asiPoints - asiTotal} more point${asiPoints - asiTotal === 1 ? "" : "s"}`;
     if (id === "spells" && !!picks.swapDrop !== picks.swapLearn.length > 0) return "Finish or clear the spell swap";
+    if (id === "spells" && !!picks.cantDrop !== picks.cantLearn.length > 0) return "Finish or clear the cantrip swap";
     const bad = (id === "choices" ? genericKinds : SPELL_KINDS).find((k) => !kindDone(k));
     if (bad) return `Choose ${(specs[bad].count ?? 0) - countOf(bad)} more: ${specs[bad].label}`;
     return "";
@@ -249,7 +258,13 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
     for (const [k, v] of Object.entries(picks.multi)) if (specs[k] && v.length) out[k] = v;
     if (specs.swap && picks.swapDrop && picks.swapLearn.length) out.swap = { drop: picks.swapDrop, learn: picks.swapLearn[0] };
     if (specs.invocation_swap && picks.invDrop && picks.invLearn.length) out.invocation_swap = { drop: picks.invDrop, learn: picks.invLearn[0] };
-    if (resolving) for (const k of picks.keep) if (specs[k] && !(k in out)) out[k] = "keep";
+    if (specs.cantrip_swap && picks.cantDrop && picks.cantLearn.length) out.cantrip_swap = { drop: picks.cantDrop, learn: picks.cantLearn[0] };
+    if (resolving) {
+      for (const k of picks.keep) if (specs[k] && !(k in out)) out[k] = "keep";
+      // nothing but optional swaps left unsettled: an untouched swap counts as kept, no box to tick
+      const settled = Object.keys(specs).filter((k) => !SWAP_KINDS.includes(k)).every((k) => k in out);
+      if (settled) for (const k of SWAP_KINDS) if (specs[k] && specs[k].defer_open && !(k in out)) out[k] = "keep";
+    }
     return out;
   };
   const nothingToApply = resolving && Object.keys(choicesBody()).filter((k) => k !== "level").length === 0;
@@ -333,6 +348,9 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
                   picks={picks}
                   setMulti={setMulti}
                   setSwap={(drop, learn) => touch((p) => ({ ...p, swapDrop: drop, swapLearn: learn, keep: p.keep.filter((k) => k !== "swap") }))}
+                  setCantripSwap={(drop, learn) => touch((p) => ({ ...p, cantDrop: drop, cantLearn: learn, keep: p.keep.filter((k) => k !== "cantrip_swap") }))}
+                  keptCantrip={picks.keep.includes("cantrip_swap")}
+                  toggleKeepCantrip={() => toggleKeep("cantrip_swap")}
                   resolving={resolving}
                   keptSwap={picks.keep.includes("swap")}
                   toggleKeepSwap={() => toggleKeep("swap")}
@@ -641,12 +659,13 @@ function OptionPicker({ options, selected, count, onChange, taken }: { options: 
   );
 }
 
-function SpellsStep({ plan, specs, picks, setMulti, setSwap, resolving, keptSwap, toggleKeepSwap }: { plan: LevelUpPlan | null; specs: Record<string, LevelUpSpec>; picks: Picks; setMulti: (k: string, v: string[]) => void; setSwap: (drop: string, learn: string[]) => void; resolving: boolean; keptSwap: boolean; toggleKeepSwap: () => void }) {
+function SpellsStep({ plan, specs, picks, setMulti, setSwap, setCantripSwap, resolving, keptSwap, toggleKeepSwap, keptCantrip, toggleKeepCantrip }: { plan: LevelUpPlan | null; specs: Record<string, LevelUpSpec>; picks: Picks; setMulti: (k: string, v: string[]) => void; setSwap: (drop: string, learn: string[]) => void; setCantripSwap: (drop: string, learn: string[]) => void; resolving: boolean; keptSwap: boolean; toggleKeepSwap: () => void; keptCantrip: boolean; toggleKeepCantrip: () => void }) {
   const kinds = SPELL_KINDS.filter((k) => specs[k]);
   const takenFor = (kind: string) => {
     const t = new Set<string>();
     for (const [k, v] of Object.entries(picks.multi)) if (k !== kind) v.forEach((x) => t.add(x));
     if (kind !== "swap") picks.swapLearn.forEach((x) => t.add(x));
+    if (kind !== "cantrip_swap") picks.cantLearn.forEach((x) => t.add(x));
     return t;
   };
   const prepared = specs.spells?.kind === "prepared";
@@ -690,6 +709,27 @@ function SpellsStep({ plan, specs, picks, setMulti, setSwap, resolving, keptSwap
           )}
           {resolving && specs.swap.defer_open && (
             <label className="lu-swap"><input type="checkbox" checked={keptSwap} onChange={toggleKeepSwap} /> Keep my spells (close this swap)</label>
+          )}
+        </section>
+      )}
+      {specs.cantrip_swap && (
+        <section className="lu-sec">
+          <h4>Replace a cantrip <span className="lu-count">optional</span></h4>
+          <div className="hint warn">{specs.cantrip_swap.note ?? "Optional rule (beyond SRD 5.1): your DM may not use it"}</div>
+          <label className="lu-swap">Cantrip to forget
+            <select value={picks.cantDrop} onChange={(e) => setCantripSwap(e.target.value, e.target.value ? picks.cantLearn : [])}>
+              <option value="">Keep my cantrips</option>
+              {(specs.cantrip_swap.drop ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </label>
+          {picks.cantDrop && (
+            <>
+              <div className="muted small">Learn instead:</div>
+              <OptionPicker options={specs.cantrip_swap.learn ?? []} selected={picks.cantLearn} count={1} onChange={(v) => setCantripSwap(picks.cantDrop, v)} taken={takenFor("cantrip_swap")} />
+            </>
+          )}
+          {resolving && specs.cantrip_swap.defer_open && (
+            <label className="lu-swap"><input type="checkbox" checked={keptCantrip} onChange={toggleKeepCantrip} /> Keep my cantrips (close this swap)</label>
           )}
         </section>
       )}
@@ -743,7 +783,7 @@ function Confirm({ plan, specs, picks, character, resolving, hpSpec, nothing, le
   if (specs.subclass && picks.subclass) rows.push(["Subclass", picks.subclass]);
   if (asi.length) rows.push(["Ability scores", asi.map(([ab, v]) => `${ABBR[ab]} ${character.abilities[ab as keyof Character["abilities"]]} → ${character.abilities[ab as keyof Character["abilities"]] + v}`).join(", ")]);
   for (const k of Object.keys(specs)) {
-    if (k === "hp" || k === "subclass" || k === "asi" || k === "swap" || k === "invocation_swap") continue;
+    if (k === "hp" || k === "subclass" || k === "asi" || k === "swap" || k === "cantrip_swap" || k === "invocation_swap") continue;
     const v = picks.multi[k] ?? [];
     if (v.length) rows.push([specs[k].label, v.map((x) => label(k, x)).join(", ")]);
     else if (resolving) rows.push([specs[k].label, "left open for later"]);
@@ -752,6 +792,11 @@ function Confirm({ plan, specs, picks, character, resolving, hpSpec, nothing, le
     const drop = specs.swap.drop?.find((o) => o.value === picks.swapDrop)?.label ?? picks.swapDrop;
     const learn = specs.swap.learn?.find((o) => o.value === picks.swapLearn[0])?.label ?? picks.swapLearn[0];
     rows.push(["Spell swap", `${drop} → ${learn}`]);
+  }
+  if (specs.cantrip_swap && picks.cantDrop && picks.cantLearn[0]) {
+    const drop = specs.cantrip_swap.drop?.find((o) => o.value === picks.cantDrop)?.label ?? picks.cantDrop;
+    const learn = specs.cantrip_swap.learn?.find((o) => o.value === picks.cantLearn[0])?.label ?? picks.cantLearn[0];
+    rows.push(["Cantrip swap (optional rule, beyond SRD 5.1)", `${drop} → ${learn}`]);
   }
   if (specs.invocation_swap && picks.invDrop && picks.invLearn[0]) rows.push(["Invocation swap", `${picks.invDrop} → ${picks.invLearn[0]}`]);
   for (const k of picks.keep) if (specs[k]) rows.push([specs[k].label, "keep as it is (closed)"]);

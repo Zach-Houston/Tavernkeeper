@@ -122,6 +122,7 @@ class _Run:
         self.last_feet = 0  # feet of the last move made
         self.hero_mode = False  # the app is moving the hero (move_hero / approach), not a [[map move]] tag
         self.unlimited = False  # a hero out of combat has no distance limit
+        self.reach = maps.FEET  # an approach to a token stops at the first square within this many feet of it
 
     # --- notes -------------------------------------------------------------------
     def chip(self, text: str, tell: str = "", **extra) -> None:
@@ -516,6 +517,12 @@ class _Run:
                 break
         if path is None:
             return self.refuse("move", body, self._blocked_reason(tok, what, rings, hostile))
+        goal_tok = self.token(dest) if dest and goal_xy is None else None
+        if goal_tok is not None and self.reach > maps.FEET:  # a reach weapon closes only to its reach
+            for i, (px, py) in enumerate(path):
+                if maps.distance_ft({**tok, "x": px, "y": py}, goal_tok) <= self.reach:
+                    path = path[:i + 1]
+                    break
         steps = left // maps.FEET
         partial = len(path) - 1 > steps
         if partial:
@@ -647,12 +654,14 @@ def move_hero(layout: dict | None, ctx: dict, dest: str, speed: int, dash: bool 
 
 
 def approach(layout: dict | None, ctx: dict, mover: str, target: str, hero_speed: int | None = None,
-             limit: bool = True) -> tuple[dict, list[dict], int | None, int]:
+             limit: bool = True, reach: int = maps.FEET) -> tuple[dict, list[dict], int | None, int]:
     """Try to walk `mover` (a token id) next to `target` (a token name). Returns (the layout it would have,
     notes, the feet between them afterwards or None, the feet walked); the caller keeps it only if that is
     enough. `ctx["moved"]` is what the mover already walked. `hero_speed` is given when the mover is the hero
-    (`limit` False then lifts the distance limit, out of combat)."""
+    (`limit` False then lifts the distance limit, out of combat). `reach` is the mover's reach in feet: it stops at
+    the first square from which the target is that close, not necessarily adjacent."""
     run = _Run(layout, ctx)
+    run.reach = max(maps.FEET, int(reach))
     tok, goal = maps.token(run.layout, mover), maps.token(run.layout, target)
     if tok is None or goal is None:
         return run.layout, [], None, 0
