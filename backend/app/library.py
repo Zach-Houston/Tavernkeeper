@@ -1147,6 +1147,65 @@ def start_background(*, reindex: bool = False, only: str | None = None) -> bool:
         return True
 
 
+def _options_missing(conn: sqlite3.Connection, root: Path) -> list[sqlite3.Row]:
+    """The indexed guidebooks (of this folder's index) whose options were never extracted."""
+    owner = conn.execute("SELECT value FROM meta WHERE key='root'").fetchone()
+    if owner is None or owner["value"] != _norm(str(root)):
+        return []
+    return conn.execute("SELECT * FROM books WHERE status='indexed' AND kind='guidebook' AND options_done=0 "
+                        "ORDER BY rel_path").fetchall()
+
+
+def backfill_options(stop: Callable[[], bool] | None = None) -> int:
+    """Fill in the options of guidebooks indexed before options existed, from their stored pages (nothing else
+    is indexed or re-read). Returns how many books were done."""
+    root_s = get_path()
+    if not root_s or not Path(root_s).is_dir() or not index_path().exists():
+        return 0
+    root = Path(root_s)
+    done = 0
+    with _connect() as conn:
+        for b in _options_missing(conn, root):
+            if _stop.is_set() or (stop and stop()):
+                break
+            _extract_options_again(conn, root, b)
+            done += 1
+    return done
+
+
+def start_options_backfill() -> bool:
+    """On start-up: fill in the guidebook options of an index made before they existed, in a background thread,
+    once (no more work once every guidebook has them). False when there was nothing to do or a run is going."""
+    global _thread
+    root_s = get_path()
+    if not root_s or not Path(root_s).is_dir() or not index_path().exists():
+        return False
+    try:
+        with _connect(timeout=3) as conn:
+            if not _options_missing(conn, Path(root_s)):
+                return False
+    except sqlite3.Error:
+        return False
+    with _lock:
+        if is_running():
+            return False
+        _stop.clear()
+        _progress.update(running=True, current=None, current_page=0, current_pages=0, phase="options",
+                         started_at=time.time(), finished_at=None, error=None)
+
+        def run():
+            try:
+                backfill_options()
+            except Exception as e:   # surfaced in the progress, never a crash
+                _progress["error"] = str(e)
+            finally:
+                _progress.update(running=False, current=None, phase=None, finished_at=time.time())
+
+        _thread = threading.Thread(target=run, name="library-options", daemon=True)
+        _thread.start()
+        return True
+
+
 def _lookup_guard() -> dict:
     """Whether the DM may look things up in the library (not while the model is off this machine)."""
     from . import library_lookup

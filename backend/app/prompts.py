@@ -669,8 +669,25 @@ def _merge(messages: list[dict]) -> list[dict]:
     return merged
 
 
+def library_allowance() -> int:
+    """Tokens kept free for what a library index can add to the newest message of any campaign: the setting
+    lore (at most `setting_lore.LORE_TOKENS` and its instruction) and the guidebook passages (at most
+    `guidebook.TURN_OPTIONS` of `guidebook.TURN_TOKENS` each). 0 without a library index or while lookup is off
+    for this machine (no library text is sent then)."""
+    from . import db, guidebook, library, library_lookup, setting_lore  # local: these import the library, not this module
+
+    if db._db_path is None or not library.index_path().exists() or not library.get_path():
+        return 0
+    if not library_lookup.library_allowed():
+        return 0
+    return (setting_lore.LORE_TOKENS + tokens(setting_lore.INSTRUCTION)
+            + guidebook.TURN_OPTIONS * (guidebook.TURN_TOKENS + 40) + 120)
+
+
 def adventure_allowance(campaign: dict) -> int:
-    return ADVENTURE_ALLOWANCE_TOKENS if campaign.get("adventure") else 0
+    """Tokens reserved for the per-turn library text: the adventure's passages (3,000, when the campaign follows
+    one) plus, on top, the lore and guidebook caps whenever a library index exists."""
+    return (ADVENTURE_ALLOWANCE_TOKENS if campaign.get("adventure") else 0) + library_allowance()
 
 
 def history_budget(campaign: dict, num_ctx: int, history: list[dict] | None = None) -> int:

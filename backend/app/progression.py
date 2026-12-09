@@ -323,7 +323,10 @@ def spellcasting_ability(cls: str) -> str:
 
 # --- reconcile -------------------------------------------------------------------------------
 
-def reconcile_features(c: "Character") -> dict:
+NO_SUBCLASS_YET = "\x00no subclass yet"   # a name no subclass has: asks for the class's lines without any subclass's
+
+
+def reconcile_features(c: "Character", fill_subclass: bool = True) -> dict:
     """Make the sheet's class features exactly what its class, subclass and level grant. Mutates `c.features`
     (and sets a blank `c.subclass` to the sheet's subclass line, else to the SRD subclass once the class
     reaches its subclass level; a subclass of another class is cleared first).
@@ -336,6 +339,9 @@ def reconcile_features(c: "Character") -> dict:
     - choice lines (see module docstring) are kept while the class grants them and removed otherwise;
     - every other line (racial, background, hand-written) and the Spellcasting line stay put, in order.
 
+    With `fill_subclass=False` a blank subclass stays blank (and no SRD subclass lines are added): the player
+    still has to pick it (a library subclass or the SRD one).
+
     Returns {"added": [lines], "replaced": [{"old", "new"}], "removed": [lines], "subclass": name or ""}
     where `subclass` is only set when this call filled in the blank subclass."""
     cls, level = c.char_class, c.level
@@ -347,12 +353,17 @@ def reconcile_features(c: "Character") -> dict:
         c.subclass = ""
     if not c.subclass:
         c.subclass = infer_subclass(cls, c.features)  # a hand-written subclass line wins over the SRD default
+    waiting = False
     if not c.subclass and level >= subclass_level(cls):
-        c.subclass = subclass_for(cls)
-        result["subclass"] = c.subclass
-    want = class_features(cls, level, c.subclass)
+        if fill_subclass:
+            c.subclass = subclass_for(cls)
+            result["subclass"] = c.subclass
+        else:
+            waiting = True
+    named = NO_SUBCLASS_YET if waiting else c.subclass
+    want = class_features(cls, level, named)
     want_by_name = {feature_name(w): w for w in want}
-    choices = granted_choice_names(cls, level, c.subclass)
+    choices = granted_choice_names(cls, level, named)
     if c.subclass and _sub_live(cls, c.subclass) is None:  # a subclass we have no data for: leave its lines alone
         sub = cd["subclass"]
         choices = choices | {sub["line"]} | {f["name"] for f in sub["features"]}

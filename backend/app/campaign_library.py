@@ -245,11 +245,16 @@ def _turn_block(campaign: dict, history: list[dict], adv: dict, head: str, setti
     else:
         lines.append("No passage matched this turn: run on the campaign notes and the notebook.")
     used = [{"chapter": p["chapter"], "title": p["chapter_title"], "page": p["page"]} for p in passages]
-    return {"text": "\n".join(lines), "used": used, "state": "ok"}
+    # `passages` is only the reference passages (what setting lore checks, so a place named in a chapter title
+    # of the outline is not taken as "already covered")
+    return {"text": "\n".join(lines), "used": used, "state": "ok",
+            "passages": "\n".join(p["text"] for p in passages)}
 
 
 def record_used(campaign: dict, block: dict | None, through_message_id: int) -> None:
-    """Remember which sections the DM was given for this turn (titles and pages only), for the Campaign tab."""
+    """Remember which sections the DM was given for this turn (titles and pages only), for the Campaign tab:
+    the adventure's passages on the adventure record, the setting lore on the newest message."""
+    _record_lore(campaign, block, through_message_id)
     adv = campaign.get("adventure")
     if following(adv):
         try:
@@ -261,6 +266,26 @@ def record_used(campaign: dict, block: dict | None, through_message_id: int) -> 
         return
     # the invalid-chapter note was shown for a turn already: it is cleared once this turn is built
     _save(campaign["id"], {**adv, "used": block["used"], "state": block["state"], "note": ""}, through_message_id)
+
+
+def _record_lore(campaign: dict, block: dict | None, message_id: int) -> None:
+    """The setting lore of this turn (book initials, section title, page: never text) goes on the message the
+    request was built for, so the Campaign tab shows what the DM really got, and Rewind drops it with the message."""
+    if not message_id:
+        return
+    lore = (block or {}).get("lore") or []
+    msg = db.get_message(message_id)
+    if msg is not None and (lore or "lore" in msg["data"]) and msg["data"].get("lore") != lore:
+        db.update_message_data(message_id, {**msg["data"], "lore": lore})
+
+
+def recorded_lore(campaign_id: int) -> list[dict]:
+    """The lore the DM got for the latest request (what `record_used` stored on the newest player or dice
+    message), [] when there was none."""
+    for m in reversed(db.list_messages(campaign_id)):
+        if m["role"] != "dm":
+            return m["data"].get("lore") or []
+    return []
 
 
 # --- chapter progress ----------------------------------------------------------------------------------
@@ -428,7 +453,7 @@ def adventure_status(campaign_id: int) -> dict:
     if campaign is None:
         raise HTTPException(404, "Campaign not found")
     adv = resolve(campaign.get("adventure"))
-    lore = (turn_block(campaign, db.list_messages(campaign_id)) or {}).get("lore") or []
+    lore = recorded_lore(campaign_id)       # what the DM got for the latest request: never recomputed here
     if not following(adv):
         return {"active": False, **chain.status_extra(adv), **({"lore": lore} if lore else {})}
     outline = lk.chapter_outline(adv["book"])

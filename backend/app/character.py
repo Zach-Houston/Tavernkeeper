@@ -154,9 +154,17 @@ class Character(BaseModel):
         # An open level-up entry needs a whole-number level and a dict of open choices; a hand-made one that
         # doesn't have them can't be settled, so it is dropped rather than break every read of the sheet.
         self.pending_levelup = [e for e in self.pending_levelup if _pending_ok(e)]
-        if self.library_options:   # a library spell whose line is gone from the sheet is no longer an option
+        if self.library_options:
+            # An option that no longer matches the sheet is dropped (the DM sees only what the hero really has):
+            # a spell whose line is gone, a race that isn't the sheet's race, a subclass that isn't its subclass
+            # (or belongs to another class).
             names = {re.split(r"\s*[(:]", x, maxsplit=1)[0].strip().lower() for x in self.spells}
-            self.library_options = [o for o in self.library_options if o.kind != "spell" or o.name.lower() in names]
+            race, sub, cls = self.race.strip().lower(), self.subclass.strip().lower(), self.char_class.strip().lower()
+            self.library_options = [
+                o for o in self.library_options
+                if (o.kind != "spell" or o.name.lower() in names)
+                and (o.kind != "race" or o.name.strip().lower() == race)
+                and (o.kind != "subclass" or (o.name.strip().lower() == sub and (not o.char_class or o.char_class.lower() == cls)))]
         if not self.subclass and self.features:
             from . import progression  # local: progression imports this module for typing only
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
@@ -18,10 +19,16 @@ from . import adventure_chain, builder, campaign_library, consistency, content, 
 from .character import Character
 from .dice import DiceError
 
+log = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init()
+    try:
+        library.start_options_backfill()      # an index made before guidebook options existed gets them now
+    except Exception:  # noqa: BLE001  (never stop the app from starting)
+        log.exception("Guidebook options backfill failed to start")
     yield
     if library.is_running():        # let a running index pass finish its page batch, not die inside pdfium
         library.request_stop()
@@ -487,8 +494,8 @@ async def _level_up(campaign_id: int, body: LevelUpIn, mode: str) -> dict:
         raise HTTPException(409, "The DM is still responding")
     async with lock:
         await engine.wait_background(campaign_id)
-        try:
-            return engine.level_up(db.get_campaign(campaign_id), body.choices, mode)
+        try:     # off the event loop: the level-up reads the library index for guidebook options
+            return await asyncio.to_thread(engine.level_up, db.get_campaign(campaign_id), body.choices, mode)
         except engine.TurnError as e:
             raise HTTPException(400, str(e))
 

@@ -165,7 +165,10 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
     if (sub?.options?.length === 1 && !picks.subclass) setPicks((p) => ({ ...p, subclass: sub.options![0].value }));
   }, [specs, picks.subclass]);
 
-  const genericKinds = Object.keys(specs).filter((k) => !NOT_GENERIC.has(k));
+  // A guidebook subclass has none of the SRD subclass's own picks or features: they are hidden once one is picked.
+  const libSubPicked = !!specs.subclass?.options?.find((o) => o.value === picks.subclass)?.dm_adjudicates;
+  const hidden = (k: string) => libSubPicked && !!specs[k]?.srd_subclass;
+  const genericKinds = Object.keys(specs).filter((k) => !NOT_GENERIC.has(k) && !hidden(k));
   const spellKinds = [...SPELL_KINDS, "swap", "cantrip_swap"].filter((k) => specs[k]);
 
   const steps = useMemo(() => {
@@ -226,7 +229,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
   const stepDone = (id: string): boolean => {
     switch (id) {
       case "subclass":
-        return !!picks.subclass;
+        return resolving || !!picks.subclass;      // a DM-granted level may leave the subclass open for later
       case "choices":
         return genericKinds.every(kindDone);
       case "asi":
@@ -264,7 +267,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
     if (specs.subclass && picks.subclass) out.subclass = picks.subclass;
     if (picks.useFeat && picks.feat && specs.feat) out.feat = picks.feat;
     else if (asiTotal > 0) out.asi = Object.fromEntries(Object.entries(picks.asi).filter(([, v]) => v > 0));
-    for (const [k, v] of Object.entries(picks.multi)) if (specs[k] && v.length) out[k] = v;
+    for (const [k, v] of Object.entries(picks.multi)) if (specs[k] && v.length && !hidden(k)) out[k] = v;
     if (specs.swap && picks.swapDrop && picks.swapLearn.length) out.swap = { drop: picks.swapDrop, learn: picks.swapLearn[0] };
     if (specs.invocation_swap && picks.invDrop && picks.invLearn.length) out.invocation_swap = { drop: picks.invDrop, learn: picks.invLearn[0] };
     if (specs.cantrip_swap && picks.cantDrop && picks.cantLearn.length) out.cantrip_swap = { drop: picks.cantDrop, learn: picks.cantLearn[0] };
@@ -319,7 +322,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
               ))}
             </ol>
             <div className="wizard-body">
-              {cur.id === "overview" && plan && <Overview plan={plan} character={character} />}
+              {cur.id === "overview" && plan && <Overview plan={plan} character={character} hideSrdSubclass={libSubPicked} />}
               {cur.id === "hp" && hpSpec && (
                 <HitPoints spec={hpSpec} character={character} resolving={resolving} pick={picks.hp} onPick={(hp) => touch((p) => ({ ...p, hp }))} level={targetLevel} />
               )}
@@ -416,9 +419,10 @@ function SlotBoxes({ before, after }: { before: LevelUpSlot[]; after: LevelUpSlo
   );
 }
 
-function Overview({ plan, character }: { plan: LevelUpPlan; character: Character }) {
+function Overview({ plan, character, hideSrdSubclass }: { plan: LevelUpPlan; character: Character; hideSrdSubclass?: boolean }) {
   const pb = plan.proficiency_bonus;
-  const f = plan.features;
+  const srdSub = plan.features.srd_subclass ?? [];
+  const f = hideSrdSubclass ? { ...plan.features, added: plan.features.added.filter((x) => !srdSub.includes(x)) } : plan.features;
   const resChanges = plan.resources.after.filter((r) => {
     const b = plan.resources.before.find((x) => x.name === r.name);
     return !b || b.max !== r.max;
@@ -533,7 +537,9 @@ function HitPoints({ spec, character, resolving, pick, onPick, level }: { spec: 
 /* ---------------- subclass ---------------- */
 
 function Subclass({ spec, plan, selected, onPick }: { spec: LevelUpSpec; plan: LevelUpPlan; selected: string; onPick: (v: string) => void }) {
-  const gained = plan.features.added.map(parseFeature);
+  const srdSub = plan.features.srd_subclass ?? [];
+  const libPicked = !!spec.options?.find((o) => o.value === selected)?.dm_adjudicates;
+  const gained = plan.features.added.filter((x) => !(libPicked && srdSub.includes(x))).map(parseFeature);
   // The intro line reads "Arcane Tradition (School of Evocation): ..."; match it to an option loosely (names differ by prefix).
   const norm = (t: string) => t.toLowerCase().replace(/^(the|school of|path of the|path of|college of|circle of the|circle of|domain of|oath of)\s+/, "").trim();
   const chosen = gained.find((g) => g.value && spec.options?.some((o) => [o.value, o.label].some((t) => norm(t) === norm(g.value) || t === g.value)));
@@ -824,6 +830,7 @@ function Confirm({ plan, specs, picks, character, resolving, hpSpec, nothing, le
   if (picks.useFeat && picks.feat) rows.push(["Feat", picks.feat + " (DM adjudicates)"]);
   if (asi.length) rows.push(["Ability scores", asi.map(([ab, v]) => `${ABBR[ab]} ${character.abilities[ab as keyof Character["abilities"]]} → ${character.abilities[ab as keyof Character["abilities"]] + v}`).join(", ")]);
   for (const k of Object.keys(specs)) {
+    if (specs[k].srd_subclass && specs.subclass?.options?.find((o) => o.value === picks.subclass)?.dm_adjudicates) continue;
     if (k === "hp" || k === "subclass" || k === "asi" || k === "feat" || k === "swap" || k === "cantrip_swap" || k === "invocation_swap") continue;
     const v = picks.multi[k] ?? [];
     if (v.length) rows.push([specs[k].label, v.map((x) => label(k, x)).join(", ")]);

@@ -12,7 +12,7 @@ from functools import lru_cache
 
 from pydantic import BaseModel, Field
 
-from . import guidebook
+from . import guidebook, progression
 from .character import ABILITIES, SKILLS, Attack, Character, ability_mod, fmt_mod
 from .content import SRD_DIR
 
@@ -50,7 +50,7 @@ def creation_data() -> dict:
     """Everything the wizard needs to present the choices."""
     return {
         "races": list(races().values()),
-        "classes": list(classes().values()),
+        "classes": [{**c, "subclass_level": progression.subclass_level(c["id"])} for c in classes().values()],
         "spells": list(spells().values()),
         "skills": {s: a for s, a in SKILLS.items()},
         "abilities": ABILITIES,
@@ -88,6 +88,7 @@ class BuildIn(BaseModel):
     library_bonuses: dict[str, int] = {}  # +2/+1 to two abilities or +1 to three
     library_speed: int = 30
     library_spells: list[int] = []
+    library_subclass: int | None = None   # only for a class that picks its subclass at level 1 (cleric, sorcerer, warlock)
 
     model_config = {"populate_by_name": True}
 
@@ -133,7 +134,27 @@ def _library_race(b: BuildIn, opt: dict) -> dict:
            "Choose +2 to one ability and +1 to another, or +1 to three different abilities")
     _check(15 <= b.library_speed <= 60 and b.library_speed % 5 == 0, "Speed must be 15 to 60 ft., in steps of 5")
     return {"id": "library", "name": opt["name"], "bonuses": picks, "speed": b.library_speed, "size": "Medium",
-            "languages": ["Common"], "extra_languages": 2, "traits": [], "library": opt}
+            "languages": ["Common"], "extra_languages": 1, "traits": [], "library": opt}
+
+
+def _library_subclass(b: BuildIn) -> dict | None:
+    """The guidebook subclass for a class that picks one at level 1, or None. It replaces the SRD subclass: the
+    sheet names it and the DM adjudicates its features."""
+    if b.library_subclass is None:
+        return None
+    opt = guidebook.get_option(b.library_subclass, "subclass")
+    _check(opt is not None, "That guidebook subclass isn't available (is the library on and indexed?)")
+    _check(progression.subclass_level(b.char_class) == 1,
+           f"{b.char_class.title()}s pick their subclass at a later level: take it when you level up")
+    _check(opt["class"] == b.char_class, f"{opt['name']} is not a {b.char_class} subclass")
+    return opt
+
+
+def _srd_subclass_lines(cid: str) -> set[str]:
+    """Names of the level 1 class lines that only the SRD subclass brings (a guidebook subclass has none of them)."""
+    with_sub = {progression.feature_name(x) for x in progression.class_features(cid, 1, "")}
+    without = {progression.feature_name(x) for x in progression.class_features(cid, 1, progression.NO_SUBCLASS_YET)}
+    return with_sub - without
 
 
 def _library_spells(b: BuildIn) -> list[dict]:
@@ -252,6 +273,11 @@ def build(b: BuildIn) -> Character:
     _check(b.char_class in classes(), "Choose a class")
     cls = classes()[b.char_class]
     lib_spells = _library_spells(b)
+    lib_sub = _library_subclass(b)
+    if lib_sub:    # nothing of the SRD subclass is kept: its hit points, armor formula, language and domain spells
+        cls = {k: v for k, v in cls.items() if k not in ("hp_per_level", "unarmored_base", "languages")}
+        if cls.get("spellcasting"):
+            cls["spellcasting"] = {**cls["spellcasting"], "always": []}
     prof = 2
 
     base = _validate_abilities(b)
@@ -322,7 +348,13 @@ def build(b: BuildIn) -> Character:
     attacks += spell_attacks
 
     # Features
-    features = list(race["traits"]) + list(cls["features"])
+    class_lines = list(cls["features"])
+    if lib_sub:
+        gone = _srd_subclass_lines(b.char_class)
+        class_lines = [x for x in class_lines if progression.feature_name(x) not in gone]
+        class_lines.insert(0, f"{progression.data()['classes'][b.char_class]['subclass']['line']} ({lib_sub['name']}): "
+                              f"guidebook subclass ({lib_sub['source']}), the DM adjudicates its features")
+    features = list(race["traits"]) + class_lines
     if style:
         features.append(cls["fighting_styles"][style])
     if race.get("ancestry"):
@@ -377,5 +409,7 @@ def build(b: BuildIn) -> Character:
         "languages": languages,
         "conditions": [],
         "backstory": b.backstory.strip(),
-        "library_options": [guidebook.sheet_entry(o) for o in ([lib_race] if lib_race else []) + lib_spells],
+        "subclass": lib_sub["name"] if lib_sub else "",
+        "library_options": [guidebook.sheet_entry(o) for o in ([lib_race] if lib_race else [])
+                            + ([lib_sub] if lib_sub else []) + lib_spells],
     })

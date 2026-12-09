@@ -6,7 +6,8 @@ Public functions
 - `apply(c, choices, rng=None, defer=False)`: validate EVERY choice first (a bad one raises `LevelUpError`
   and changes nothing), then apply them all at once. Returns `(new Character, notes)`. The input sheet is
   never mutated. With `defer=True` (the DM's `[[level up]]` / `[[xp]]` tags) a missing required choice is
-  not an error: the level is applied with the fixed average HP and the SRD subclass, and what is still
+  not an error: the level is applied with the fixed average HP and the SRD subclass (unless the player's library
+  has subclasses for the class: the subclass is then left blank and open, see below), and what is still
   open goes on `Character.pending_levelup`.
 - `resolve(c, choices, rng=None)`: apply open choices of a deferred level later (rolling HP replaces the
   applied average with the roll + CON mod, minimum 1). Any subset of the open kinds may be given.
@@ -17,7 +18,9 @@ Public functions
 
 Choices (all keys optional in the JSON; a bare string is accepted where a list is expected)
     {"hp": "average" | "roll",                       default average
-     "subclass": "Life Domain",                      only the one SRD option; blank means it
+     "subclass": "Life Domain",                      the SRD option, or a guidebook subclass; blank means the SRD one
+                                                     (a DM-granted level leaves it open while the library offers some;
+                                                     `resolve` takes it while it is still open)
      "asi": {"strength": 2}  or  {"strength": 1, "dexterity": 1},
      "cantrips": ["fire-bolt"], "spells": ["magic-missile"],       spell ids or names
      "swap": {"drop": "id", "learn": "id"},          known-casters: replace one known spell (optional)
@@ -401,7 +404,8 @@ def _specs(c: Character, level: int) -> dict[str, dict]:
         out["asi"] = {"label": "Ability Score Improvement", "required": True, "points": 2, "max_score": 20,
                       "abilities": {a: {"score": int(c.abilities.get(a, 10)), "plus1": int(c.abilities.get(a, 10)) <= 19,
                                         "plus2": int(c.abilities.get(a, 10)) <= 18} for a in ABILITIES}}
-        feats = guidebook.list_options("feat")["options"] if lib else []
+        taken = {o.name.lower() for o in c.library_options if o.kind == "feat"}
+        feats = [o for o in (guidebook.list_options("feat")["options"] if lib else []) if o["name"].lower() not in taken]
         if feats:   # a guidebook feat instead of the ability score improvement
             out["feat"] = {"label": "Feat", "required": False, "count": 1, "exact": True, "options": [
                 _opt(o["name"], summary=o["summary"], source=o["source"], dm_adjudicates=True, library=guidebook.sheet_entry(o))
@@ -453,6 +457,8 @@ def _specs(c: Character, level: int) -> dict[str, dict]:
             opts = _choice_options(c, kind, level)
             if opts:
                 out[kind] = {"label": LABELS.get(kind, kind), "required": True, "count": min(count, len(opts)), "exact": True, "options": opts}
+                if req.get("source") == "subclass":   # the SRD subclass's own pick: a guidebook subclass doesn't have it
+                    out[kind]["srd_subclass"] = True
     if cls == "warlock" and level > 1:
         cs = _cantrip_swap_spec(c, known)
         if cs:
@@ -465,7 +471,7 @@ def _specs(c: Character, level: int) -> dict[str, dict]:
     if (cls == "sorcerer" and "dragon_ancestor" not in out and not _feature_lines(c, "Dragon Ancestor")
             and sub == progression.subclass_for(cls) and level >= 1):
         out["dragon_ancestor"] = {"label": LABELS["dragon_ancestor"], "required": False, "count": 1, "exact": True,
-                                  "options": _choice_options(c, "dragon_ancestor", level)}
+                                  "options": _choice_options(c, "dragon_ancestor", level), "srd_subclass": True}
     return out
 
 
@@ -559,6 +565,19 @@ def _feat_choice(specs: dict, raw, level: int) -> dict:
     if opt is None:
         raise LevelUpError(f"{raw} is not a feat you can take")
     return opt
+
+
+def _subclass_open(c: Character) -> bool:
+    """Is a DM-granted level still waiting for the subclass (left blank because the library offers some)?"""
+    return any("subclass" in (e.get("open") or {}) for e in c.pending_levelup)
+
+
+def _subclass_pick(specs: dict, raw, cls: str, level: int) -> dict | None:
+    """The guidebook subclass `raw` names, or None for the SRD one; refuses anything that isn't an option."""
+    lib_sub = _library_option(specs.get("subclass"), raw)
+    if lib_sub is None and ("subclass" not in specs or progression._sub(cls, str(raw)) is None or not str(raw).strip()):
+        raise LevelUpError(f"{raw} isn't a subclass option at level {level}")
+    return lib_sub
 
 
 def _parse_asi(c: Character, raw) -> dict[str, int]:
@@ -910,7 +929,7 @@ def change_class_or_level(c: Character, before: Character) -> list[str]:
         c.pending_levelup = [e for e in c.pending_levelup if int(e.get("level", 0)) <= c.level]
     if known and c.level < progression.subclass_level(cls):
         c.subclass = ""
-    rec = progression.reconcile_features(c)
+    rec = progression.reconcile_features(c, fill_subclass=not _subclass_open(c))
     if known and c.level < progression.subclass_level(cls):
         c.subclass = ""  # reconcile may have inferred it from a line it then removed
     notes += [f"Feature added: {progression.feature_name(x)}" for x in rec["added"]]
@@ -930,7 +949,13 @@ def change_class_or_level(c: Character, before: Character) -> list[str]:
         old_sub_keys = {rules.spell_key(builder.spells()[i]["name"]) for i in ids if i in builder.spells()}
     for s in _iter_sheet(c):
         spell = _spell_map().get(s["key"]) if s["name"] else None
-        if spell is None or s["racial"] or spell.get("library"):   # a guidebook spell has no class list we know: kept
+        if spell is not None and spell.get("library") and not s["racial"]:
+            # a guidebook spell has no class list we know, but the level and caster rules apply to it like any spell
+            if s["level"] > maxlv or (class_changed and not progression.spellcasting_ability(cls)):
+                dropped.append(s["name"])
+            else:
+                keep.append(s["line"])
+        elif spell is None or s["racial"]:
             keep.append(s["line"])
         elif s["level"] > maxlv:
             dropped.append(s["name"])
@@ -979,10 +1004,16 @@ def _res_list(c: Character) -> list[dict]:
 
 
 def _features_diff(c: Character, level: int) -> dict:
+    """What the level adds, changes and removes. `srd_subclass` lists the added lines that only the SRD subclass
+    brings (a guidebook subclass has none of them: the level-up dialog hides them when one is picked)."""
     probe = _copy(c)
     probe.level = level
-    rec = progression.reconcile_features(probe)
-    return {"added": rec["added"], "replaced": rec["replaced"], "removed": rec["removed"]}
+    rec = progression.reconcile_features(probe, fill_subclass=not _subclass_open(c))
+    bare = _copy(c)
+    bare.level = level
+    plain = progression.reconcile_features(bare, fill_subclass=False)["added"]
+    return {"added": rec["added"], "replaced": rec["replaced"], "removed": rec["removed"],
+            "srd_subclass": [x for x in rec["added"] if x not in plain] if not c.subclass else []}
 
 
 def plan(c: Character) -> dict:
@@ -1225,10 +1256,13 @@ def apply(c: Character, choices: dict | None = None, rng: random.Random | None =
     hp_mode = str(hp_mode).lower()
     lib_sub = None
     if "subclass" in choices and choices["subclass"] not in (None, ""):
-        lib_sub = _library_option(specs.get("subclass"), choices["subclass"])
-        if lib_sub is None and ("subclass" not in specs or progression._sub(cls, str(choices["subclass"])) is None
-                                or not str(choices["subclass"]).strip()):
-            raise LevelUpError(f"{choices['subclass']} isn't a subclass option at level {level}")
+        lib_sub = _subclass_pick(specs, choices["subclass"], cls, level)
+    if lib_sub:   # a guidebook subclass is set first: the SRD subclass's own picks are not asked for
+        after.subclass = lib_sub["value"]
+        specs = _specs(after, level)
+    # the DM's level-up leaves the subclass open while the library offers one for it (see the module docstring)
+    hold = (defer and not lib_sub and not after.subclass and level >= progression.subclass_level(cls) > 0
+            and (_subclass_open(after) or any(o.get("library") for o in specs.get("subclass", {}).get("options", []))))
     feat = None
     if choices.get("feat") not in (None, "", [], {}):
         if asi_pts:
@@ -1237,7 +1271,8 @@ def apply(c: Character, choices: dict | None = None, rng: random.Random | None =
     required = set() if defer else None
     parsed = _validate(after, level, specs, choices, required)
     if "asi" in specs and not asi_pts and not feat and not defer:
-        raise LevelUpError("Ability Score Improvement: a choice is required (+2 to one ability or +1 to two), or take a feat")
+        raise LevelUpError("Ability Score Improvement: a choice is required (+2 to one ability or +1 to two)"
+                           + (", or take a feat" if "feat" in specs else ""))
 
     # --- everything checked: apply ---
     if hp_mode == "roll":
@@ -1248,9 +1283,8 @@ def apply(c: Character, choices: dict | None = None, rng: random.Random | None =
     if after.hp > 0:  # a dying or unconscious hero is not healed by a level
         after.hp += gain
     if lib_sub:   # a guidebook subclass: its name is recorded, its features are the DM's
-        after.subclass = lib_sub["value"]
         _record_library(after, lib_sub["library"])
-    rec = progression.reconcile_features(after)
+    rec = progression.reconcile_features(after, fill_subclass=not hold)
     got = _apply_picks(after, parsed, spells=False)
     if feat:
         _record_library(after, feat["library"])
@@ -1283,6 +1317,9 @@ def apply(c: Character, choices: dict | None = None, rng: random.Random | None =
     lines += [d if d.endswith(".") else d + "." for d in derived]
     open_kinds = {k: v.get("count", 2) for k, v in specs.items()
                   if (v.get("required") or v.get("defer_open")) and k not in parsed and not (k == "asi" and (asi_pts or feat))}
+    if hold and "subclass" in specs:
+        open_kinds = {"subclass": 1, **open_kinds}
+        lines.append("Subclass: not chosen yet (the SRD one or one from your guidebooks): use Finish level-up on the Character tab.")
     if defer:
         entry: dict = {"level": level, "hp_gain": gain, "open": dict(open_kinds)}
         if hp_mode == "average":
@@ -1319,8 +1356,10 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     for k in choices:
         if k not in open_ and k not in SPECIAL and not (k == "feat" and "asi" in open_):
             raise LevelUpError(f"{LABELS.get(k, k)} isn't open for level {level}")
-    if "subclass" in choices:
+    sub_raw = choices.pop("subclass", None)
+    if sub_raw not in (None, "") and "subclass" not in open_:
         raise LevelUpError(f"The subclass was already set for level {level}")
+    cls = _cls(c)
     before, after = _copy(c), _copy(c)
     asi_pts: dict[str, int] = {}
     if choices.get("asi") not in (None, {}, []):
@@ -1335,6 +1374,17 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     for a, n in asi_pts.items():
         after.abilities[a] = int(after.abilities.get(a, 10)) + n
     specs = _specs(after, level)
+    picked_sub, lib_sub = sub_raw not in (None, ""), None
+    if picked_sub:   # the open subclass: the SRD one or a guidebook one (which has none of the SRD subclass's own picks)
+        lib_sub = _subclass_pick(specs, sub_raw, cls, level)
+        srd_only = {k for k, v in specs.items() if v.get("srd_subclass")}
+        after.subclass = lib_sub["value"] if lib_sub else progression.subclass_for(cls)
+        specs = _specs(after, level)
+        if lib_sub:
+            open_ = {k: v for k, v in open_.items() if k not in srd_only or k in specs}
+    elif any(e["level"] < level and "subclass" in (e.get("open") or {}) for e in c.pending_levelup):
+        if any(specs.get(k, {}).get("srd_subclass") for k in choices if k in specs):
+            raise LevelUpError("Pick the subclass first: an earlier level is still waiting for it")
     feat = None
     if choices.get("feat") not in (None, "", [], {}):
         if asi_pts:
@@ -1352,7 +1402,7 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
             raise LevelUpError(f"{LABELS.get(k, k)} is not an optional choice: it can't be kept as it is")
         del given[k]
     parsed = _validate(after, level, specs, given, set())
-    if not parsed and not asi_pts and not feat and not hp_mode and not kept:
+    if not parsed and not asi_pts and not feat and not hp_mode and not kept and not picked_sub:
         raise LevelUpError("Nothing to apply: give at least one of the open choices")
 
     lines: list[str] = [f"Level {level} choices settled."]
@@ -1366,6 +1416,14 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
         after.hp = max(1, min(after.max_hp, after.hp + diff)) if after.hp > 0 else after.hp
         entry["hp_gain"] = gain
         lines.append(f"Level {level} HP: {how} instead of the average {applied} ({diff:+d} max HP).")
+    if picked_sub:
+        if lib_sub:
+            _record_library(after, lib_sub["library"])
+        rec = progression.reconcile_features(after)
+        lines.append(f"Subclass: {lib_sub['label']} ({lib_sub['source']}, DM adjudicates)." if lib_sub
+                     else f"Subclass: {after.subclass}.")
+        if rec["added"]:
+            lines.append("New features: " + "; ".join(x.rstrip(".") for x in rec["added"]) + ".")
     got = _apply_picks(after, parsed, spells=False)
     if feat:
         _record_library(after, feat["library"])
@@ -1384,7 +1442,7 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     lines += [d if d.endswith(".") else d + "." for d in derived]
     if kept:
         lines.append("Kept as they are: " + ", ".join(LABELS.get(k, k) for k in kept) + ".")
-    for k in list(parsed) + kept + (["asi"] if asi_pts or feat else []) + (["hp"] if hp_mode else []):
+    for k in list(parsed) + kept + (["asi"] if asi_pts or feat else []) + (["hp"] if hp_mode else []) + (["subclass"] if picked_sub else []):
         open_.pop(k, None)
     entry["open"] = open_
     rest = [e for i, e in enumerate(after.pending_levelup) if i != idx]

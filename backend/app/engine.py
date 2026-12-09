@@ -523,8 +523,8 @@ async def prepare_request_async(campaign: dict, history: list[dict], num_ctx: in
     (that's the only time recall runs; the result is stored, so later turns render identically).
     `settings` are the ones the request itself goes out with: the library lookup guard uses these, not a fresh read."""
     settings = settings if settings is not None else db.get_settings()
-    # sqlite reads and writes for the adventure block run off the event loop
-    block = await asyncio.to_thread(campaign_library.turn_block, campaign, history, settings)
+    # sqlite reads and writes for the library parts (adventure, lore, guidebook passage) run off the event loop
+    block, library_text = await asyncio.to_thread(_library_parts, campaign, history, settings)
     last = history[-1] if history else None
     semantic = None
     if last is not None and last["role"] != "dm" and not last["data"].get("ctx"):
@@ -533,12 +533,19 @@ async def prepare_request_async(campaign: dict, history: list[dict], num_ctx: in
             semantic = await embed.scores(campaign["id"], latest_player)
         except Exception:  # semantic recall is a bonus; never fail a turn over it
             log.exception("Semantic recall failed")
-    messages = prepare_request(campaign, history, num_ctx, semantic, settings, block=block)
+    messages = prepare_request(campaign, history, num_ctx, semantic, settings, block=block, library_text=library_text)
     await asyncio.to_thread(campaign_library.record_used, campaign, block, max((m["id"] for m in history), default=0))
     return messages
 
 
 _COMPUTE = object()
+
+
+def _library_parts(campaign: dict, history: list[dict], settings: dict | None) -> tuple[dict | None, str]:
+    """(the turn block, the library text of the newest message): every library read of one turn, to run in
+    one worker thread so none of them waits for the index on the event loop."""
+    block = campaign_library.turn_block(campaign, history, settings)
+    return block, library_turn_text(campaign, history, block, settings)
 
 
 def library_turn_text(campaign: dict, history: list[dict], block: dict | None, settings: dict | None = None) -> str:
@@ -549,15 +556,18 @@ def library_turn_text(campaign: dict, history: list[dict], block: dict | None, s
 
 def prepare_request(campaign: dict, history: list[dict], num_ctx: int,
                     semantic: dict[str, float] | None = None, settings: dict | None = None,
-                    block=_COMPUTE) -> list[dict]:
+                    block=_COMPUTE, library_text: str | None = None) -> list[dict]:
     """Build the DM request and store what keeps the next one identical up to its new tail:
     a refreshed state snapshot, and the state update attached to the newest message.
-    `block` is the library adventure block for this turn (computed here, and recorded, when not given)."""
+    `block` is the library adventure block for this turn (computed here, and recorded, when not given);
+    `library_text` is the whole library part of the newest message when the caller already computed it."""
     computed = block is _COMPUTE
     if computed:     # library passages for this turn (never stored in the prompt)
         block = campaign_library.turn_block(campaign, history, settings)
+    if library_text is None:
+        library_text = library_turn_text(campaign, history, block, settings)
     req = prompts.build_request(campaign, history, num_ctx, load_prompt_snapshot(campaign["id"]), semantic,
-                                adventure=library_turn_text(campaign, history, block, settings))
+                                adventure=library_text)
     if computed:
         campaign_library.record_used(campaign, block, max((m["id"] for m in history), default=0))
     if req["new_snapshot"]:

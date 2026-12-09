@@ -35,6 +35,7 @@ export function CharacterWizard({ onClose, onDone }: Props) {
   const [libSpeed, setLibSpeed] = useState(30);
   const [libCantrips, setLibCantrips] = useState<number[]>([]);
   const [libSpells, setLibSpells] = useState<number[]>([]);
+  const [libSub, setLibSub] = useState<GuidebookOption | null>(null);   // a class that picks its subclass at level 1
   const [source, setSource] = useState("all");
   const [cls, setCls] = useState<SrdClass | null>(null);
   const [method, setMethod] = useState<Method>("standard");
@@ -70,7 +71,8 @@ export function CharacterWizard({ onClose, onDone }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const guide = useGuidebook([{ kind: "race" }, { kind: "spell", params: { max_level: 1 } }]);
+  const guide = useGuidebook([{ kind: "race" }, { kind: "subclass" }, { kind: "spell", params: { max_level: 1 } }]);
+  const libSubs = (guide.options.subclass ?? []).filter((o) => o.class === cls?.id);   // only for cleric, sorcerer and warlock
   const libBonuses: Record<string, number> = useMemo(
     () => (libMode === "21" ? (libPlus2 && libPlus1 && libPlus2 !== libPlus1 ? { [libPlus2]: 2, [libPlus1]: 1 } : {}) : Object.fromEntries(libTriple.map((a) => [a, 1]))),
     [libMode, libPlus2, libPlus1, libTriple],
@@ -160,6 +162,7 @@ export function CharacterWizard({ onClose, onDone }: Props) {
   const choices = () => ({
     name, race: libRace ? "library" : race?.id, class: cls?.id, ability_method: method,
     ...(libRace ? { library_race: libRace.id, library_bonuses: libBonuses, library_speed: libSpeed } : {}),
+    ...(libSub && cls?.subclass_level === 1 ? { library_subclass: libSub.id } : {}),
     library_spells: [...libCantrips, ...libSpells],
     abilities: Object.fromEntries(abilities.map((a) => [a, scores[a] ?? 0])),
     bonus_choices: bonusChoices, skills, extra_skills: extraSkills, background, background_skills: bgSkills,
@@ -227,7 +230,7 @@ export function CharacterWizard({ onClose, onDone }: Props) {
               <>
                 <DmNotice />
                 <label>Speed (ft.)<input type="number" min={15} max={60} step={5} value={libSpeed} onChange={(e) => setLibSpeed(Number(e.target.value) || 30)} /></label>
-                <small className="muted">The app records the race and the ability increases you pick on the Abilities step; its traits are left to the DM.</small>
+                <small className="muted">A guidebook race gets size Medium, the speed above (editable) and one extra language; the app records the race and the ability increases you pick on the Abilities step, and the DM adjudicates the rest of its traits.</small>
               </>
             )}
             {race && !libRace && (
@@ -248,13 +251,23 @@ export function CharacterWizard({ onClose, onDone }: Props) {
           <>
             <div className="pick-grid">
               {data.classes.map((c) => (
-                <button key={c.id} className={`pick ${cls?.id === c.id ? "selected" : ""}`} onClick={() => { setCls(c); setSkills([]); setExpertise([]); setStyle(""); setCantrips([]); setSpellPicks([]); setLibCantrips([]); setLibSpells([]); }}>
+                <button key={c.id} className={`pick ${cls?.id === c.id ? "selected" : ""}`} onClick={() => { setCls(c); setSkills([]); setExpertise([]); setStyle(""); setCantrips([]); setSpellPicks([]); setLibCantrips([]); setLibSpells([]); setLibSub(null); }}>
                   <strong>{c.name}</strong>
                   <span>d{c.hit_die} hit die · {c.primary.map(ABBR).join(", ")}{c.spellcasting ? " · spells" : ""}</span>
                 </button>
               ))}
             </div>
             {cls && <ul className="trait-list">{cls.features.map((f) => <li key={f}>{f}</li>)}</ul>}
+            {cls?.subclass_level === 1 && libSubs.length > 0 && (
+              <>
+                <h4>{cls.name} subclass: from your guidebooks</h4>
+                <p className="muted small">The class lines above are the SRD subclass. Pick one of yours to replace it: the sheet names it and the DM rules on its features.</p>
+                <div className="pick-grid">
+                  {libSubs.map((o) => <LibraryPick key={o.id} option={o} selected={libSub?.id === o.id} onPick={() => setLibSub(libSub?.id === o.id ? null : o)} />)}
+                </div>
+                {libSub && <DmNotice />}
+              </>
+            )}
             {cls?.fighting_styles && (
               <label>Fighting style
                 <select value={style} onChange={(e) => setStyle(e.target.value)}>

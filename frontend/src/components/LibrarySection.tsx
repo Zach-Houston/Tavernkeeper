@@ -114,7 +114,8 @@ export function LibrarySection() {
         </div>
       )}
       <div className="notice-banner small">
-        Stays on this computer. Your books are read and indexed here and nothing is uploaded.
+        Stays on this computer. Your books are read and indexed here and nothing is uploaded. Guidebook options for books indexed
+        before that feature existed are filled in automatically when the app starts (or by Index library).
       </div>
       {lib && !lib.lookup.allowed && <div className="error-banner small">{lib.lookup.reason}</div>}
       <div className="lib-head">

@@ -17,10 +17,13 @@ stored: the API and the Campaign tab get book titles, section titles and page nu
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 
 from . import library, library_lookup as lk, maps, scene
+
+log = logging.getLogger(__name__)
 
 MAX_LORE = 2
 LORE_WORDS = 110
@@ -29,11 +32,12 @@ PAGES_NEEDED = 3
 MAX_WORDS_IN_NAME = 4
 MAX_CANDIDATES = 24            # names tried per turn (each is a cheap indexed lookup)
 MAX_SETTING_NAMES = 8
+MAX_FTS_ROWS = 60              # rows read per name and book: enough to find PAGES_NEEDED real pages, never the whole book
 
-_CONNECT = r"(?:of|the|and|de|del|la|le|on|upon|in|at)"
+_CONNECT = r"(?:of|the|de|del|la|le|on|upon|in|at)"          # never "and": it would join two names into one
 _WORD = r"[A-Z][\w'’-]*"
 _RUN = re.compile(rf"{_WORD}(?:\s+(?:{_CONNECT}\s+)*{_WORD})*")
-_CONNECTORS = {"of", "the", "and", "de", "del", "la", "le", "on", "upon", "in", "at"}
+_CONNECTORS = {"of", "the", "de", "del", "la", "le", "on", "upon", "in", "at"}
 
 # Words that name a kind of place or a common thing, not a place: a name made only of these never counts.
 _GENERIC = {
@@ -48,6 +52,23 @@ _GENERIC = {
     "chapter", "appendix", "contents", "index", "credits", "preface", "foreword",
     "you", "your", "what", "where", "when", "then", "there", "here", "this", "that", "they", "she", "he", "we", "yes",
     "no", "please", "okay", "ok", "let", "maybe", "also", "but", "and", "after", "before", "now", "first", "next",
+    # words that open a sentence in a player's message
+    "look", "looks", "could", "would", "should", "can", "may", "might", "will", "shall", "must", "do", "does", "did",
+    "let's", "lets", "i'll", "i'd", "i'm", "we'll", "we're", "we'd", "who", "why", "how", "which", "while", "with",
+    "from", "into", "onto", "inside", "outside", "over", "under", "about", "around", "through", "toward", "towards",
+    "go", "going", "walk", "ride", "head", "move", "run", "take", "talk", "ask", "tell", "say", "try", "use", "open",
+    "close", "search", "check", "attack", "cast", "roll", "climb", "listen", "wait", "rest", "sneak", "follow",
+    "continue", "keep", "so", "if", "or", "as", "at", "on", "in", "for", "to", "of", "my", "our", "his", "her", "its",
+    "their", "some", "any", "all", "one", "two", "three", "just", "still", "again", "ok", "sure", "thanks", "hello",
+    # skills, abilities, spells and topic words: a rules term is not a place, whatever a book's chapters are called
+    "arcana", "athletics", "acrobatics", "deception", "history", "insight", "intimidation", "investigation",
+    "medicine", "nature", "perception", "performance", "persuasion", "religion", "stealth", "survival",
+    "animal", "handling", "sleight", "strength", "dexterity", "constitution", "intelligence", "wisdom",
+    "charisma", "magic", "missile", "spell", "spells", "bolt", "cure", "wounds", "gods", "god",
+    "factions", "faction", "lore", "legends", "legend", "myths", "myth", "geography", "culture", "cultures",
+    "economy", "politics", "government", "races", "classes", "monsters", "creatures", "npcs", "rumors", "rumours",
+    "adventure", "adventures", "history", "timeline", "calendar", "language", "languages", "religions", "deities",
+    "pantheon", "organizations", "organisations", "guilds", "technology", "warfare",
 }
 
 
@@ -91,28 +112,38 @@ def _names_in(text: str) -> list[str]:
 
 
 def candidates(campaign: dict, history: list[dict]) -> list[str]:
-    """The named places in play this turn, in priority order, without duplicates."""
-    out: list[str] = []
+    """The named places in play this turn, in priority order, without duplicates: the scene's place, the
+    map area the hero stands in, the names in the player's latest message, then (only as a fallback, for the
+    slots left over) the names in the campaign's setting text."""
+    return [n for n, _ in _ranked(campaign, history)]
 
-    def add(name: str) -> None:
-        if name and _is_proper(name) and _key(name) not in {_key(x) for x in out}:
-            out.append(name.strip())
+
+def _ranked(campaign: dict, history: list[dict]) -> list[tuple[str, bool]]:
+    """(name, trusted): a name from the scene or the map is trusted (the app put it there); one from free
+    text is not (a one-word name must then pass the page-count rule even if a chapter has that title)."""
+    out: list[tuple[str, bool]] = []
+    seen: set[str] = set()
+
+    def add(name: str, trusted: bool) -> None:
+        if name and _is_proper(name) and _key(name) not in seen:
+            seen.add(_key(name))
+            out.append((name.strip(), trusted))
 
     here = scene.parse(campaign.get("atlas") or "")["scene"]
     loc = (here.get("location") or "").strip()
     for part in [loc] + re.split(r"\s*[,;:–—]\s*|\s+-\s+", loc):
-        add(part)
+        add(part, True)
     layout = campaign.get("layout")
     if layout and not maps.is_empty(layout):
         hero = maps.hero(layout, (campaign.get("character") or {}).get("name", ""))
         area = maps.area_at(layout, hero["x"], hero["y"]) if hero else None
         if area:
-            add((area.get("name") or "").strip())
-    for n in _names_in(campaign.get("setting") or "")[:MAX_SETTING_NAMES]:
-        add(n)
+            add((area.get("name") or "").strip(), True)
     latest = next((m["content"] for m in reversed(history) if m["role"] == "player"), "")
     for n in _names_in(latest):
-        add(n)
+        add(n, False)
+    for n in _names_in(campaign.get("setting") or "")[:MAX_SETTING_NAMES]:
+        add(n, False)
     return out[:MAX_CANDIDATES]
 
 
@@ -129,8 +160,10 @@ def _phrase(name: str) -> str:
 
 
 def _cover(conn: sqlite3.Connection, books: list[sqlite3.Row], chapters: dict[int, list[sqlite3.Row]],
-           name: str) -> dict | None:
-    """{book, path, chapter (index or None), pages} for the best setting book covering `name`, else None."""
+           name: str, trusted: bool = True) -> dict | None:
+    """{book, path, chapter (index or None), pages} for the best setting book covering `name`, else None.
+    A chapter with the name's title covers it at once, unless the name is a single word that did not come from
+    the scene or the map (`trusted`): "History" or "Magic" in a player's message must pass the page rule too."""
     want = _norm_title(name)
     best: dict | None = None
     single = len(_words(name)) == 1
@@ -138,16 +171,21 @@ def _cover(conn: sqlite3.Connection, books: list[sqlite3.Row], chapters: dict[in
     mid = re.compile(r"(?<=[a-z,;]) " + re.escape(name) + r"(?![\w])")
     for b in books:
         ch = next((c for c in chapters.get(b["id"], []) if _norm_title(c["title"]) == want), None)
-        if ch is not None:
+        if ch is not None and (trusted or not single):
             return {"book": b["title"], "path": b["rel_path"], "chapter": ch["idx"], "pages": 0}
+        pages = 0
         try:
-            rows = conn.execute(
-                "SELECT text FROM pages_fts WHERE pages_fts MATCH ? AND rowid >= ? AND rowid <= ? LIMIT 400",
-                (_phrase(name), library._rowid(b["id"], 1), library._rowid(b["id"], b["pages"] or 1))).fetchall()
+            cur = conn.execute(
+                "SELECT text FROM pages_fts WHERE pages_fts MATCH ? AND rowid >= ? AND rowid <= ? LIMIT %d" % MAX_FTS_ROWS,
+                (_phrase(name), library._rowid(b["id"], 1), library._rowid(b["id"], b["pages"] or 1)))
+            for r in cur:            # one row at a time, and stop as soon as the book has covered the name
+                t = " ".join(r["text"].split())
+                if pattern.search(t) and (not single or mid.search(t)):
+                    pages += 1
+                    if pages >= PAGES_NEEDED:
+                        break
         except sqlite3.OperationalError:
             continue
-        flat = [" ".join(r["text"].split()) for r in rows]
-        pages = sum(1 for t in flat if pattern.search(t) and (not single or mid.search(t)))
         if pages >= PAGES_NEEDED and (best is None or pages > best["pages"]):
             best = {"book": b["title"], "path": b["rel_path"], "chapter": None, "pages": pages}
     return best
@@ -175,15 +213,27 @@ def lore_block(campaign: dict, history: list[dict], settings: dict | None = None
     already gave this turn: a place it mentions is skipped."""
     if not lk.library_allowed(settings) or not library.index_path().exists():
         return None
-    names = candidates(campaign, history)
-    if not names:
+    ranked = _ranked(campaign, history)
+    if not ranked:
         return None
-    covered_l = covered.lower()
+    try:
+        return _lore_block(ranked, settings, covered)
+    except sqlite3.Error:        # the index is busy (it is being rebuilt): no lore this turn, the turn goes on
+        log.warning("Library index unavailable for setting lore", exc_info=True)
+        return None
+
+
+def _already_in(name: str, covered: str) -> bool:
+    """Is the place named in the adventure passages the DM already got this turn (whole words only)?"""
+    return bool(covered) and re.search(r"(?<![\w'’])" + re.escape(name) + r"(?![\w'’])", covered, re.I) is not None
+
+
+def _lore_block(ranked: list[tuple[str, bool]], settings: dict | None, covered: str) -> dict | None:
     parts: list[str] = []
     used: list[dict] = []
     seen_pages: set[tuple[str, int]] = set()
     budget = LORE_TOKENS
-    with library._connect() as conn:
+    with lk._connect() as conn:
         books = conn.execute("SELECT * FROM books WHERE status='indexed' AND kind='setting' "
                              "ORDER BY rel_path").fetchall()
         if not books:
@@ -193,13 +243,13 @@ def lore_block(campaign: dict, history: list[dict], settings: dict | None = None
                               % ",".join(str(b["id"]) for b in books)).fetchall():
             chapters.setdefault(c["book_id"], []).append(c)
         done: list[str] = []
-        for name in names:
+        for name, trusted in ranked:
             if len(used) >= MAX_LORE or budget < 60:
                 break
             k = _key(name)
-            if any(k in d for d in done) or (covered_l and name.lower() in covered_l):
+            if any(k in d for d in done) or _already_in(name, covered):
                 continue
-            hit = _cover(conn, books, chapters, name)
+            hit = _cover(conn, books, chapters, name, trusted)
             if hit is None:
                 continue
             found = lk.find_passages(hit["path"], [name], chapter=hit["chapter"], max_passages=1,
@@ -221,7 +271,7 @@ def lore_block(campaign: dict, history: list[dict], settings: dict | None = None
 def add_to(block: dict | None, campaign: dict, history: list[dict], settings: dict | None = None) -> dict | None:
     """The turn block with this turn's lore added (under a "lore" key, titles and pages only), or the lore
     alone when the campaign follows no library adventure."""
-    lore = lore_block(campaign, history, settings, block["text"] if block else "")
+    lore = lore_block(campaign, history, settings, (block or {}).get("passages", ""))
     if lore is None:
         return block
     if block is None:

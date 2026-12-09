@@ -9,7 +9,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, library, library_lookup as lk, main, ollama, prompts, setting_lore
+from app import campaign_library, db, library, library_lookup as lk, main, ollama, prompts, setting_lore
 from tests.test_library_campaign import adventure_pdf
 
 from tests.test_library_index import make_pdf
@@ -253,9 +253,110 @@ def test_library_lore_context_meter_counts_it_under_library_passages(client, dm)
 
 
 def test_library_lore_status_lists_titles_and_pages_never_text(client, dm):
+    script, sent = dm
     c = new_campaign(client)
     set_scene(c["id"], "Saltreach Fen")
+    assert "lore" not in client.get(f"/api/campaigns/{c['id']}/adventure").json()    # nothing recorded before a turn
+    script.append("Reeds hiss.")
+    play(client, c["id"], "I look around")
     out = client.get(f"/api/campaigns/{c['id']}/adventure").json()
     assert out["active"] is False and out["lore"]
     assert all(set(u) == {"book", "title", "page"} for u in out["lore"])
     assert "heron" not in json.dumps(out)
+
+
+# --- review fixes: rules words, candidate order, what counts as covered, what the Campaign tab shows ------------------
+
+def realm_book(tmp_path):
+    """A setting book whose chapters are named like rules words (History, Religion, Magic) and three real places."""
+    db.init(tmp_path / "app.sqlite3")
+    root = tmp_path / "books"
+    (root / "settings").mkdir(parents=True)
+    pages = [para("The realm is old."), para("History. Long ago the kings of the coast fell."),
+             para("Religion. The gods of the tide are many."), para("Magic is rare and feared."),
+             para("Saltreach Fen is a drowned bog."), para("Vorlake is a lake of pelicans."),
+             para("Brindlemarch is a market town of bells.")]
+    pages += [para(f"Travellers say the bells of Brindlemarch ring at noon, and Vorlake is far ({i}).") for i in range(3)]
+    (root / "settings" / "realm.pdf").write_bytes(make_pdf(pages, [("History", 1), ("Religion", 2), ("Magic", 3), ("Saltreach Fen", 4),
+                                                                     ("Vorlake", 5), ("Brindlemarch", 6)]))
+    db.update_settings({"library_path": str(root), "auto_checks": False})
+    library.index_library(root)
+    return root
+
+
+def bare(setting="", **extra):
+    return {"id": 1, "atlas": "", "setting": setting, "layout": None, "character": {}, **extra}
+
+
+def said(text):
+    return [{"role": "player", "content": text, "data": {}}]
+
+
+def test_library_lore_rules_words_that_title_a_chapter_pull_no_lore(tmp_path):
+    realm_book(tmp_path)
+    try:
+        for msg in ("I make a History check on the statue", "Religion check: what do I know about this altar?",
+                    "Magic Missile at the goblin", "Could you look at the Magic of the place? Let's go on",
+                    "I roll Arcana and then Nature, and ask about the Gods and Factions"):
+            assert setting_lore.lore_block(bare(), said(msg)) is None, msg
+        # a place on the scene is trusted: its chapter covers it at once
+        set_scene_atlas = bare(atlas="Scene: Vorlake\nDescription: Dim.\nPresent: \nExits: none")
+        assert setting_lore.lore_block(set_scene_atlas, said("I look around"))["used"][0]["page"] == 6
+    finally:
+        library.reset_index()
+        db.update_settings({"library_path": ""})
+
+
+def test_library_lore_the_players_place_outranks_the_setting_text_and_and_does_not_join_names(tmp_path):
+    realm_book(tmp_path)
+    try:
+        campaign = bare("A coastal land between Saltreach Fen and Vorlake.")
+        names = setting_lore.candidates(campaign, said("We ride on to Brindlemarch"))
+        assert names[0] == "Brindlemarch" and names.index("Saltreach Fen") > 0
+        assert "Saltreach Fen and Vorlake" not in names and {"Saltreach Fen", "Vorlake"} <= set(names)
+        text = setting_lore.lore_block(campaign, said("We ride on to Brindlemarch"))["text"]
+        assert text.split("\n[", 1)[1].startswith("Brindlemarch")     # Brindlemarch first, not the setting text's names
+        assert setting_lore.candidates(bare(), said("Could we go? Let's look at it.")) == []
+    finally:
+        library.reset_index()
+        db.update_settings({"library_path": ""})
+
+
+def test_library_lore_already_covered_means_in_the_adventure_passages_with_whole_words(tmp_path):
+    realm_book(tmp_path)
+    try:
+        campaign, msg = bare(), said("We reach Vorlake at dusk")
+        outline_only = {"text": 'Chapters: [3] Vorlake; [4] The Mill', "used": [], "state": "ok", "passages": ""}
+        assert setting_lore.add_to(outline_only, campaign, msg)["lore"]               # a chapter title alone doesn't cover it
+        in_passage = {**outline_only, "passages": "The ferrymen of Vorlake sing at dusk."}
+        assert "lore" not in setting_lore.add_to(in_passage, campaign, msg)           # the passage names it: skipped
+        longer = {**outline_only, "passages": "Vorlakes and Vorlakean pelicans."}
+        assert setting_lore.add_to(longer, campaign, msg)["lore"]                     # a longer word is not the place
+    finally:
+        library.reset_index()
+        db.update_settings({"library_path": ""})
+
+
+def test_library_lore_campaign_tab_shows_what_the_dm_got_not_a_fresh_guess(client, dm, monkeypatch):
+    script, sent = dm
+    c = new_campaign(client)
+    set_scene(c["id"], "Vorlake")
+    script.append("Pelicans watch.")
+    play(client, c["id"], "I look around")
+    recorded = client.get(f"/api/campaigns/{c['id']}/adventure").json()["lore"]
+    assert recorded and all(set(u) == {"book", "title", "page"} for u in recorded)
+
+    def boom(*a, **k):
+        raise AssertionError("the Campaign tab must not recompute the turn block")
+
+    monkeypatch.setattr(campaign_library, "turn_block", boom)
+    set_scene(c["id"], "Saltreach Fen")                      # the scene moved on, the DM's last turn did not
+    assert client.get(f"/api/campaigns/{c['id']}/adventure").json()["lore"] == recorded
+    monkeypatch.undo()
+    script.append("Quiet.")
+    play(client, c["id"], "I look around again")             # a turn that gets lore again records the new place
+    assert client.get(f"/api/campaigns/{c['id']}/adventure").json()["lore"] != recorded
+    script.append("Nothing.")
+    set_scene(c["id"], "The Tavern, common room")
+    play(client, c["id"], "I wait")
+    assert "lore" not in client.get(f"/api/campaigns/{c['id']}/adventure").json()    # no lore this turn: nothing shown

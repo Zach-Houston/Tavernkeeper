@@ -26,9 +26,12 @@ the short excerpt: it is the user's own book on the user's own machine, and it i
 
 from __future__ import annotations
 
+import functools
 import json
+import logging
 import re
 import sqlite3
+import time
 from functools import lru_cache
 
 from fastapi import APIRouter, Query
@@ -37,6 +40,7 @@ from . import db, library, library_lookup as lk, progression, rules
 from .content import SRD_DIR
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 KINDS = ("race", "subclass", "spell", "feat")
 EXCERPT_WORDS = 30
@@ -46,7 +50,7 @@ TURN_WORDS = 140
 TURN_TOKENS = 450
 
 _CLASS_RE = re.compile(r"\b(" + "|".join(progression.CLASS_IDS) + r")s?\b", re.I)
-_RACE_SEC = re.compile(r"\b(races?|species|lineages?|heritages?|ancestr(?:y|ies)|origins?|peoples?)\b", re.I)
+_RACE_SEC = re.compile(r"\b(races?|species|lineages?|heritages?|ancestr(?:y|ies))\b", re.I)
 _SUB_SEC = re.compile(r"\b(sub-?class(?:es)?|archetypes?|paths?|colleges?|domains?|circles?|oaths?|patrons?|"
                       r"traditions?|schools?|orders?|conclaves?|ways?)\b", re.I)
 _SPELL_SEC = re.compile(r"\b(spells?|cantrips?)\b", re.I)
@@ -67,7 +71,7 @@ _STOP = {
     "optional rules", "character options", "classes", "class", "hit points", "proficiencies", "starting equipment",
     "multiclassing", "description", "names", "personality", "using this book", "how to use this book", "summary",
     "lineages", "origins", "heritages", "ancestries", "paths", "domains", "circles", "oaths", "patrons", "colleges",
-    "traditions", "spellcasting", "sample", "ability score increase", "age", "size", "speed", "languages",
+    "traditions", "spellcasting", "subraces", "sub-races", "subclass", "sample", "ability score increase", "age", "size", "speed", "languages",
 }
 _ABILITY_LINE = re.compile(r"^\s*ability score increase", re.I)
 _PREREQ_LINE = re.compile(r"^\s*prerequisites?\b", re.I)
@@ -300,11 +304,13 @@ def extract_options(conn: sqlite3.Connection, book_id: int, doc, pages: int,
             spell_sections += 1
             _scan_spells(book, found, first, last)
         classes = _classes_in(title)
-        if _SUB_SEC.search(title) or len(classes) == 1:
+        by_title = bool(_SUB_SEC.search(title))
+        if not by_title and (_SPELL_SEC.search(title) or _FEAT_SEC.search(title) or _RACE_SEC.search(title)):
+            continue        # "Wizard Spells", "Fighter Feats": a list for the class, not its subclasses
+        if by_title or len(classes) == 1:
             cls = _class_of(nodes, node)
             if not cls:
                 continue
-            by_title = bool(_SUB_SEC.search(title))
             if not _from_children(book, found, "subclass", nodes, node, cls, need_name=not by_title):
                 _scan_heads(book, found, "subclass", first, last, cls)
     if not spell_sections:        # no spell section to go by: the heading-plus-level-line shape is strict enough
@@ -312,6 +318,41 @@ def extract_options(conn: sqlite3.Connection, book_id: int, doc, pages: int,
     conn.executemany("INSERT OR IGNORE INTO options (book_id, kind, name, class_name, level, page, excerpt) "
                      "VALUES (?,?,?,?,?,?,?)", list(found.rows.values()))
     return len(found.rows)
+
+
+# --- reading the index without ever hanging a turn -------------------------------------------------------------
+
+BUSY_PAUSE = 10.0           # seconds the library is treated as busy after a read failed (the index is being rebuilt)
+_busy_until = 0.0
+
+
+def reset_busy() -> None:
+    global _busy_until
+    _busy_until = 0.0
+
+
+def _quiet(default):
+    """Reads of the index (short wait, `library_lookup._connect`) that never raise: when the index is busy or
+    broken the answer is `default` (called for a fresh value), and further reads in the next few seconds answer
+    at once instead of waiting again. A turn or a level-up carries on without guidebook options."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def inner(*a, **k):
+            global _busy_until
+            if time.monotonic() < _busy_until:
+                return default()
+            try:
+                return fn(*a, **k)
+            except sqlite3.Error:
+                _busy_until = time.monotonic() + BUSY_PAUSE
+                log.warning("Library index unavailable for guidebook options", exc_info=True)
+                return default()
+        return inner
+    return wrap
+
+
+def _off() -> dict:
+    return {"enabled": False, "reason": "", "sources": [], "options": []}
 
 
 # --- listing ---------------------------------------------------------------------------------------------------
@@ -354,18 +395,19 @@ def _row(r: sqlite3.Row, tags: dict[int, dict]) -> dict:
             "dm_adjudicates": True, "summary": r["excerpt"] or ""}
 
 
+@_quiet(_off)
 def list_options(kind: str | None = None, cls: str | None = None, level: int | None = None,
                  max_level: int | None = None, settings: dict | None = None) -> dict:
     """{"enabled", "reason", "sources": [{book_id, title, initials, counts}], "options": [...]}. Empty (and
     not enabled) with no library, no guidebook options, or while lookup is off for this machine. Options
     are only listed when `kind` is given."""
-    off = {"enabled": False, "reason": "", "sources": [], "options": []}
+    off = _off()
     if not _index_ready():
         return off
     allowed = lk.library_allowed(settings)
     if not allowed:
         return {**off, "reason": allowed.reason}
-    with library._connect() as conn:
+    with lk._connect() as conn:
         books = _guidebooks(conn)
         tags = {b["book_id"]: b for b in books}
         counts = {(r["book_id"], r["kind"]): r["n"] for r in conn.execute(
@@ -387,11 +429,12 @@ def list_options(kind: str | None = None, cls: str | None = None, level: int | N
     return {"enabled": bool(sources), "reason": "", "sources": sources, "options": out}
 
 
+@_quiet(lambda: None)
 def get_option(option_id: int, kind: str | None = None, settings: dict | None = None) -> dict | None:
     """One option by id (None when it's gone, of another kind, or lookup is off)."""
     if not _index_ready() or not lk.library_allowed(settings):
         return None
-    with library._connect() as conn:
+    with lk._connect() as conn:
         r = conn.execute("SELECT * FROM options WHERE id=?", (option_id,)).fetchone()
         if r is None or (kind and r["kind"] != kind):
             return None
@@ -399,11 +442,12 @@ def get_option(option_id: int, kind: str | None = None, settings: dict | None = 
         return _row(r, tags) if r["book_id"] in tags else None
 
 
+@_quiet(lambda: False)
 def available(settings: dict | None = None) -> bool:
     """True when guidebook options may be offered right now."""
     if not _index_ready() or not lk.library_allowed(settings):
         return False
-    with library._connect() as conn:
+    with lk._connect() as conn:
         return conn.execute("SELECT 1 FROM options o JOIN books b ON b.id=o.book_id "
                             "WHERE b.status='indexed' AND b.kind='guidebook' LIMIT 1").fetchone() is not None
 
@@ -418,6 +462,7 @@ def sheet_entry(opt: dict) -> dict:
 _spell_cache: dict = {"key": None, "map": {}}
 
 
+@_quiet(dict)
 def spell_map() -> dict[str, dict]:
     """The library spells shaped like SRD spell entries, by spell key (cached until the index changes)."""
     if not _index_ready():
@@ -430,7 +475,7 @@ def spell_map() -> dict[str, dict]:
     key = (str(p), st.st_mtime_ns, st.st_size)
     if _spell_cache["key"] != key:
         out: dict[str, dict] = {}
-        with library._connect() as conn:
+        with lk._connect() as conn:
             tags = {b["book_id"]: b for b in _guidebooks(conn)}
             for r in conn.execute("SELECT * FROM options WHERE kind='spell' AND level IS NOT NULL ORDER BY id"):
                 if r["book_id"] not in tags:
@@ -448,7 +493,7 @@ def spell_map() -> dict[str, dict]:
 # --- the DM's per-turn passage ---------------------------------------------------------------------------------
 
 def _book_ref(opt: dict) -> int | str | None:
-    with library._connect() as conn:
+    with lk._connect() as conn:
         r = conn.execute("SELECT id FROM books WHERE id=? AND title=? AND status='indexed'",
                          (opt.get("book_id"), opt.get("book"))).fetchone()
         if r is None:
@@ -456,16 +501,32 @@ def _book_ref(opt: dict) -> int | str | None:
     return r["id"] if r else None
 
 
+def _named_in(name: str, latest: str) -> bool:
+    """Does the player's message name this option? Case-sensitive, as written on the sheet, for a one-word name
+    (a feat called "Alert" is not the word "alert"); a name of several words matches in any case."""
+    flags = 0 if len(name.split()) == 1 else re.I
+    return re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", latest, flags) is not None
+
+
 def turn_text(campaign: dict, history: list[dict], settings: dict | None = None) -> str:
     """The block for this turn: one capped passage for each (at most two) of the hero's library options
-    the player's latest message names, or a library spell they cast. '' when there is none, no library, or
-    lookup is off. It goes in the newest message only, never in the stable prompt."""
+    the player's latest message names, or a library spell they cast. '' when there is none, no library, the
+    index is busy, or lookup is off. It goes in the newest message only, never in the stable prompt."""
     options = (campaign.get("character") or {}).get("library_options") or []
     if not options or not _index_ready() or not lk.library_allowed(settings):
         return ""
     latest = next((m["content"] for m in reversed(history) if m["role"] == "player"), "")
-    named = [o for o in options if o.get("name") and re.search(
-        r"(?<!\w)" + re.escape(o["name"]) + r"(?!\w)", latest, re.I)][:TURN_OPTIONS]
+    named = [o for o in options if o.get("name") and _named_in(o["name"], latest)][:TURN_OPTIONS]
+    if not named or time.monotonic() < _busy_until:
+        return ""
+    try:
+        return _turn_text(named, settings)
+    except sqlite3.Error:        # the index is busy: no passage this turn, the turn goes on
+        log.warning("Library index unavailable for a guidebook passage", exc_info=True)
+        return ""
+
+
+def _turn_text(named: list[dict], settings: dict | None) -> str:
     lines: list[str] = []
     for o in named:
         ref = _book_ref(o)

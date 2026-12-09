@@ -179,6 +179,8 @@ export interface LevelUpSpec {
   roll?: string;
   /** pending levels: the average already applied */
   applied?: number | null;
+  /** a choice only the SRD subclass has: hidden when a guidebook subclass is picked */
+  srd_subclass?: boolean;
 }
 
 export interface LevelUpSlot { level: number; max: number; pact: boolean }
@@ -190,7 +192,7 @@ export interface LevelUpPlan {
   class: string;
   hp: LevelUpSpec;
   proficiency_bonus: { before: number; after: number };
-  features: { added: string[]; replaced: { old: string; new: string }[]; removed: string[] };
+  features: { added: string[]; replaced: { old: string; new: string }[]; removed: string[]; /** lines only the SRD subclass brings */ srd_subclass?: string[] };
   slots: { before: LevelUpSlot[]; after: LevelUpSlot[] };
   resources: { before: LevelUpResource[]; after: LevelUpResource[] };
   choices: Record<string, LevelUpSpec>;
@@ -510,6 +512,8 @@ export interface SrdClass {
   expertise?: number;
   spellcasting?: { ability: string; cantrips: number; known?: number; prepared?: boolean; spellbook?: number; slots: number; list: string; always?: string[] };
   primary: string[];
+  /** the level at which the class picks its subclass (1 for cleric, sorcerer and warlock) */
+  subclass_level?: number;
 }
 
 export interface SrdSpell {
