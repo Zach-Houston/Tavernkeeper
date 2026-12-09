@@ -3,6 +3,7 @@ import type {
   Campaign,
   CampaignSummary,
   Layout,
+  LibraryStatus,
   Character,
   ContextReport,
   GenerateEvent,
@@ -37,6 +38,12 @@ export const api = {
   status: () => request<Status>("/status"),
   saveSettings: (s: Partial<Settings>) =>
     request<Settings>("/settings", { method: "PUT", body: JSON.stringify(s) }),
+  library: () => request<LibraryStatus>("/library"),
+  setLibraryPath: (path: string) =>
+    request<LibraryStatus>("/library", { method: "PUT", body: JSON.stringify({ path }) }),
+  indexLibrary: (opts: { reindex?: boolean; book?: string } = {}) =>
+    request<{ started: boolean; already_running: boolean }>("/library/index", { method: "POST", body: JSON.stringify(opts) }),
+  stopLibrary: () => request<{ stopping: boolean }>("/library/stop", { method: "POST" }),
   templates: () => request<Template[]>("/templates"),
   campaigns: () => request<CampaignSummary[]>("/campaigns"),
   campaign: (id: number) => request<Campaign>(`/campaigns/${id}`),

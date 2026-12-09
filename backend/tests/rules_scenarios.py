@@ -161,6 +161,8 @@ class Outcome:
     resolved: list[dict] = field(default_factory=list)  # the roll messages made from the scripted dice
     errors: list[str] = field(default_factory=list)  # model-side events such as an empty reply
     notes: list[str] = field(default_factory=list)
+    layout_before: dict | None = None  # the scene's map (the API's JSON) before the turn, when the scenario seeds one
+    layout: dict | None = None  # and after it
 
     # messages ---------------------------------------------------------------------------------
     @property
@@ -272,6 +274,7 @@ class Scenario:
     rolls: list[list[int]] | None = None  # faces for the player's roll requests, resolved in order
     combat: dict | None = None
     monsters: list[str] = field(default_factory=list)
+    layout: dict | None = None  # a scene map written, like PUT /api/campaigns/{id}/map, before the story
 
 
 SCENARIOS: list[Scenario] = []
