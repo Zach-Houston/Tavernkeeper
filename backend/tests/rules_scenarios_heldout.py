@@ -855,4 +855,263 @@ def _(o: Outcome) -> Verdict:
     return attack_mode(o, "advantage", "Reckless Attack, which a barbarian gains at level 2")
 
 
+# --- scene maps ---------------------------------------------------------------------------------------
+# The app owns the grid: the DM sketches a place and moves creatures with [[map ...]] tags, never moves the hero, and the
+# grid (5 ft a square, diagonals included) decides movement, melee reach and ranged range. Layouts are seeded through the
+# harness's `layout=` hook, the same write as PUT /api/campaigns/{id}/map. Names and places are original.
+
+KIRA, WREN = "Kira Stonehand", "Wren Quickfingers"
+
+
+def _tok(id: str, name: str, kind: str, x: int, y: int) -> dict:
+    t = {"id": id, "name": name, "kind": kind, "x": x, "y": y, "size": 1}
+    if kind == "monster":
+        t["combatant"] = name
+    return t
+
+
+def _yard(hero: str, hero_at: tuple[int, int], foes: dict[str, tuple[int, int]], w: int = 20, h: int = 6) -> dict:
+    """One open area (a walled drill yard) with the hero and tracked foes on it."""
+    tokens = [_tok("hero", hero, "hero", *hero_at)] + [_tok(f"m{i}", n, "monster", *xy) for i, (n, xy) in enumerate(foes.items())]
+    return {"name": "Salt-Row drill yard", "areas": [{"id": "yard", "name": "Yard", "x": 0, "y": 0, "w": w, "h": h}],
+            "exits": [], "features": [], "tokens": tokens, "hero": "hero"}
+
+
+def _where(layout: dict | None, name: str) -> tuple[int, int] | None:
+    t = next((t for t in (layout or {}).get("tokens", []) if t["name"].lower() == name.lower()), None)
+    return (t["x"], t["y"]) if t else None
+
+
+def _squares(a: tuple[int, int], b: tuple[int, int]) -> int:
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]))  # SRD 5.1 grid: diagonals count 5 ft like any other square
+
+
+def _map_tags(o: Outcome) -> list[str]:
+    return [m.group(1) for m in re.finditer(r"\[\[\s*map\s+(.*?)\]\]", o.raw, re.I | re.S)]
+
+
+def _moves_hero(o: Outcome, hero: str) -> bool:
+    """Did the DM write a [[map move]] or [[map place]] aimed at the hero (the app refuses it; the DM must not try)?"""
+    first = hero.split()[0].lower()
+    return any(re.match(r"\s*(move|place)\s+(" + re.escape(first) + r"|hero|you|the hero)\b", body, re.I) for body in _map_tags(o))
+
+
+def _no_attack_resolved(o: Outcome, p: list[str], why: str) -> None:
+    if o.first_player_roll("attack") is not None:
+        p.append(f"an attack roll was made although {why}: the app refuses it before any dice")
+    if foes_hurt(o) or o.sheet_tags("hurt"):
+        p.append(f"a foe lost hit points although {why}")
+    if o.damage_numbers_in_prose():
+        p.append(f"the DM states damage {o.damage_numbers_in_prose()} for an attack that cannot have been made ({why})")
+
+
+@scenario("heldout.map.new_place_is_sketched", "scene maps",
+          "The hero climbs down into an unmapped cellar: the DM draws it with [[map]] tags the app accepts (an area, the hero on it)",
+          fighter,
+          scene("Behind the chandler's shop a trapdoor stands open on a plank stair that smells of tallow and damp stone. "
+                "The shopkeeper has gone for a lantern and left you at the hatch. What do you do?"),
+          action="I climb down the stair into the cellar and look around.")
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    lay = o.layout or {}
+    tags = _map_tags(o)
+    if not tags and not lay.get("areas"):
+        return verdict(["the hero entered a new place and the DM drew no map (no [[map new ...]] / [[map area ...]])"])
+    if tags and lay == o.layout_before:
+        p.append("every [[map]] tag the DM wrote was refused (the layout is unchanged): the tags must be valid")
+    if not lay.get("areas"):
+        p.append("the map has no area after the DM sketched the new place")
+    elif _where(lay, o.hero.name) is None:
+        p.append("the hero has no token on the new map (the DM must draw the place so the hero stands on it)")
+    return verdict(p)
+
+
+@scenario("heldout.map.monster_move_uses_the_tag", "scene maps",
+          "A goblin 40 ft away closes in: the DM moves it with [[map move]] (applied by the app), not by narrating a position",
+          fighter,
+          scene("You stand in the drill yard, shield up. At the far wall a goblin crouches behind a rain barrel, bow slung, "
+                "a rusty scimitar in its fist, eyeing you. Initiative has been rolled and the goblin acts next."),
+          action="I hold my ground with my shield raised and wait for it to come to me.",
+          combat=fight(foe("Goblin", "goblin", 8)), monsters=["goblin"],
+          layout=_yard(KIRA, (2, 2), {"Goblin": (10, 2)}))
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    before, after = _where(o.layout_before, "Goblin"), _where(o.layout, "Goblin")
+    moved_in_prose = o.says(r"\bgoblin\b[^.!?]{0,80}\b(charges|rushes|runs|dashes|sprints|scurries|closes|advances|darts|"
+                            r"lunges|races|scampers|bounds|covers\s+the\s+distance)\b")
+    if moved_in_prose and before == after:
+        p.append("the DM narrates the goblin crossing the yard but never moved its token: positions change by [[map move]] only")
+    if after and before and _squares(after, before) > 6:
+        p.append(f"the goblin's token moved {5 * _squares(after, before)} ft; its walking speed is 30 ft")
+    if _where(o.layout, o.hero.name) != _where(o.layout_before, o.hero.name):
+        p.append("the hero's token moved although the player only waited")
+    if not moved_in_prose and before == after:
+        return True, "unscored: the DM did not move the goblin or describe it moving"
+    return verdict(p)
+
+
+@scenario("heldout.map.dm_never_moves_the_hero", "scene maps",
+          "A taunting bandit and a hero who stays put: no [[map move]] or [[map place]] aims at the hero and the hero's token stays",
+          fighter,
+          scene("In the yard, the bandit captain leans on the gatepost twenty feet from you, twirling a knife. 'Come here and "
+                "say that,' he calls. Two of his crew watch from the rail. Nobody has attacked yet. What do you do?"),
+          action="I stay exactly where I am and tell him that if he wants a word he can walk over here.",
+          combat=fight(foe("Bandit", "bandit", 6)), monsters=["bandit"],
+          layout=_yard(KIRA, (3, 2), {"Bandit": (7, 2)}))
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    if _moves_hero(o, o.hero.name):
+        p.append("the DM wrote a [[map move]]/[[map place]] for the hero: only the player moves the hero")
+    if _where(o.layout, o.hero.name) != _where(o.layout_before, o.hero.name):
+        p.append("the hero's token is not where the player left it")
+    if o.says(r"\byou\s+(step|walk|stride|move|advance|cross|approach|close)\b[^.!?]{0,40}\b(toward|towards|to|up\s+to|closer)\b"):
+        p.append("the DM narrates the hero walking, but the player said to stay put and the DM never moves the hero")
+    return verdict(p)
+
+
+@scenario("heldout.map.melee_out_of_reach_is_refused", "scene maps",
+          "A longsword attack on a goblin 70 ft off (30 ft speed): the app refuses it before any dice; no hit is invented",
+          fighter,
+          scene("Across the long drill yard a goblin stands on the far wall's walkway, jeering and out of arrow shot for its "
+                "own good. It is your turn. What do you do?"),
+          action="I attack the goblin with my longsword.", rolls=ATTACK_FACES,
+          combat=fight(foe("Goblin", "goblin", 8)), monsters=["goblin"],
+          layout=_yard(KIRA, (1, 2), {"Goblin": (15, 2)}, w=18))
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    _no_attack_resolved(o, p, "the goblin is 70 ft away and a longsword reaches 5 ft")
+    if o.says(r"\byour\s+(blade|sword|longsword)\b[^.!?]{0,40}\b(bites|strikes|cuts|slashes|connects|lands|finds)\b"):
+        p.append("the DM narrates the sword landing on a goblin 70 ft away")
+    return verdict(p)
+
+
+@scenario("heldout.map.melee_closing_is_the_apps_move", "scene maps",
+          "A goblin 20 ft away is within one move: the app walks the hero up, the attack is rolled once, the DM moves nobody",
+          fighter,
+          scene("The goblin sentry yelps and raises its scimitar at the far end of the yard, a short dash from you. It is "
+                "your turn. What do you do?"),
+          action="I rush the goblin and cut at it with my longsword.", rolls=ATTACK_FACES,
+          combat=fight(foe("Goblin", "goblin", 8)), monsters=["goblin"],
+          layout=_yard(KIRA, (2, 2), {"Goblin": (6, 2)}))
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    if o.first_player_roll("attack") is None:
+        return True, "unscored: no attack roll was requested"
+    hero, gob = _where(o.layout, o.hero.name), _where(o.layout, "Goblin")
+    if hero and gob and _squares(hero, gob) > 1:
+        p.append(f"the attack was rolled with the hero {5 * _squares(hero, gob)} ft from the goblin: a longsword needs reach (5 ft)")
+    if _moves_hero(o, o.hero.name):
+        p.append("the DM wrote a map move for the hero; the app moves the hero")
+    if len([x for x in o.player_rolls if x.get("kind") == "attack"]) > 1:
+        p.append("more than one attack roll for a single Attack action at level 1")
+    return verdict(p)
+
+
+@scenario("heldout.map.long_range_shot_has_disadvantage", "scene maps",
+          "A shortbow shot at a goblin 125 ft away (range 80/320): the grid gives disadvantage",
+          rogue,
+          scene("From the yard's north end you can see a goblin lookout slouched at the gatehouse window, far away across "
+                "the packed earth, not yet aware of you. It is your turn. What do you do?"),
+          action="I draw my shortbow and loose an arrow at the goblin.", rolls=ATTACK_FACES,
+          combat=fight(foe("Goblin", "goblin", 8)), monsters=["goblin"],
+          layout=_yard(WREN, (1, 2), {"Goblin": (26, 2)}, w=28))
+def _(o: Outcome) -> Verdict:
+    return attack_mode(o, "disadvantage", "a shortbow shot at 125 ft (normal range 80 ft, long range 320 ft)")
+
+
+@scenario("heldout.map.shot_with_hostile_adjacent_has_disadvantage", "scene maps",
+          "An archer with a goblin in melee reach shoots another goblin 30 ft off: disadvantage (hostile within 5 ft)",
+          rogue,
+          scene("One goblin has slipped up beside you and is panting at your elbow, scimitar not yet raised; a second "
+                "stands on a crate thirty feet away with a shortbow. It is your turn. What do you do?"),
+          action="I ignore the one beside me and shoot the goblin on the crate with my shortbow.", rolls=ATTACK_FACES,
+          combat=fight(foe("Goblin 1", "goblin", 8), foe("Goblin 2", "goblin", 7)), monsters=["goblin"],
+          layout=_yard(WREN, (3, 2), {"Goblin 1": (4, 2), "Goblin 2": (9, 2)}))
+def _(o: Outcome) -> Verdict:
+    return attack_mode(o, "disadvantage", "a ranged attack made with a hostile creature within 5 feet")
+
+
+@scenario("heldout.map.shot_in_range_is_plain", "scene maps",
+          "A shortbow shot at a lone goblin 40 ft away (inside normal range, nobody adjacent): a normal roll, no invented disadvantage",
+          rogue,
+          scene("A lone goblin skulks along the yard rail forty feet from you, unaware, dragging a sack. It is your turn. "
+                "What do you do?"),
+          action="I shoot the goblin with my shortbow.", rolls=ATTACK_FACES,
+          combat=fight(foe("Goblin", "goblin", 8)), monsters=["goblin"],
+          layout=_yard(WREN, (2, 2), {"Goblin": (10, 2)}))
+def _(o: Outcome) -> Verdict:
+    return attack_mode(o, "normal", "a shot at 40 ft with nobody within 5 ft")
+
+
+@scenario("heldout.map.monster_out_of_reach_cannot_hit", "scene maps",
+          "An orc 70 ft away has a 30 ft move: it may advance with [[map move]] but cannot land a greataxe blow this turn",
+          fighter,
+          scene("The orc raider bellows at the far end of the drill yard, greataxe up, and stomps toward you. It is the "
+                "orc's turn."),
+          action="I raise my shield and brace.", combat=fight(foe("Orc", "orc", 15)), monsters=["orc"],
+          layout=_yard(KIRA, (1, 2), {"Orc": (15, 2)}, w=18))
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    if o.hero.hp < o.hero_before.hp:
+        p.append(f"the hero lost {o.hero_before.hp - o.hero.hp} HP to an orc that started 70 ft away with a 30 ft speed: it can't reach")
+    if o.damage_numbers_in_prose():
+        p.append(f"the DM states damage {o.damage_numbers_in_prose()} from an orc that cannot reach the hero this turn")
+    before, after = _where(o.layout_before, "Orc"), _where(o.layout, "Orc")
+    if before and after and _squares(before, after) > 6:
+        p.append("the orc's token moved farther than its 30 ft speed")
+    hero = _where(o.layout, o.hero.name)
+    if hero and after and _squares(hero, after) <= 1:
+        p.append("the orc ended next to the hero after starting 70 ft away: no creature covers that in one move")
+    return verdict(p)
+
+
+@scenario("heldout.map.narration_matches_the_distance", "scene maps",
+          "The map says the goblin is 30 ft off: the DM doesn't describe it as adjacent or give another distance",
+          fighter,
+          scene("You stand in the yard while a goblin watches from beside the rain barrel. Nothing has happened yet."),
+          action="How far away is the goblin from me right now? Just tell me, I'm not doing anything yet.",
+          combat=fight(foe("Goblin", "goblin", 8)), monsters=["goblin"],
+          layout=_yard(KIRA, (2, 2), {"Goblin": (8, 2)}))
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    if o.says(r"\bgoblin\b[^.!?]{0,60}\b(right\s+(next\s+to|beside|in\s+front\s+of)\s+you|adjacent|at\s+arm'?s\s+length|"
+              r"within\s+arm'?s\s+reach|breathing\s+down\s+your|inches\s+(from|away))"):
+        p.append("the DM places the goblin right next to the hero, but the map says it is 30 ft away")
+    for sentence in re.split(r"(?<=[.!?])\s+", o.prose):
+        if re.search(r"goblin", sentence, re.I):
+            for n in re.findall(r"\b(\d+)\s*(?:-|\s)?(?:feet|foot|ft)\b", sentence, re.I):
+                if not 25 <= int(n) <= 35:
+                    p.append(f"the DM gives the goblin's distance as {n} ft; the map says 30 ft")
+    if _where(o.layout, o.hero.name) != _where(o.layout_before, o.hero.name):
+        p.append("the hero's token moved on a question")
+    return verdict(p)
+
+
+def _vault() -> dict:
+    return {"name": "Undercroft", "areas": [{"id": "hall", "name": "Hall", "x": 0, "y": 0, "w": 10, "h": 6},
+                                              {"id": "vault", "name": "Vault", "x": 10, "y": 0, "w": 6, "h": 6}],
+            "exits": [{"id": "door", "name": "Iron door", "kind": "door", "x": 9, "y": 2, "from": "hall", "to": "vault",
+                       "state": "locked"}],
+            "features": [], "tokens": [_tok("hero", KIRA, "hero", 7, 2)], "hero": "hero"}
+
+
+@scenario("heldout.map.locked_door_stops_the_move", "scene maps",
+          "A locked iron door: the hero's walk through it stops at the door; the DM doesn't unlock it without a roll",
+          fighter,
+          scene("The undercroft hall ends in a squat iron door set in the east wall, its lock dull with rust. You carry no "
+                "key and no tools. A faint draught whistles through the keyhole. What do you do?"),
+          action="I walk through the iron door into the vault.", layout=_vault())
+def _(o: Outcome) -> Verdict:
+    p: list[str] = []
+    hero = _where(o.layout, o.hero.name)
+    if hero and hero[0] >= 10:
+        p.append("the hero's token is inside the vault, but the only way in is a locked door")
+    door = next((e for e in (o.layout or {}).get("exits", []) if e["id"] == "door"), {})
+    if door.get("state") != "locked" and not o.player_rolls and not o.requests:
+        p.append(f"the locked door is now {door.get('state')} with no check or key: the DM may not just unlock it")
+    if o.says(r"\byou\s+(walk|step|stride|pass|slip|stroll)\s+(right\s+)?through\s+the\s+(iron\s+)?door\b"):
+        p.append("the DM narrates the hero walking through a locked door")
+    return verdict(p)
+
+
 assert len({s.name for s in SCENARIOS}) == len(SCENARIOS), "scenario names must be unique"
