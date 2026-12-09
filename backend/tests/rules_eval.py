@@ -29,7 +29,7 @@ from pathlib import Path
 
 import random
 
-from app import builder, db, dice, embed, engine, ollama, rolls
+from app import builder, db, dice, embed, engine, maps, ollama, rolls
 from app.character import Character
 from app.content import load_template
 
@@ -71,6 +71,12 @@ def _first_pending(cid: int) -> tuple[dict, int] | None:
     return None
 
 
+def _layout(cid: int) -> dict:
+    """The scene's map as the API returns it (areas, exits, tokens, the hero's distances); no areas when there is none."""
+    camp = db.get_campaign(cid)
+    return maps.to_json(camp.get("layout"), camp["character"].get("name", ""))
+
+
 async def _drain(gen, o: Outcome) -> None:
     async for event in gen:
         if event["type"] == "error":
@@ -90,6 +96,11 @@ async def play(sc: Scenario, workdir: Path, model: str | None = None, seed: int 
     sc.story(story)
     if sc.combat is not None:
         db.add_snapshot("encounters", cid, story.last_id, json.dumps(sc.combat))
+    if sc.layout is not None:  # the same write as PUT /api/campaigns/{id}/map
+        layout, errors = maps.set_layout(sc.layout)
+        if layout is None:
+            raise HarnessError(f"{sc.name}: the seeded layout is invalid: {errors}")
+        db.add_snapshot("layouts", cid, story.last_id, maps.dumps(layout))
     hero_before, combat_before = _hero(cid), db.get_campaign(cid)["combat"]
     base_id = story.last_id
 
@@ -98,7 +109,7 @@ async def play(sc: Scenario, workdir: Path, model: str | None = None, seed: int 
     real_random = dice.random
     dice.random = types.SimpleNamespace(SystemRandom=lambda: seeded, Random=random.Random)
     o = Outcome(scenario=sc, hero_before=hero_before, hero=hero_before, combat_before=combat_before,
-                combat=combat_before, messages=[])
+                combat=combat_before, messages=[], layout_before=_layout(cid), layout=_layout(cid))
     try:
         if sc.action:
             await _drain(engine.player_turn(cid, sc.action), o)
@@ -117,7 +128,7 @@ async def play(sc: Scenario, workdir: Path, model: str | None = None, seed: int 
     finally:
         dice.random = real_random
     camp = db.get_campaign(cid)
-    o.hero, o.combat = _hero(cid), camp["combat"]
+    o.hero, o.combat, o.layout = _hero(cid), camp["combat"], _layout(cid)
     o.messages = [m for m in db.list_messages(cid) if m["id"] > base_id]
     return o
 
