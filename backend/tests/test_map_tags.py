@@ -127,6 +127,38 @@ def test_map_exit_state_tags():
     assert same == new and notes == []
 
 
+def test_map_exit_state_verbs_never_cross_the_lock_wrongly():
+    layout = with_()
+    layout["tokens"] = layout["tokens"][:1]
+    opened, _ = apply("[[map open Kitchen door]]", layout)
+    same, notes = apply("[[map unlock Kitchen door]]", opened)  # not locked: nothing to unlock, no chip
+    assert tok_state(same, "kitchen-door") == "open" and notes == []
+    closed, _ = apply("[[map close Kitchen door]]", layout)
+    same, notes = apply("[[map unlock Kitchen door]]", closed)
+    assert tok_state(same, "kitchen-door") == "closed" and notes == []
+    locked, _ = apply("[[map lock Kitchen door]]", opened)  # an open door is closed and locked
+    assert tok_state(locked, "kitchen-door") == "locked"
+    same, notes = apply("[[map close Kitchen door]]", locked)  # closing never unlocks
+    assert tok_state(same, "kitchen-door") == "locked" and notes == []
+    same, notes = apply("[[map open Kitchen door]]", locked)  # opening needs the unlock first
+    assert tok_state(same, "kitchen-door") == "locked" and "unlock" in refused(notes)[0]["tell"]
+
+
+def test_map_speed_prefers_the_walk_figure_and_never_a_fly_or_swim_one(monkeypatch):
+    mons = {"a": {"speed": "swim 60 ft., 10 ft."}, "b": {"speed": "fly 60 ft., swim 30 ft."},
+            "c": {"speed": "walk 25 ft., fly 50 ft."}, "d": {"speed": "30 ft., climb 30 ft."}, "e": {"speed": "fly 30 ft. (hover)"}}
+    monkeypatch.setattr(maptags.content, "monsters", lambda: mons)
+    assert [maptags._speed(k) for k in "abcde"] == [10, 0, 25, 30, 0]
+    assert maptags._speed("nobody") == maptags.DEFAULT_SPEED
+
+
+def test_map_move_refuses_a_creature_with_no_walking_speed(monkeypatch):
+    layout, state = goblin_layout()
+    monkeypatch.setattr(maptags.content, "monsters", lambda: {"goblin": {"speed": "fly 40 ft."}})
+    new, notes = maptags.apply(layout, "[[map move Goblin to 6,7]]", ctx(state))
+    assert new is None and "no walking speed" in refused(notes)[0]["tell"]
+
+
 def tok_state(layout, exit_id):
     return next(e["state"] for e in layout["exits"] if e["id"] == exit_id)
 

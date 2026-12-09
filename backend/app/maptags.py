@@ -91,8 +91,15 @@ def _clean_name(text: str) -> str:
 
 def _speed(monster_id: str | None) -> int:
     m = content.monsters().get(monster_id or "")
-    found = re.search(r"(\d+)\s*ft", str(m.get("speed", ""))) if m else None
-    return int(found.group(1)) if found else DEFAULT_SPEED
+    if not m:
+        return DEFAULT_SPEED
+    figures = re.findall(r"(?:(\w+)\s+)?(\d+)\s*ft", str(m.get("speed", "")), re.IGNORECASE)
+    if not figures:
+        return DEFAULT_SPEED
+    for mode, feet in figures:  # the bare or "walk" figure; fly/swim/climb/burrow are not ground speed
+        if mode.lower() in ("", "walk"):
+            return int(feet)
+    return 0  # only other modes listed: it cannot walk
 
 
 def _size(monster_id: str | None) -> int:
@@ -289,6 +296,12 @@ class _Run:
             return self.refuse(verb, body, f"there is no exit called {body or '?'} (exits: {names}).")
         if e["state"] == want:
             return
+        if verb == "unlock" and e["state"] != "locked":
+            return  # nothing to unlock: an open or closed exit stays as it is
+        if verb in ("close", "shut") and e["state"] == "locked":
+            return  # already shut; closing never changes a lock
+        if verb == "open" and e["state"] == "locked":
+            return self.refuse(verb, body, f"the {e['name']} is locked; [[map unlock {e['name']}]] first.")
         if want != "open" and any((e["x"], e["y"]) in maps.squares(t) for t in self.layout["tokens"]):
             return self.refuse(verb, body, f"someone is standing in the {e['name']}.")
         e["state"] = want
@@ -456,6 +469,8 @@ class _Run:
         size = tok["size"]
         speed = self.speed_of(tok)
         left = speed - self.moved.get(tok["id"], 0)
+        if speed < maps.FEET:
+            return self.refuse("move", body, f"{tok['name']} has no walking speed, so it can't move along the ground.")
         if left < maps.FEET:
             return self.refuse("move", body, f"{tok['name']} has no movement left this turn (speed {speed} ft).")
         start = (tok["x"], tok["y"])
