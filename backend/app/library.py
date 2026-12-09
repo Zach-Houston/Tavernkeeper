@@ -13,6 +13,7 @@ can't be read (scanned pages, a zip, encrypted or corrupt) is recorded with a re
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import threading
@@ -60,6 +61,7 @@ CREATE TABLE IF NOT EXISTS chapters (
     PRIMARY KEY (book_id, idx)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(text);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 
@@ -105,38 +107,164 @@ def get_path() -> str:
     return str(db.get_settings().get("library_path") or "")
 
 
+def _norm(path: str) -> str:
+    return os.path.normcase(str(Path(path).expanduser())) if path else ""
+
+
+def _wipe(conn: sqlite3.Connection) -> None:
+    """Drop every book, chapter and page, and compact the file so the text is really gone."""
+    conn.execute("DELETE FROM pages_fts")
+    conn.execute("DELETE FROM chapters")
+    conn.execute("DELETE FROM books")
+    conn.execute("DELETE FROM meta")
+    conn.commit()
+    conn.execute("VACUUM")
+
+
+def reset_index() -> None:
+    """Forget everything indexed: the file is removed, so no book text stays on disk."""
+    base = index_path()
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            Path(str(base) + suffix).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            if suffix == "":      # couldn't delete the file: empty it and compact instead
+                with _connect() as conn:
+                    _wipe(conn)
+                return
+
+
 def set_path(path: str) -> str:
-    """Save the library folder ('' clears it). Raises ValueError if it isn't an existing folder."""
+    """Save the library folder ('' clears it). Raises ValueError if it isn't an existing folder.
+    Changing or clearing the folder drops the old folder's index."""
     path = (path or "").strip().strip('"')
     if path and not Path(path).expanduser().is_dir():
         raise ValueError("That folder doesn't exist.")
-    db.update_settings({"library_path": str(Path(path).expanduser()) if path else ""})
+    old = get_path()
+    new = str(Path(path).expanduser()) if path else ""
+    if _norm(old) != _norm(new):
+        reset_index()
+    db.update_settings({"library_path": new})
     return get_path()
 
 
-def folder_counts(root: Path | str | None = None) -> dict[str, int]:
-    root = Path(root or get_path() or ".")
-    return {f: (sum(1 for p in (root / f).rglob("*") if p.is_file()) if (root / f).is_dir() else -1)
-            for f in KIND_BY_FOLDER}
+# --- scanning the folder ------------------------------------------------------------------
+
+ARCHIVE_EXTS = (".zip", ".rar", ".7z", ".cbz", ".epub")
+JUNK_NAMES = {"thumbs.db", "desktop.ini", ".ds_store"}
+TEMP_EXTS = (".crdownload", ".part", ".partial", ".tmp", ".download", ".opdownload")
+UNREADABLE_PATH = "Path too long or unreadable."
+_WIN_HIDDEN_SYSTEM = 0x2 | 0x4   # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
+_LONG_PREFIX = "\\\\?\\"
+
+
+def _long(path: Path) -> Path:
+    """On Windows the \\\\?\\ prefix lets paths past 260 characters be opened."""
+    s = str(path)
+    if os.name == "nt" and len(s) >= 240 and not s.startswith(_LONG_PREFIX):
+        s = os.path.abspath(s)
+        if s.startswith("\\\\"):
+            return Path(_LONG_PREFIX + "UNC\\" + s[2:])
+        return Path(_LONG_PREFIX + s)
+    return path
+
+
+def _is_junk(name: str) -> bool:
+    low = name.lower()
+    return (name.startswith(".") or name.startswith("~$") or low in JUNK_NAMES
+            or low.endswith(TEMP_EXTS) or low.endswith("~"))
+
+
+def _hidden_attr(path: Path) -> bool:
+    try:
+        return bool(getattr(os.stat(path), "st_file_attributes", 0) & _WIN_HIDDEN_SYSTEM)
+    except OSError:
+        return False
+
+
+def _is_book_name(name: str) -> bool:
+    return name.lower().endswith((".pdf",) + ARCHIVE_EXTS)
 
 
 def scan_files(root: Path) -> list[tuple[str, str, Path]]:
-    """(relative path with forward slashes, kind, absolute path) for every file under the three subfolders."""
-    found = []
+    """(relative path with forward slashes, kind, absolute path) for every PDF (and archive or ebook,
+    which are reported as unreadable) under the three subfolders. Hidden, system, temporary and
+    partly downloaded files, other non-book files and links pointing outside the folder are ignored."""
+    return [(rel, kind, p) for rel, kind, p, _err in _scan(root)]
+
+
+def _scan(root: Path) -> list[tuple[str, str, Path, str | None]]:
+    """Like scan_files, plus a reason for entries that couldn't be looked at (or None)."""
+    found: list[tuple[str, str, Path, str | None]] = []
+    root_l = _long(root)
+    try:
+        real_root = Path(os.path.realpath(root))
+    except OSError:
+        return found
     for folder, kind in KIND_BY_FOLDER.items():
-        base = root / folder
-        if not base.is_dir():
+        try:
+            if not (root_l / folder).is_dir():
+                continue
+        except OSError:
             continue
-        for p in sorted(base.rglob("*")):
-            if p.is_file():
-                found.append((p.relative_to(root).as_posix(), kind, p))
+
+        def on_error(err: OSError, _kind=kind) -> None:
+            fn = getattr(err, "filename", None)
+            if fn:
+                try:
+                    found.append((Path(fn).relative_to(root_l).as_posix(), _kind, Path(fn), UNREADABLE_PATH))
+                except ValueError:
+                    pass
+
+        for dirpath, dirnames, filenames in os.walk(root_l / folder, onerror=on_error):
+            dirnames[:] = sorted(d for d in dirnames if not _is_junk(d))
+            for name in sorted(filenames):
+                if _is_junk(name) or not _is_book_name(name):
+                    continue
+                p = Path(dirpath) / name
+                try:
+                    rel = p.relative_to(root_l).as_posix()
+                except ValueError:
+                    continue
+                try:
+                    if p.is_symlink():
+                        try:
+                            Path(os.path.realpath(p)).relative_to(real_root)
+                        except ValueError:
+                            continue   # a link leading out of the library folder
+                    if _hidden_attr(p):
+                        continue
+                except OSError:
+                    found.append((rel, kind, p, UNREADABLE_PATH))
+                    continue
+                found.append((rel, kind, p, None))
+    found.sort(key=lambda e: e[0])
     return found
+
+
+def folder_counts(root: Path | str | None = None) -> dict[str, int]:
+    root_s = str(root or get_path())
+    if not root_s:
+        return {}
+    root = Path(root_s)
+    counts = {}
+    for f in KIND_BY_FOLDER:
+        try:
+            counts[f] = 0 if (root / f).is_dir() else -1
+        except OSError:
+            counts[f] = -1
+    for rel, _kind, _p, _err in _scan(root):
+        if counts.get(rel.split("/")[0], -1) >= 0:
+            counts[rel.split("/")[0]] += 1
+    return counts
 
 
 # --- level heuristics ---------------------------------------------------------------
 
 _ORD = r"(?:st|nd|rd|th)"
-_SEP = r"\s*(?:to|through|and|-|Ã¢â‚¬â€œ|Ã¢â‚¬â€)\s*"
+_SEP = r"\s*(?:to|through|and|-|\u2013|\u2014)\s*"
 _RANGE_PATTERNS = [
     re.compile(rf"\b(\d{{1,2}}){_ORD}?(?:[- ]level)?{_SEP}(\d{{1,2}}){_ORD}?[- ]levels?\b", re.I),
     re.compile(rf"\bcharacters?\s+(?:of|at)\s+(\d{{1,2}}){_ORD}?(?:[- ]level)?{_SEP}(\d{{1,2}}){_ORD}?(?:[- ]levels?)?\b", re.I),
@@ -195,6 +323,8 @@ def _open_pdf(path: Path):
                     raise Unreadable("Not a PDF: this is a saved web page (HTML), probably a failed download. "
                                      "Download the book again.")
                 raise Unreadable("Not a PDF file.")
+        if str(path).startswith(_LONG_PREFIX):   # pdfium can't take the long-path prefix: hand it the open file
+            return pdfium.PdfDocument(open(path, "rb"), autoclose=True)
         return pdfium.PdfDocument(str(path))
     except Unreadable:
         raise
@@ -238,7 +368,9 @@ def _outline(doc, pages: int) -> list[tuple[str, int]]:
 
 def _reason_for_non_pdf(path: Path) -> str:
     ext = path.suffix.lower()
-    if ext in (".zip", ".rar", ".7z", ".cbz"):
+    if ext == ".epub":
+        return "E-book file (EPUB), not a PDF. Export or download it as a PDF."
+    if ext in ARCHIVE_EXTS:
         return "Archive file, not a PDF. Unzip it and put the PDFs in the folder."
     return "Not a PDF file."
 
@@ -272,22 +404,43 @@ def wait(timeout: float | None = None) -> None:
 
 # --- indexing ---------------------------------------------------------------------------
 
+def _claim_index(conn: sqlite3.Connection, root: Path) -> None:
+    """The index belongs to one folder. If it was built for another, forget it before starting."""
+    row = conn.execute("SELECT value FROM meta WHERE key='root'").fetchone()
+    if row is None and conn.execute("SELECT 1 FROM books LIMIT 1").fetchone():
+        _wipe(conn)      # books with no known folder (an older index): start clean
+    elif row is not None and row["value"] != _norm(str(root)):
+        _wipe(conn)
+        row = None
+    if row is None:
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('root', ?)", (_norm(str(root)),))
+        conn.commit()
+
+
 def _sync_books(conn: sqlite3.Connection, root: Path) -> list[sqlite3.Row]:
     """Make the books table match the folder: new files added, changed files reset, gone files dropped."""
     seen = set()
-    for rel, kind, path in scan_files(root):
+    for rel, kind, path, err in _scan(root):
         seen.add(rel)
-        st = path.stat()
+        st_size = st_mtime = -1
+        if err is None:
+            try:
+                st = os.stat(path)
+                st_size, st_mtime = st.st_size, st.st_mtime_ns
+            except OSError:
+                err = UNREADABLE_PATH
         row = conn.execute("SELECT * FROM books WHERE rel_path = ?", (rel,)).fetchone()
         title = re.sub(r"\s+", " ", re.sub(r"[_]+", " ", path.stem)).strip()
         if row is None:
-            conn.execute("INSERT INTO books (rel_path, kind, title, size, mtime_ns) VALUES (?,?,?,?,?)",
-                         (rel, kind, title, st.st_size, st.st_mtime_ns))
-        elif (row["size"], row["mtime_ns"]) != (st.st_size, st.st_mtime_ns) or row["kind"] != kind:
+            conn.execute("INSERT INTO books (rel_path, kind, title, size, mtime_ns, status, reason) "
+                         "VALUES (?,?,?,?,?,?,?)",
+                         (rel, kind, title, st_size, st_mtime, "unreadable" if err else "pending", err))
+        elif (row["size"], row["mtime_ns"]) != (st_size, st_mtime) or row["kind"] != kind:
             _drop_content(conn, row["id"])
-            conn.execute("UPDATE books SET kind=?, size=?, mtime_ns=?, status='pending', reason=NULL, pages=0, "
+            conn.execute("UPDATE books SET kind=?, size=?, mtime_ns=?, status=?, reason=?, pages=0, "
                          "pages_done=0, blank_pages=0, chapter_count=0, has_outline=0, level_min=NULL, "
-                         "level_max=NULL WHERE id=?", (kind, st.st_size, st.st_mtime_ns, row["id"]))
+                         "level_max=NULL WHERE id=?",
+                         (kind, st_size, st_mtime, "unreadable" if err else "pending", err, row["id"]))
     for row in conn.execute("SELECT id, rel_path FROM books").fetchall():
         if row["rel_path"] not in seen:
             _drop_content(conn, row["id"])
@@ -303,9 +456,13 @@ def _mark_unreadable(conn: sqlite3.Connection, book_id: int, reason: str, pages:
     conn.commit()
 
 
-def _page_texts(conn: sqlite3.Connection, book_id: int, first: int, last: int) -> list[tuple[int, str]]:
-    rows = conn.execute("SELECT rowid, text FROM pages_fts WHERE rowid >= ? AND rowid <= ? ORDER BY rowid",
-                        (_rowid(book_id, first), _rowid(book_id, last))).fetchall()
+def _page_texts(conn: sqlite3.Connection, book_id: int, first: int, last: int,
+                chars: int | None = None) -> list[tuple[int, str]]:
+    """Stored page texts; `chars` keeps only the start of each page (cut in SQL, not in Python)."""
+    col = "substr(text, 1, ?)" if chars else "text"
+    args = ((chars,) if chars else ()) + (_rowid(book_id, first), _rowid(book_id, last))
+    rows = conn.execute(f"SELECT rowid, {col} AS text FROM pages_fts WHERE rowid >= ? AND rowid <= ? "
+                        "ORDER BY rowid", args).fetchall()
     return [(r["rowid"] - book_id * PAGE_ROWID_SPAN, r["text"]) for r in rows]
 
 
@@ -315,7 +472,7 @@ def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int) -
     chapters = _outline(doc, pages)
     has_outline = bool(chapters)
     if not chapters:
-        firsts = [(p, t[:400]) for p, t in _page_texts(conn, book_id, 1, pages)]
+        firsts = _page_texts(conn, book_id, 1, pages, chars=400)
         chapters = detect_headings(firsts)
     chapters = sorted(dict.fromkeys(chapters), key=lambda c: c[1])
     conn.execute("DELETE FROM chapters WHERE book_id = ?", (book_id,))
@@ -352,7 +509,7 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
     """Index one book, resuming from its last committed page. Returns its status ('indexed',
     'unreadable', or 'stopped' when `stop` fired between page batches)."""
     book_id = book["id"]
-    path = root / book["rel_path"]
+    path = _long(root / book["rel_path"])
     if path.suffix.lower() != ".pdf":
         _mark_unreadable(conn, book_id, _reason_for_non_pdf(path))
         return "unreadable"
@@ -414,12 +571,16 @@ def index_library(root: Path | str | None = None, *, reindex: bool = False, only
                   stop: Callable[[], bool] | None = None) -> dict:
     """Index every book under the library folder that isn't already done. Resumable and never raises
     for a bad book. `reindex` forgets earlier results first (all books, or just `only`)."""
-    root = Path(root or get_path())
+    root_s = str(root or get_path() or "").strip()
+    if not root_s:
+        raise ValueError("No library folder is set. Choose one in Settings first.")
+    root = Path(root_s)
     if not root.is_dir():
         raise ValueError("The library folder doesn't exist.")
     stopper = lambda: _stop.is_set() or bool(stop and stop())  # noqa: E731
     counts = {"indexed": 0, "unreadable": 0, "skipped": 0, "stopped": 0}
     with _connect() as conn:
+        _claim_index(conn, root)
         books = _sync_books(conn, root)
         if reindex:
             for b in books:
@@ -477,9 +638,12 @@ def status() -> dict:
     """Per-book results and progress. Never any book text, and no chapter titles."""
     path = get_path()
     books: list[dict] = []
-    if index_path().exists() or path:
+    if path and index_path().exists():
         with _connect() as conn:
-            for r in conn.execute("SELECT * FROM books ORDER BY kind, rel_path").fetchall():
+            owner = conn.execute("SELECT value FROM meta WHERE key='root'").fetchone()
+            rows_ = (conn.execute("SELECT * FROM books ORDER BY kind, rel_path").fetchall()
+                     if owner is not None and owner["value"] == _norm(path) else [])
+            for r in rows_:
                 books.append({
                     "path": r["rel_path"], "title": r["title"], "kind": r["kind"], "status": r["status"],
                     "reason": r["reason"], "pages": r["pages"], "pages_done": r["pages_done"],

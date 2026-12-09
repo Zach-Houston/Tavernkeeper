@@ -172,15 +172,15 @@ def test_library_reports_unreadable_books_and_keeps_going(idx, library_dir):
     (library_dir / "guidebooks" / "notes.txt").write_text("not a pdf")
     (library_dir / "guidebooks" / "page.pdf").write_text("<!DOCTYPE html><html>sign in</html>")
     counts = library.index_library(library_dir)
-    assert counts["indexed"] == 3 and counts["unreadable"] == 5
+    assert counts["indexed"] == 3 and counts["unreadable"] == 4
     b = rows()
     assert "scanned" in b["campaigns/scan.pdf"]["reason"].lower()
     assert "archive" in b["campaigns/pack.zip"]["reason"].lower()
     assert "corrupt" in b["settings/broken.pdf"]["reason"].lower()
-    assert "not a pdf" in b["guidebooks/notes.txt"]["reason"].lower()
+    assert "guidebooks/notes.txt" not in b   # a stray text file is not a book
     assert "web page" in b["guidebooks/page.pdf"]["reason"].lower()
     assert all(b[k]["status"] == "unreadable" for k in ("campaigns/scan.pdf", "campaigns/pack.zip",
-                                                         "settings/broken.pdf", "guidebooks/notes.txt"))
+                                                         "settings/broken.pdf"))
 
 
 def test_library_encrypted_pdf_is_reported(idx, library_dir, monkeypatch):
@@ -328,3 +328,117 @@ def test_library_api_second_start_reports_already_running(client, library_dir, m
     gate.set()
     library.wait(30)
     assert client.get("/api/library").json()["indexed"] == 3
+
+
+# --- review fixes: dashes, junk files, empty path, path changes, broken files -------------------
+
+def test_library_level_ranges_with_en_and_em_dashes():
+    assert library.find_levels("An adventure for 1st–3rd level characters.") == (1, 3)
+    assert library.find_levels("Suitable for levels 3—5.") == (3, 5)
+    assert library.find_levels("levels 4–6") == (4, 6)
+
+
+def test_library_scan_skips_junk_and_reports_archives(idx, library_dir):
+    g = library_dir / "guidebooks"
+    for name in ("Thumbs.db", "desktop.ini", ".DS_Store", "~$notes.pdf", "book.pdf.crdownload", "x.part", "readme.txt"):
+        (g / name).write_bytes(b"junk")
+    (g / ".hidden").mkdir()
+    (g / ".hidden" / "inside.pdf").write_bytes(make_pdf([body("h")]))
+    for name in ("a.zip", "b.rar", "c.7z", "d.cbz", "e.epub"):
+        (g / name).write_bytes(b"x")
+    found = {rel for rel, _k, _p in library.scan_files(library_dir)}
+    assert found == {"campaigns/lantern_keeper.pdf", "settings/harbour_lands.pdf", "guidebooks/sample_options.pdf",
+                     *(f"guidebooks/{n}" for n in ("a.zip", "b.rar", "c.7z", "d.cbz", "e.epub"))}
+    counts = library.index_library(library_dir)
+    assert counts["indexed"] == 3 and counts["unreadable"] == 5
+    assert "e-book" in rows()["guidebooks/e.epub"]["reason"].lower()
+    assert library.folder_counts(library_dir)["guidebooks"] == 6
+
+
+def test_library_refuses_an_empty_path(idx):
+    with pytest.raises(ValueError, match="No library folder"):
+        library.index_library()
+    with pytest.raises(ValueError):
+        library.index_library("")
+    assert library.folder_counts("") == {}
+
+
+def test_library_changing_or_clearing_the_folder_drops_the_old_index(idx, library_dir, tmp_path):
+    library.set_path(str(library_dir))
+    library.index_library()
+    assert library.status()["total"] == 3
+    assert b"lantern keeper" in library.index_path().read_bytes().lower()
+    other = tmp_path / "other"
+    for sub in ("campaigns", "settings", "guidebooks"):
+        (other / sub).mkdir(parents=True)
+    library.set_path(str(other))
+    assert library.status()["books"] == []
+    assert b"lantern keeper" not in library.index_path().read_bytes().lower() if library.index_path().exists() else True
+    library.set_path(str(library_dir))
+    library.index_library()
+    library.set_path("")
+    st = library.status()
+    assert st["books"] == [] and st["total"] == 0 and st["path"] == ""
+    assert not library.index_path().exists() or b"lantern keeper" not in library.index_path().read_bytes().lower()
+
+
+def test_library_index_for_another_folder_is_not_reused(idx, library_dir, tmp_path):
+    library.set_path(str(library_dir))
+    library.index_library()
+    db.update_settings({"library_path": str(tmp_path)})   # changed behind the module's back
+    assert library.status()["books"] == []
+    (tmp_path / "campaigns").mkdir()
+    library.index_library(tmp_path)
+    assert library.status()["total"] == 0 and rows() == {}
+
+
+def test_library_a_file_that_vanishes_or_cant_be_read_does_not_kill_the_run(idx, library_dir, monkeypatch):
+    real_stat = library.os.stat
+    bad = "harbour_lands.pdf"
+
+    def flaky(p, *a, **k):
+        if str(p).endswith(bad):
+            raise PermissionError("denied")
+        return real_stat(p, *a, **k)
+
+    monkeypatch.setattr(library.os, "stat", flaky)
+    counts = library.index_library(library_dir)
+    assert counts["indexed"] == 2
+    r = rows()["settings/harbour_lands.pdf"]
+    assert r["status"] == "unreadable" and "unreadable" in r["reason"].lower()
+
+
+def test_library_links_leading_outside_the_folder_are_skipped(idx, library_dir, tmp_path):
+    outside = tmp_path / "elsewhere.pdf"
+    outside.write_bytes(make_pdf([body("o")]))
+    link = library_dir / "guidebooks" / "link.pdf"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not available")
+    assert "guidebooks/link.pdf" not in {r for r, _k, _p in library.scan_files(library_dir)}
+
+
+def test_library_long_paths_are_read_or_reported(idx, tmp_path):
+    if library.os.name != "nt":
+        pytest.skip("long-path prefix is Windows only")
+    root = tmp_path / "books"
+    deep = root / "guidebooks" / ("d" * 120) / ("e" * 120)
+    library.os.makedirs(str(library._long(deep)))
+    (library._long(deep) / "long.pdf").write_bytes(make_pdf([body("L1"), body("L2")]))
+    found = [r for r, _k, _p in library.scan_files(root)]
+    assert len(found) == 1
+    library.index_library(root)
+    (row,) = rows().values()
+    assert row["status"] == "indexed" or row["reason"]
+
+
+def test_library_heading_detection_reads_only_the_start_of_each_page(idx, tmp_path):
+    root = tmp_path / "books"
+    (root / "guidebooks").mkdir(parents=True)
+    (root / "guidebooks" / "g.pdf").write_bytes(make_pdf([["Chapter One: Start", TEXT], [TEXT, TEXT]]))
+    library.index_library(root)
+    with library._connect() as conn:
+        bid = conn.execute("SELECT id FROM books").fetchone()["id"]
+        got = library._page_texts(conn, bid, 1, 2, chars=10)
+    assert all(len(t) <= 10 for _p, t in got) and len(got) == 2

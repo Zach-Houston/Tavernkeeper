@@ -55,7 +55,8 @@ export function LibrarySection() {
     if (path.trim() !== (lib?.path ?? "") && !(await savePath())) return;
     setError(null);
     try {
-      await api.indexLibrary(opts);
+      const r = await api.indexLibrary(opts);
+      if (r.already_running && !r.started) setError("Indexing is still stopping — try again in a moment.");
       await refresh();
     } catch (e) {
       setError(String((e as Error).message));
@@ -64,6 +65,7 @@ export function LibrarySection() {
 
   const running = !!lib?.progress.running;
   const configured = !!lib?.path;
+  const folderGone = configured && lib?.path_exists === false;
   const books = lib?.books ?? [];
   const problems = books.filter((b) => b.status === "unreadable");
   const shown = (onlyProblems ? problems : books).slice(0, showAll || onlyProblems ? undefined : 8);
@@ -95,7 +97,9 @@ export function LibrarySection() {
           />
         </div>
         <small className="muted">
-          {configured
+          {folderGone
+            ? "That folder no longer exists."
+            : configured
             ? "The app looks for these subfolders:"
             : "Point the app at a folder of your own D&D books to start campaigns from published adventures and let the DM look things up. Optional."}
         </small>
@@ -117,11 +121,11 @@ export function LibrarySection() {
           {lib && lib.total > 0 && !running ? `${lib.done} of ${lib.total} books done` : ""}
         </span>
         <div className="lib-actions">
-          <button className="primary" disabled={running || !path.trim()} onClick={() => start()}>
+          <button className="primary" disabled={running || !path.trim() || folderGone} onClick={() => start()}>
             Index library
           </button>
           {books.length > 0 && (
-            <button disabled={running} onClick={() => start({ reindex: true })}>
+            <button disabled={running || folderGone} onClick={() => start({ reindex: true })}>
               Re-index all
             </button>
           )}
@@ -185,7 +189,7 @@ export function LibrarySection() {
                   )}
                 </div>
                 {(b.status === "indexed" || b.status === "unreadable") && (
-                  <button className="link" disabled={running} onClick={() => start({ reindex: true, book: b.path })}>
+                  <button className="link" disabled={running || folderGone} onClick={() => start({ reindex: true, book: b.path })}>
                     {b.status === "unreadable" ? "Retry" : "Re-index"}
                   </button>
                 )}

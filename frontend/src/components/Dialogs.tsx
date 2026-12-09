@@ -14,7 +14,7 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
       <div className="modal" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
         <div className="modal-head">
           <h3>{title}</h3>
-          <button className="link" onClick={onClose} aria-label="Close">âœ•</button>
+          <button className="link" onClick={onClose} aria-label="Close">✕</button>
         </div>
         {children}
       </div>
@@ -90,7 +90,7 @@ export function NewCampaignDialog({
           onClick={() => setSelected(GENERATE)}
           disabled={busy}
         >
-          <strong>âœ¨ Generate from a premise</strong>
+          <strong>✨ Generate from a premise</strong>
           <span>
             Describe the adventure you want. The model designs the setting, two to four interlocking
             plot threads with clues, NPCs with secrets, and the DM's starting notebook. Takes about 30 seconds.
@@ -150,7 +150,7 @@ export function NewCampaignDialog({
           {progress.map((p, i) => (
             <li key={p.step} className={i === progress.length - 1 ? "current" : "done"}>{p.label}</li>
           ))}
-          {progress.length === 0 && <li className="current">Waking up the modelâ€¦</li>}
+          {progress.length === 0 && <li className="current">Waking up the model…</li>}
           <li className="count">{Math.max(0, progress.length - 1)} of {GENERATE_STEPS} done</li>
         </ol>
       )}
@@ -162,7 +162,7 @@ export function NewCampaignDialog({
           disabled={!selected || busy || (generating && premise.trim().length < 3)}
           onClick={create}
         >
-          {generating ? (busy ? "Generatingâ€¦" : "Generate") : "Create"}
+          {generating ? (busy ? "Generating…" : "Generate") : "Create"}
         </button>
       </div>
     </Modal>
@@ -207,7 +207,7 @@ function CampaignManager({
                 {c.id === currentId && <span className="badge">open</span>}
               </strong>
               <span className="muted small">
-                {c.character_summary} Â· {c.message_count} message{c.message_count === 1 ? "" : "s"}
+                {c.character_summary} · {c.message_count} message{c.message_count === 1 ? "" : "s"}
               </span>
             </div>
             {confirming === c.id ? (
@@ -229,7 +229,7 @@ function CampaignManager({
                     }
                   }}
                 >
-                  {deleting === c.id ? "Deletingâ€¦" : "Delete for good"}
+                  {deleting === c.id ? "Deleting…" : "Delete for good"}
                 </button>
               </div>
             ) : (
