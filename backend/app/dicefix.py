@@ -5,7 +5,8 @@ rolls it twice, or skips the roll and writes an invented [[damage 13]]. Before a
 app corrects what it can from the bestiary and the rolls already made:
 
 - a monster's attack or damage [[roll]] tag gets the dice of its stat block action, and an identical
-  repeated damage roll for a creature without Multiattack is dropped;
+  repeated damage roll for a creature without Multiattack is dropped; a roll that is one of the action's
+  riders (the spider's 2d8 poison, a "plus 7 (2d6) fire damage") keeps the rider's own dice;
 - a [[damage N]] for the hero uses the total of the monster damage roll made for it (or, when the DM
   skipped the roll after a hit, a roll the app makes from the stat block now);
 
@@ -60,6 +61,49 @@ def stat_block_attack(label: str, campaign: dict) -> tuple[dict, dict, int, str]
     for action in monster.get("actions", []):
         if f" {_norm(action['name'])} " in words and (m := _ATTACK_LINE_RE.search(action["text"])):
             return monster, action, int(m.group(1)), re.sub(r"\s+", "", m.group(2))
+    return None
+
+
+_RIDER_RE = re.compile(r"\((\d+d\d+(?:\s*[+-]\s*\d+)?)\)\s+([a-z]+)\s+damage", re.IGNORECASE)
+_SAVE_WORD_RE = re.compile(r"\b(?:save|saving throw)\b", re.IGNORECASE)
+_RIDER_LABEL_RE = re.compile(r"\b(?:extra|rider|additional|bonus damage|failed|failure|fails?|saving throw|save)\b", re.IGNORECASE)
+
+
+def riders(action: dict) -> list[tuple[str, str, bool]]:
+    """The extra damage of a stat block attack besides its primary damage: [(dice, damage type, save based)].
+    "plus 7 (2d6) fire damage" comes from the hit itself (a critical hit doubles it); the spider's "DC 11
+    Constitution save, taking 9 (2d8) poison damage on a failure" comes from the save, which a crit doesn't touch."""
+    text = action.get("text", "")
+    first = _ATTACK_LINE_RE.search(text)
+    if not first:
+        return []
+    out = []
+    for m in _RIDER_RE.finditer(text, first.end()):
+        out.append((re.sub(r"\s+", "", m.group(1)), m.group(2).lower(), bool(_SAVE_WORD_RE.search(text[first.end():m.start()]))))
+    return out
+
+
+def rider_roll(expr: str, label: str, campaign: dict) -> tuple[dict, dict, int, str, bool, str] | None:
+    """(monster, action, attack bonus, rider dice, save based, instance) when the roll `expr` labelled `label` is a
+    rider of a stat block action: its dice are the rider's (doubled or not), or the label names the rider's damage
+    type or says "extra damage" / "on a failed save" and the dice are not the action's primary damage."""
+    monster = _find_monster(label, campaign)
+    if monster is None:
+        return None
+    got = _canon(expr)
+    if not got or (len(got[0]) == 1 and got[0][0][2] == 20):
+        return None
+    words = f" {_norm(label)} "
+    cands = [(a, am) for a in monster.get("actions", []) if (am := _ATTACK_LINE_RE.search(a["text"])) and riders(a)]
+    named = [(a, am) for a, am in cands if f" {_norm(a['name'])} " in words]
+    for action, am in (named or cands):
+        if got in (_canon(am.group(2)), _canon(dice.double_dice(am.group(2)))):
+            continue  # the primary damage
+        for dice_text, dtype, saved in riders(action):
+            by_dice = got in (_canon(dice_text), _canon(dice.double_dice(dice_text)))
+            by_words = f" {dtype} " in words or (_RIDER_LABEL_RE.search(label) and len(riders(action)) == 1)
+            if by_dice or by_words:
+                return monster, action, int(am.group(1)), dice_text, saved, _instance(label, monster, campaign)
     return None
 
 
@@ -133,6 +177,9 @@ def classify(expr: str, label: str, campaign: dict) -> tuple[str, dict, dict, in
     order or spacing) or, for a bare "Wolf damage", the creature's only attack. A label needn't say "damage" or
     "attack". A roll that names a spell, targets another creature or is about hit points is never taken for one
     unless its dice are the creature's. instance is "2" for "Goblin 2", a tracker name, or "" for just the type."""
+    if (rider := rider_roll(expr, label, campaign)) is not None:
+        monster, action, bonus, dmg, _, inst = rider
+        return "damage", monster, action, bonus, dmg, inst
     if _NOT_AN_ATTACK_RE.search(label):
         return None
     monster = _find_monster(label, campaign)
@@ -288,6 +335,9 @@ def crit_request(req: rolls.RollRequest, campaign: dict, messages: list[dict], h
     block = classify(req.expression, label, campaign)
     if block is None or block[0] != "damage":
         return req
+    rider = rider_roll(req.expression, label, campaign)
+    if rider is not None and rider[4]:
+        return req  # a save based rider (the spider's poison) comes from the save, not the attack roll
     mate = paired_attack(req, campaign, messages, hero)
     if mate is None or mate.get("natural") != 20:
         return req
@@ -315,6 +365,7 @@ def paired_attack(req: rolls.RollRequest, campaign: dict, messages: list[dict], 
 
     mine = (block[1]["name"], block[2]["name"], block[5])
     pending: list[dict] = []  # attacks that hit the hero and have no damage roll yet
+    spent: list[dict] = []  # attacks whose primary damage is rolled: a rider from the hit still pairs with them
     for m in _window(messages):
         r = m["data"]
         text = str(r.get("label", ""))
@@ -322,17 +373,21 @@ def paired_attack(req: rolls.RollRequest, campaign: dict, messages: list[dict], 
         if found is None:
             continue
         if found[0] == "damage":
-            if aimed_elsewhere(text):
-                continue
+            if aimed_elsewhere(text) or rider_roll(str((r.get("roll") or {}).get("expression", "")), text, campaign):
+                continue  # a rider is extra damage of the same hit: the primary damage still pairs with the attack
             k = (found[1]["name"], found[2]["name"], found[5])
             idx = next((i for i, a in enumerate(pending) if same(key(a), k)), None)
             if idx is not None:
-                pending.pop(idx)
+                spent.append(pending.pop(idx))
         elif not aimed_elsewhere(text) and _hits(r, hero):
             pending.append(r)
     if aimed_elsewhere(label):
         return None
-    return next((a for a in pending if same(key(a), mine)), None)
+    found = next((a for a in pending if same(key(a), mine)), None)
+    rider = rider_roll(req.expression, label, campaign)
+    if found is None and rider is not None and not rider[4]:
+        found = next((a for a in reversed(spent) if same(key(a), mine)), None)
+    return found
 
 
 _CRIT_WORD_RE = re.compile(r"\bcrit(?:ical)?\b", re.IGNORECASE)
@@ -351,7 +406,7 @@ def repeats_doubled_crit(req: rolls.RollRequest, campaign: dict, doubled: list[t
     "1d12") is asking again for the dice the app already doubled. Other dice (a 2d8 poison rider) are their own
     damage, and a roll with an attack of its own to pair with is never one of these (see crit_request)."""
     block = classify(req.expression, req.label or "", campaign)
-    if block is None or block[0] != "damage":
+    if block is None or block[0] != "damage" or rider_roll(req.expression, req.label or "", campaign):
         return None
     got, base = _canon(req.expression), _canon(block[4])
     if not got or not base or got[0] != base[0] or paired_attack(req, campaign, messages, hero) is not None:

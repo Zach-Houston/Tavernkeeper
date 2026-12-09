@@ -438,6 +438,9 @@ async def _referee(campaign_id: int) -> tuple[dict | None, list[dict]]:
                                                      load_prompt_snapshot(campaign_id))
     except ollama.OllamaError:
         return None, []
+    last = next((m for m in reversed(history) if m["role"] == "player"), None)
+    if last is not None and declared.wants_bonus_strike(last["content"]) and not declared_action.get("martial_arts"):
+        declared_action = {**declared_action, "martial_arts": True}  # the player said it in words the referee missed
     sheet_msgs = apply_declared(campaign_id, declared_action, ruling=ruling) if declared_action else []
     if ruling is None:
         return None, sheet_msgs

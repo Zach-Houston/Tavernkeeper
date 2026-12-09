@@ -43,6 +43,7 @@ SCHEMA = {
         "attack_disadvantage": {"type": "boolean"},
         "single_attack": {"type": "boolean"},
         "reckless_attack": {"type": "boolean"},
+        "bonus_unarmed_strike": {"type": "boolean"},
         "spell": {"type": "string"},
         "spell_level": {"type": "integer"},
         "feature": {"type": "string"},
@@ -52,7 +53,7 @@ SCHEMA = {
         "reason": {"type": "string"},
     },
     "required": ["kind", "skill", "dc", "opponent", "opponent_skill", "opponent_bonus", "creature",
-                 "opponent_ac", "opponent_hp", "weapon", "attack_advantage", "attack_disadvantage", "single_attack", "reckless_attack", "spell", "spell_level", "feature",
+                 "opponent_ac", "opponent_hp", "weapon", "attack_advantage", "attack_disadvantage", "single_attack", "reckless_attack", "bonus_unarmed_strike", "spell", "spell_level", "feature",
                  "feature_amount", "heals_self", "rest", "reason"],
 }
 
@@ -88,6 +89,7 @@ spell_level: the slot level the player names, else 0. Not for a spell merely men
 - feature: a limited-use feature {name} says they use now ({features}), e.g. Second Wind, Rage, Channel \
 Divinity, Lay on Hands, or a monk's ki option (Flurry of Blows, Patient Defense, Step of the Wind); feature_amount: the points the player names for a pool like Lay on Hands, else 0.
 - reckless_attack: true if {name} declares Reckless Attack (a barbarian), else false. Do not put it in attack_advantage: the app adds it.
+- bonus_unarmed_strike: true if {name} (a monk) says they also make an unarmed strike as a bonus action after attacking (Martial Arts: "and a bonus unarmed strike", "then punch with my off hand"), else false. Not for Flurry of Blows (that is feature) and not if they only punch once. The app adds the strike itself.
 - single_attack: true only if the attack is not the Attack action (an opportunity attack, a single bonus-action strike, a spell attack, or {name} says they make just one attack); otherwise false. The app adds the extra attacks of Extra Attack and a Flurry of Blows itself, so report one attack.
 - heals_self: false only if a healing spell or feature is aimed at someone else, otherwise true.
 - rest: "long" if {name} sleeps or rests for the night (about eight hours), "short" for resting about an \
@@ -96,7 +98,7 @@ hour, otherwise "".
 
 Answer as JSON, e.g. {{"kind": "contest", "skill": "Athletics", "dc": 0, "opponent": "Gate guard", \
 "opponent_skill": "Athletics", "opponent_bonus": 1, "creature": "Guard", "opponent_ac": 0, "opponent_hp": 0, \
-"weapon": "", "attack_advantage": false, "attack_disadvantage": false, "single_attack": false, "reckless_attack": false, "spell": "", "spell_level": 0, "feature": "", "feature_amount": 0, \
+"weapon": "", "attack_advantage": false, "attack_disadvantage": false, "single_attack": false, "reckless_attack": false, "bonus_unarmed_strike": false, "spell": "", "spell_level": 0, "feature": "", "feature_amount": 0, \
 "heals_self": true, "rest": "", "reason": "Grab the guard by the throat"}}."""
 
 # Actions that are never adjudicated: out-of-character remarks and "look closer" requests.
@@ -143,6 +145,8 @@ def parse_declared(raw: str) -> dict:
             out["amount"] = _int(data.get("feature_amount"))
     if data.get("reckless_attack") is True:
         out["reckless"] = True
+    if data.get("bonus_unarmed_strike") is True:
+        out["martial_arts"] = True
     if str(data.get("rest") or "").strip().lower() in ("short", "long"):
         out["rest"] = str(data["rest"]).strip().lower()
     if out and data.get("heals_self") is False:
@@ -239,6 +243,7 @@ def request_text(ruling: dict, fight: dict | None = None) -> str:
     count = max(1, int(ruling.get("count") or 1))
     tags = [f"[[attack {ruling['weapon']} vs {name}{mode_of(adv or bool(ruling.get('reckless')))}]]"] * count
     tags += [f"[[attack Unarmed strike vs {name}{mode_of(adv)}]]"] * int(ruling.get("flurry") or 0)  # Flurry strikes: no Reckless
+    tags += [f"[[attack Unarmed strike vs {name}{mode_of(adv)}]]"] * int(ruling.get("bonus_strike") or 0)  # Martial Arts: no Reckless
     return f"{lead}{spawn} {' '.join(tags)}"
 
 
@@ -254,6 +259,7 @@ def plan_attacks(ruling: dict, c: Character, mods: dict | None = None) -> dict:
     # Extra Attack is for weapon attacks of the Attack action; a spell attack (Fire Bolt) is one attack.
     out["count"] = 1 if ruling.get("single") or spell_attack else rules.attacks_per_action(c)
     out["flurry"] = 2 if mods.get("flurry") else 0
+    out["bonus_strike"] = 1 if mods.get("martial_arts") and not mods.get("flurry") else 0  # one bonus action: never both
     out["reckless"] = bool(mods.get("reckless"))
     return out
 
