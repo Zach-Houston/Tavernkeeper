@@ -96,6 +96,8 @@ def _chapter(chapters: list[sqlite3.Row], chapter: int | str | None) -> sqlite3.
     if isinstance(chapter, int):
         return next((c for c in chapters if c["idx"] == chapter), None)
     want = str(chapter).strip().lower()
+    if want.isdigit():
+        return next((c for c in chapters if c["idx"] == int(want)), None)
     return next((c for c in chapters if c["title"].lower() == want), None) or \
         next((c for c in chapters if want in c["title"].lower()), None)
 

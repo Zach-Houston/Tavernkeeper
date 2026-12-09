@@ -445,7 +445,7 @@ export interface CreationData {
   ancestries: Record<string, string>;
 }
 
-export type LibraryKind = "adventure" | "setting" | "guidebook";
+export type LibraryKind = "adventure" | "setting" | "guidebook" | "other";
 
 export interface LibraryBook {
   path: string;

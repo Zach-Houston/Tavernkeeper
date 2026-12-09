@@ -173,7 +173,7 @@ export function LibrarySection() {
                       </>
                     ) : (
                       <>
-                        <span className={`kind ${b.kind}`}>{KIND_LABEL[b.kind]}</span>
+                        <span className={`kind ${b.kind}`}>{KIND_LABEL[b.kind] ?? "Other"}</span>
                         {b.title}
                       </>
                     )}

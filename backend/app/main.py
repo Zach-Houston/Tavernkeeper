@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,7 +25,7 @@ async def lifespan(_: FastAPI):
     yield
     if library.is_running():        # let a running index pass finish its page batch, not die inside pdfium
         library.request_stop()
-        library.wait(15)
+        await asyncio.to_thread(library.wait, 15)
     await engine.wait_all_background()
 
 

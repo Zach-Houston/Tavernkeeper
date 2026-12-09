@@ -172,7 +172,7 @@ def test_library_reports_unreadable_books_and_keeps_going(idx, library_dir):
     (library_dir / "guidebooks" / "notes.txt").write_text("not a pdf")
     (library_dir / "guidebooks" / "page.pdf").write_text("<!DOCTYPE html><html>sign in</html>")
     counts = library.index_library(library_dir)
-    assert counts["indexed"] == 3 and counts["unreadable"] == 4
+    assert counts["indexed"] == 3 and counts["unreadable"] == 3 and counts["skipped"] == 1   # the zip was reported by the scan
     b = rows()
     assert "scanned" in b["campaigns/scan.pdf"]["reason"].lower()
     assert "archive" in b["campaigns/pack.zip"]["reason"].lower()
@@ -350,7 +350,7 @@ def test_library_scan_skips_junk_and_reports_archives(idx, library_dir):
     assert found == {"campaigns/lantern_keeper.pdf", "settings/harbour_lands.pdf", "guidebooks/sample_options.pdf",
                      *(f"guidebooks/{n}" for n in ("a.zip", "b.rar", "c.7z", "d.cbz", "e.epub"))}
     counts = library.index_library(library_dir)
-    assert counts["indexed"] == 3 and counts["unreadable"] == 5
+    assert counts["indexed"] == 3 and counts["unreadable"] == 0 and counts["skipped"] == 5   # archives are reported by the scan
     assert "e-book" in rows()["guidebooks/e.epub"]["reason"].lower()
     assert library.folder_counts(library_dir)["guidebooks"] == 6
 

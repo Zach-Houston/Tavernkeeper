@@ -192,3 +192,11 @@ def test_library_status_api_never_carries_book_text(lib):
     blob = repr(status)
     for text in ("flooded cellar", "Veyra", "Brindlemarch", "iron key"):
         assert text not in blob
+
+
+def test_library_lookup_numeric_chapter_string_means_the_chapter_number():
+    chapters = [{"idx": 1, "title": "Chapter 3 recap"}, {"idx": 2, "title": "The Harbour"}, {"idx": 3, "title": "The Light"}]
+    assert lk._chapter(chapters, "3")["title"] == "The Light"
+    assert lk._chapter(chapters, " 2 ")["idx"] == 2
+    assert lk._chapter(chapters, 3)["idx"] == 3 and lk._chapter(chapters, "9") is None
+    assert lk._chapter(chapters, "harbour")["idx"] == 2

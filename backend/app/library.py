@@ -33,6 +33,8 @@ KIND_BY_FOLDER = {"campaigns": "adventure", "settings": "setting", "guidebooks":
 BATCH_PAGES = 20
 BLANK_PAGE_CHARS = 25        # a page with fewer characters than this has no usable text layer
 SCANNED_RATIO = 0.9          # this share of blank pages makes a book "scanned"
+OCR_BOOK_RATIO = 0.5         # OCR a book only when at least this share of its pages has no text layer
+OCR_MIN_SCORE = 0.5          # OCR lines the engine is less sure of than this are dropped
 EARLY_SCAN_PAGES = 50        # give up on an all-blank book after this many pages
 PAGE_ROWID_SPAN = 1_000_000  # rowid in the FTS table = book id * span + page number
 
@@ -165,6 +167,8 @@ ARCHIVE_EXTS = (".zip", ".rar", ".7z", ".cbz", ".epub")
 JUNK_NAMES = {"thumbs.db", "desktop.ini", ".ds_store"}
 TEMP_EXTS = (".crdownload", ".part", ".partial", ".tmp", ".download", ".opdownload")
 UNREADABLE_PATH = "Path too long or unreadable."
+STRAY_KIND = "other"
+STRAY_REASON = "Not in the campaigns, settings or guidebooks folder, so it isn't read. Move it into one of them."
 _WIN_HIDDEN_SYSTEM = 0x2 | 0x4   # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
 _LONG_PREFIX = "\\\\?\\"
 
@@ -249,8 +253,50 @@ def _scan(root: Path) -> list[tuple[str, str, Path, str | None]]:
                     found.append((rel, kind, p, UNREADABLE_PATH))
                     continue
                 found.append((rel, kind, p, None))
+    _scan_strays(root_l, real_root, found)
     found.sort(key=lambda e: e[0])
     return found
+
+
+def _scan_strays(root_l: Path, real_root: Path, found: list) -> None:
+    """Book-like files in the library root, or one level down in a folder other than the three, are
+    reported as unreadable (they would otherwise be silently ignored). Cheap: no deeper walk."""
+    def book_files(folder: Path):
+        try:
+            with os.scandir(folder) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            return
+        for e in entries:
+            try:
+                if _is_junk(e.name) or not _is_book_name(e.name) or not e.is_file():
+                    continue
+                p = Path(e.path)
+                if e.is_symlink():
+                    try:
+                        Path(os.path.realpath(p)).relative_to(real_root)
+                    except ValueError:
+                        continue
+                if _hidden_attr(p):
+                    continue
+                yield p
+            except OSError:
+                continue
+
+    folders = [root_l]
+    try:
+        with os.scandir(root_l) as it:
+            folders += sorted((Path(e.path) for e in it
+                               if e.is_dir() and not _is_junk(e.name) and e.name not in KIND_BY_FOLDER),
+                              key=lambda p: p.name)
+    except OSError:
+        pass
+    for folder in folders:
+        for p in book_files(folder):
+            try:
+                found.append((p.relative_to(root_l).as_posix(), STRAY_KIND, p, STRAY_REASON))
+            except ValueError:
+                pass
 
 
 def folder_counts(root: Path | str | None = None) -> dict[str, int]:
@@ -361,6 +407,7 @@ def _page_text(doc, index: int) -> str:
 _ocr_engine = None
 _ocr_lock = threading.Lock()
 _ocr_missing = False
+_ocr_failed = ""         # why the engine couldn't be built ('' while it hasn't failed)
 OCR_MAX_SIDE = 2400      # longest side, in pixels, of a page image handed to OCR
 
 
@@ -380,12 +427,26 @@ def ocr_available() -> bool:
 
 
 def _get_ocr():
-    global _ocr_engine
+    """The OCR engine, built once. A failure to build it is remembered, not retried on every page."""
+    global _ocr_engine, _ocr_failed
     with _ocr_lock:
+        if _ocr_failed:
+            raise RuntimeError(_ocr_failed)
         if _ocr_engine is None:
-            from rapidocr_onnxruntime import RapidOCR
-            _ocr_engine = RapidOCR()
+            try:
+                from rapidocr_onnxruntime import RapidOCR
+                _ocr_engine = RapidOCR()
+            except Exception as e:
+                _ocr_failed = f"OCR engine failed to start ({e.__class__.__name__})"
+                raise RuntimeError(_ocr_failed) from None
         return _ocr_engine
+
+
+def _score(item) -> float:
+    try:
+        return float(item[2])
+    except (IndexError, TypeError, ValueError):
+        return 1.0      # no score given: keep the line
 
 
 def _ocr_page(doc, index: int) -> str:
@@ -398,7 +459,8 @@ def _ocr_page(doc, index: int) -> str:
     finally:
         page.close()
     result, _ = _get_ocr()(image)
-    return "\n".join(str(item[1]) for item in (result or []) if len(item) > 1 and item[1])
+    return "\n".join(str(item[1]) for item in (result or [])
+                     if len(item) > 1 and item[1] and _score(item) >= OCR_MIN_SCORE)
 
 
 def _outline(doc, pages: int) -> list[tuple[str, int]]:
@@ -481,6 +543,8 @@ def _sync_books(conn: sqlite3.Connection, root: Path) -> list[sqlite3.Row]:
                 st_size, st_mtime = st.st_size, st.st_mtime_ns
             except OSError:
                 err = UNREADABLE_PATH
+        if err is None and path.suffix.lower() != ".pdf":
+            err = _reason_for_non_pdf(path)      # reported at once, not when the run reaches it
         row = conn.execute("SELECT * FROM books WHERE rel_path = ?", (rel,)).fetchone()
         title = re.sub(r"\s+", " ", re.sub(r"[_]+", " ", path.stem)).strip()
         if row is None:
@@ -556,6 +620,23 @@ def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int) -
     conn.commit()
 
 
+def _clean(text: str) -> str:
+    return re.sub(r"[ \t]+", " ", text.replace("\r", "")).strip()
+
+
+def _safe_page_text(doc, index: int) -> str:
+    try:
+        return _page_text(doc, index)
+    except Exception:
+        return ""
+
+
+def _blank_share(doc, pages: int) -> float:
+    """Share of pages with no usable text layer (a quick pass: no OCR)."""
+    blank = sum(1 for i in range(pages) if len(_clean(_safe_page_text(doc, i))) < BLANK_PAGE_CHARS)
+    return blank / max(pages, 1)
+
+
 def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
                stop: Callable[[], bool] | None = None) -> str:
     """Index one book, resuming from its last committed page. Returns its status ('indexed',
@@ -582,25 +663,30 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
         conn.execute("UPDATE books SET status='indexing', pages=?, ocr_pages=?, updated_at=? WHERE id=?",
                      (pages, ocr_done, time.time(), book_id))
         conn.commit()
-        use_ocr = ocr_available()
+        # OCR only a scanned book: decided from the text layer alone, so a resumed run decides the same
+        # (looked at only when the first blank page turns up, and then once per run)
+        ocr_wanted: list[bool] = []
+
+        def use_ocr_now() -> bool:
+            if not ocr_wanted:
+                ocr_wanted.append(ocr_available() and _blank_share(doc, pages) >= OCR_BOOK_RATIO)
+            return ocr_wanted[0]
+        ocr_failed = 0
         while done < pages:
             if stop and stop():
                 return "stopped"
             end = min(pages, done + BATCH_PAGES)
             batch = []
             for i in range(done, end):
-                try:
-                    text = _page_text(doc, i)
-                except Exception:
-                    text = ""
-                text = re.sub(r"[ \t]+", " ", text.replace("\r", "")).strip()
-                if len(text) < BLANK_PAGE_CHARS and use_ocr:
+                text = _clean(_safe_page_text(doc, i))
+                if len(text) < BLANK_PAGE_CHARS and use_ocr_now():
                     if batch and stop and stop():     # OCR is slow: keep what's read, stop between pages
                         break
                     try:
-                        ocr_text = re.sub(r"[ \t]+", " ", _ocr_page(doc, i).replace("\r", "")).strip()
+                        ocr_text = _clean(_ocr_page(doc, i))
                     except Exception:
                         ocr_text = ""
+                        ocr_failed += 1
                     if len(ocr_text) > len(text):
                         text = ocr_text
                         ocr_done += 1
@@ -616,10 +702,15 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
             if done >= min(pages, EARLY_SCAN_PAGES) and blank >= done:
                 break    # nothing but blank pages so far: scanned, no point reading on
         if pages and blank / max(done, 1) >= SCANNED_RATIO:
-            _mark_unreadable(conn, book_id,
-                             "Scanned, OCR found no text." if use_ocr else
-                             "Scanned pages with no text layer, and OCR isn't installed. "
-                             "Install rapidocr-onnxruntime or run it through OCR, then re-index.", pages)
+            if not use_ocr_now():
+                why = ("Scanned pages with no text layer, and OCR isn't installed. "
+                       "Install rapidocr-onnxruntime or run it through OCR, then re-index.")
+            elif ocr_failed and ocr_done == 0:
+                why = (f"Scanned, and OCR failed on {ocr_failed} page{'s' if ocr_failed != 1 else ''} "
+                       "(the OCR engine is unavailable or broke). Check rapidocr-onnxruntime, then re-index.")
+            else:
+                why = "Scanned, OCR found no text."
+            _mark_unreadable(conn, book_id, why, pages)
             return "unreadable"
         _finish_book(conn, book, doc, pages)
         return "indexed"

@@ -199,7 +199,110 @@ def test_library_ocr_engine_failure_on_a_page_is_that_pages_problem(idx, monkeyp
 
     monkeypatch.setattr(library, "_ocr_page", broken)
     counts = library.index_library(lib_with(idx, make_scan_pdf(scan_pages(2))))
-    assert counts["unreadable"] == 1 and "OCR found no text" in book_row()["reason"]
+    assert counts["unreadable"] == 1
+    assert "OCR failed" in book_row()["reason"] and "found no text" not in book_row()["reason"]
+
+
+@pytest.fixture
+def fresh_ocr(monkeypatch):
+    monkeypatch.setattr(library, "_ocr_engine", None)
+    monkeypatch.setattr(library, "_ocr_failed", "")
+    monkeypatch.setattr(library, "_ocr_missing", False)
+
+
+def test_library_broken_ocr_engine_is_built_once_and_the_reason_says_it_failed(idx, monkeypatch, fresh_ocr):
+    import sys
+    import types
+    built = []
+
+    class Broken:
+        def __init__(self):
+            built.append(1)
+            raise RuntimeError("no model")
+
+    monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", types.SimpleNamespace(RapidOCR=Broken))
+    counts = library.index_library(lib_with(idx, make_scan_pdf(scan_pages(4))))
+    assert counts["unreadable"] == 1 and len(built) == 1
+    assert "OCR failed" in book_row()["reason"]
+
+
+def test_library_ocr_drops_low_confidence_lines(idx, monkeypatch, fresh_ocr):
+    box = [[0, 0], [1, 0], [1, 1], [0, 1]]
+    result = [[box, "keep this sure line", "0.93"], [box, "noise garbage", 0.2], [box, "another good line", 0.5]]
+    monkeypatch.setattr(library, "_get_ocr", lambda: (lambda image: (result, None)))
+    monkeypatch.setattr(library, "ocr_available", lambda: True)
+    root = lib_with(idx, make_scan_pdf(scan_pages(2)))
+    assert library.index_library(root)["indexed"] == 1
+    assert search("sure") and search("another") and not search("garbage")
+
+
+def test_library_noise_only_ocr_page_stays_blank(idx, monkeypatch, fresh_ocr):
+    box = [[0, 0], [1, 0], [1, 1], [0, 1]]
+    monkeypatch.setattr(library, "_get_ocr", lambda: (lambda image: ([[box, "x" * 60, 0.1]], None)))
+    monkeypatch.setattr(library, "ocr_available", lambda: True)
+    counts = library.index_library(lib_with(idx, make_scan_pdf(scan_pages(2))))
+    assert counts["unreadable"] == 1 and "found no text" in book_row()["reason"]
+
+
+def _mostly_text(blank: int, text: int):
+    from tests.test_library_index import body, make_pdf
+    return make_pdf([body(f"Text {i}") for i in range(text)] + [None] * blank)
+
+
+def test_library_text_book_with_a_few_image_pages_is_not_ocrd(idx, monkeypatch):
+    monkeypatch.setattr(library, "ocr_available", lambda: True)
+    called = []
+    monkeypatch.setattr(library, "_ocr_page", lambda doc, i: called.append(i) or "map legend text here ok")
+    root = lib_with(idx, _mostly_text(blank=2, text=6))
+    assert library.index_library(root)["indexed"] == 1
+    assert called == [] and book_row()["ocr_pages"] == 0 and book_row()["blank_pages"] == 2
+
+
+def test_library_mostly_blank_book_is_ocrd(idx, monkeypatch):
+    monkeypatch.setattr(library, "ocr_available", lambda: True)
+    called = []
+    monkeypatch.setattr(library, "_ocr_page", lambda doc, i: called.append(i) or "recovered words from a picture")
+    root = lib_with(idx, _mostly_text(blank=5, text=3))
+    assert library.index_library(root)["indexed"] == 1
+    assert sorted(called) == [3, 4, 5, 6, 7] and book_row()["ocr_pages"] == 5
+
+
+def test_library_ocr_decision_is_the_same_on_resume(idx, monkeypatch):
+    monkeypatch.setattr(library, "BATCH_PAGES", 2)
+    monkeypatch.setattr(library, "ocr_available", lambda: True)
+    called = []
+    monkeypatch.setattr(library, "_ocr_page", lambda doc, i: called.append(i) or "recovered words from a picture")
+    root = lib_with(idx, _mostly_text(blank=6, text=2))   # the text pages come first, the blanks later
+    n = {"n": 0}
+
+    def stop():
+        n["n"] += 1
+        return n["n"] > 2          # stop after the first batch
+    assert library.index_library(root, stop=stop)["stopped"] == 1
+    assert book_row()["status"] == "indexing"
+    library._stop.clear()
+    assert library.index_library(root)["indexed"] == 1
+    assert sorted(called) == [2, 3, 4, 5, 6, 7] and book_row()["ocr_pages"] == 6
+
+
+def test_library_zip_and_stray_pdf_are_reported_straight_after_the_scan(idx):
+    from tests.test_library_index import body, make_pdf
+    root = lib_with(idx, make_pdf([body("One")]), "one.pdf")
+    (root / "campaigns" / "pack.zip").write_bytes(b"PK\x03\x04")
+    (root / "stray.pdf").write_bytes(make_pdf([body("Two")]))
+    (root / "extras").mkdir()
+    (root / "extras" / "loose.epub").write_bytes(b"x")
+    (root / "extras" / "notes.txt").write_text("not a book")
+    (root / "extras" / ".hidden.pdf").write_bytes(b"x")
+    with library._connect() as conn:
+        library._sync_books(conn, root)          # the scan only: nothing has been indexed yet
+        rows = {r["rel_path"]: dict(r) for r in conn.execute("SELECT * FROM books")}
+    assert rows["campaigns/one.pdf"]["status"] == "pending"
+    assert rows["campaigns/pack.zip"]["status"] == "unreadable" and "archive" in rows["campaigns/pack.zip"]["reason"].lower()
+    for rel in ("stray.pdf", "extras/loose.epub"):
+        assert rows[rel]["status"] == "unreadable" and "campaigns, settings or guidebooks" in rows[rel]["reason"]
+    assert "extras/notes.txt" not in rows and "extras/.hidden.pdf" not in rows
+    assert library.folder_counts(root)["campaigns"] == 2    # strays don't count toward the three folders
 
 
 def test_library_progress_says_scanning_until_the_folder_is_listed(idx, monkeypatch):
