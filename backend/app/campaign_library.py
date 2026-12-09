@@ -20,7 +20,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import db, generator, library_lookup as lk, maps, ollama, scene
+from . import db, generator, library_lookup as lk, maps, ollama, scene, setting_lore
 from . import notebook as notebook_mod
 from .state import CHAPTER_TAG_RE
 
@@ -143,6 +143,12 @@ def _chapter_levels(info: dict, chapter: int) -> tuple:
 
 
 def turn_block(campaign: dict, history: list[dict], settings: dict | None = None) -> dict | None:
+    """The per-turn library block: the adventure's passages (if any) plus setting-book lore for the places in
+    play (`setting_lore`, a "lore" key of titles and pages; works for campaigns with no adventure too)."""
+    return setting_lore.add_to(_adventure_block(campaign, history, settings), campaign, history, settings)
+
+
+def _adventure_block(campaign: dict, history: list[dict], settings: dict | None = None) -> dict | None:
     """The adventure block for this turn: {"text", "used": [{chapter, title, page}], "state"} or None when the
     campaign follows no adventure. state: 'ok', 'off' (library lookup is not allowed) or 'missing' (book gone)."""
     adv = campaign.get("adventure")
@@ -372,8 +378,9 @@ def adventure_status(campaign_id: int) -> dict:
     if campaign is None:
         raise HTTPException(404, "Campaign not found")
     adv = campaign.get("adventure")
+    lore = (turn_block(campaign, db.list_messages(campaign_id)) or {}).get("lore") or []
     if not adv:
-        return {"active": False}
+        return {"active": False, **({"lore": lore} if lore else {})}
     outline = lk.chapter_outline(adv["book"])
     info = lk.level_info(adv["book"]) or {}
     lo, hi = _chapter_levels(info, adv["chapter"])
@@ -382,4 +389,4 @@ def adventure_status(campaign_id: int) -> dict:
             "chapters": len(_content(outline)), "available": bool(outline),
             "level_min": lo, "level_max": hi,
             "used": adv.get("used") or [], "note": adv.get("note") or "", "lookup_allowed": bool(allowed),
-            "reason": allowed.reason, "finished_adventures": adv.get("finished_adventures") or []}
+            "reason": allowed.reason, "finished_adventures": adv.get("finished_adventures") or [], "lore": lore}
