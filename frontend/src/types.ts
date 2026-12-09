@@ -105,6 +105,8 @@ export interface LevelUpOption {
 export interface LevelUpSpec {
   label: string;
   required?: boolean;
+  /** an optional choice a DM-granted level keeps open (the warlock's swaps) */
+  defer_open?: boolean;
   count?: number;
   exact?: boolean;
   kind?: string;
