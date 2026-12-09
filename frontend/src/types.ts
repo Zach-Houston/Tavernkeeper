@@ -349,6 +349,7 @@ export interface Settings {
   auto_checks: boolean;
   agency_check: boolean;
   embed_model: string;
+  library_path?: string;
 }
 
 export interface Status {
@@ -440,4 +441,32 @@ export interface CreationData {
   standard_array: number[];
   point_buy: { costs: Record<string, number>; budget: number };
   ancestries: Record<string, string>;
+}
+
+export type LibraryKind = "adventure" | "setting" | "guidebook";
+
+export interface LibraryBook {
+  path: string;
+  title: string;
+  kind: LibraryKind;
+  status: "pending" | "indexing" | "indexed" | "unreadable";
+  reason: string | null;
+  pages: number;
+  pages_done: number;
+  chapters: number;
+  has_outline: boolean;
+  level_min: number | null;
+  level_max: number | null;
+}
+
+export interface LibraryStatus {
+  path: string;
+  path_exists: boolean;
+  folders: Record<string, number>;
+  books: LibraryBook[];
+  total: number;
+  done: number;
+  indexed: number;
+  unreadable: number;
+  progress: { running: boolean; current: string | null; current_page: number; current_pages: number; error: string | null };
 }

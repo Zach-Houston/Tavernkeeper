@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import builder, consistency, content, db, embed, engine, generator, levelup, maps, memory, notebook, ollama, prompts, rolls, rules
+from . import builder, consistency, content, db, embed, engine, generator, levelup, library, maps, memory, notebook, ollama, prompts, rolls, rules
 from .character import Character
 from .dice import DiceError
 
@@ -88,6 +88,49 @@ def put_settings(body: SettingsIn) -> dict:
     embed.forget_availability()  # the embedding model or Ollama URL may have changed
     return db.update_settings(body.model_dump(exclude_none=True))
 
+
+# --- the local D&D library -------------------------------------------------------------
+
+class LibraryPathIn(BaseModel):
+    path: str = Field("", max_length=1000)
+
+
+class LibraryIndexIn(BaseModel):
+    reindex: bool = False
+    book: str | None = Field(None, max_length=1000)
+
+
+@app.get("/api/library")
+def get_library() -> dict:
+    return library.status()
+
+
+@app.put("/api/library")
+def put_library_path(body: LibraryPathIn) -> dict:
+    if library.is_running():
+        raise HTTPException(409, "Indexing is running. Wait for it to finish or stop it first.")
+    try:
+        library.set_path(body.path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return library.status()
+
+
+@app.post("/api/library/index")
+def index_library(body: LibraryIndexIn | None = None) -> dict:
+    body = body or LibraryIndexIn()
+    if not library.get_path():
+        raise HTTPException(400, "Set the library folder first.")
+    if not Path(library.get_path()).is_dir():
+        raise HTTPException(400, "The library folder doesn't exist.")
+    started = library.start_background(reindex=body.reindex, only=body.book)
+    return {"started": started, "already_running": not started}
+
+
+@app.post("/api/library/stop")
+def stop_library() -> dict:
+    library.request_stop()
+    return {"stopping": library.is_running()}
 
 # --- campaigns -----------------------------------------------------------------
 
