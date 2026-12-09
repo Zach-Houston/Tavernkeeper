@@ -13,6 +13,7 @@ and Lay on Hands (class resources in rules.py). A refused cast or use heals noth
 from __future__ import annotations
 
 import random
+import re
 
 from . import dice, rules, state
 from .character import Character
@@ -51,7 +52,7 @@ def apply(character: Character, declared: dict, rng: random.Random | None = None
     - rolls: dice results the app rolled (healing), to be recorded as the DM's dice
     - note: what the DM is told
     - skip: duplicates to ignore in the DM's reply, as tuples for state.apply_tags
-    - mods: {"reckless": bool, "flurry": bool}, what the app does to the attack roll requests that follow
+    - mods: {"reckless": bool, "flurry": bool, "martial_arts": bool}, what the app does to the attack roll requests that follow
     `ruling` is the referee's ruling for the same action: Reckless Attack and Flurry of Blows need an attack.
     """
     c = character
@@ -60,7 +61,7 @@ def apply(character: Character, declared: dict, rng: random.Random | None = None
     notes: list[str] = []
     skip: list[tuple[str, str]] = []
     who = c.name
-    mods = {"reckless": False, "flurry": False}
+    mods = {"reckless": False, "flurry": False, "martial_arts": False}
     attacking = bool(ruling) and ruling.get("kind") == "attack"
 
     def record(change: dict, ok_note: str, refused_note: str) -> None:
@@ -133,6 +134,9 @@ def apply(character: Character, declared: dict, rng: random.Random | None = None
             if heal_kind:
                 skip.append(("heal", "all"))
 
+    if declared.get("martial_arts"):
+        _martial_arts(c, ruling, attacking, changes, notes, mods)
+
     if not changes:
         return None
     return {"changes": changes, "rolls": rolls_made, "note": " ".join(notes), "skip": skip, "mods": mods}
@@ -159,6 +163,49 @@ def _reckless(c: Character, ruling: dict | None, attacking: bool, changes: list[
     changes.append({"kind": "feature", "text": "Reckless Attack: advantage on melee Strength attacks this turn", "ok": True})
     notes.append(f"{who} attacks recklessly: the app rolls the melee Strength attacks this turn with advantage. Until "
                  f"{who}'s next turn every attack roll against {who} has advantage: roll the enemies' attacks with 2d20kh1.")
+
+
+_BONUS_STRIKE_RE = re.compile(
+    r"(?:bonus[- ]action\s+(?:unarmed\s+)?(?:strike|punch|kick)|bonus\s+(?:unarmed\s+)?(?:strike|punch|kick)"
+    r"|unarmed\s+(?:strike|punch|kick)\s+(?:as|with|using)\s+(?:a|my)\s+bonus"
+    r"|(?:punch|strike|kick)\s+(?:with\s+)?(?:my\s+)?(?:off[- ]?hand|free\s+hand)|off[- ]?hand\s+(?:unarmed\s+)?(?:strike|punch|jab)"
+    r"|martial\s+arts\s+(?:strike|attack|bonus))", re.IGNORECASE)
+
+
+def wants_bonus_strike(text: str) -> bool:
+    """True when the player's action clearly includes a bonus-action unarmed strike ("and a bonus unarmed strike",
+    "punch with my off hand"). The referee reports it too; this catches what it misses."""
+    return bool(_BONUS_STRIKE_RE.search(text))
+
+
+def _martial_arts(c: Character, ruling: dict | None, attacking: bool, changes: list[dict], notes: list[str], mods: dict) -> None:
+    """Martial Arts (monk 1): when the Attack action is made with an unarmed strike or a monk weapon, one unarmed
+    strike as a bonus action (no ki). Flurry of Blows uses the same bonus action, so it replaces it. The app
+    requests the strike after the attack(s), rolled with the Martial Arts die."""
+    who = c.name
+    why = ""
+    if c.char_class.strip().lower() != "monk":
+        why = f"{who} is not a monk (no Martial Arts)"
+    elif rules.cannot_act(c):
+        why = f"{who} can't act ({rules.cannot_act(c)})"
+    elif c.armor not in ("", "none") or c.shield:
+        why = "Martial Arts needs no armor and no shield"
+    elif not attacking:
+        why = "it follows the Attack action, and there is no attack"
+    elif not rules.is_monk_weapon(c, str((ruling or {}).get("weapon", ""))):
+        why = "the Attack action was not made with an unarmed strike or a monk weapon"
+    if why:
+        changes.append({"kind": "feature", "text": f"Martial Arts bonus strike refused: {why}", "ok": False, "refused": True})
+        notes.append(f"The app refused the Martial Arts bonus unarmed strike: {why}. There is no bonus strike; narrate only the attack.")
+        return
+    if mods.get("flurry"):
+        notes.append(f"{who} uses the bonus action on Flurry of Blows, so there is no separate Martial Arts strike this turn.")
+        return
+    rules.sync_martial_die(c)
+    mods["martial_arts"] = True
+    changes.append({"kind": "feature", "text": f"Martial Arts: a bonus-action unarmed strike ({rules.martial_die(c.level)})", "ok": True})
+    notes.append(f"The app requests {who}'s Martial Arts bonus unarmed strike (bonus action, no ki) after the attack. Narrate "
+                 "from its roll; the app rolls its damage, so write no roll for it.")
 
 
 def _ki_option(c: Character, option: str, attacking: bool, changes: list[dict], notes: list[str], mods: dict) -> None:

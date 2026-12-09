@@ -624,7 +624,7 @@ def _weapon_numbers(c: Character, wid: str) -> tuple[int, int, int]:
 
 
 def _martial_die(level: int) -> str:
-    return "1d4" if level < 5 else "1d6" if level < 11 else "1d8" if level < 17 else "1d10"
+    return rules.martial_die(level)
 
 
 def _split_damage(text: str) -> tuple[str, int] | None:
@@ -700,7 +700,9 @@ def _refresh_attacks(c: Character, before: Character | None) -> list[str]:
                 return f"{m.group(1)}{(mod if shift is None else int(m.group(2)) + shift):+d} two-handed"
             row.notes = re.sub(r"(\d+d\d+)([+-]\d+) two-handed", vers, row.notes)
         elif "unarmed" in row.name.lower() and cd.get("martial_arts"):
-            dex, o_dex = _mod(c, "dexterity"), (_mod(before, "dexterity") if before else None)
+            # Martial Arts: the unarmed strike uses Strength or Dexterity, whichever is higher
+            dex = max(_mod(c, "dexterity"), _mod(c, "strength"))
+            o_dex = max(_mod(before, "dexterity"), _mod(before, "strength")) if before else None
             row.to_hit = dex + prof if o_dex is None else row.to_hit + (dex + prof) - (o_dex + old_prof)
             parts = _split_damage(row.damage)
             mod = dex if o_dex is None or not parts else parts[1] + dex - o_dex

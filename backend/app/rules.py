@@ -143,6 +143,41 @@ def attacks_per_action(c: Character) -> int:
     return n
 
 
+def martial_die(level: int) -> str:
+    """The Martial Arts die (SRD 5.1): d4 at levels 1-4, d6 at 5-10, d8 at 11-16, d10 at 17-20."""
+    return "1d4" if level < 5 else "1d6" if level < 11 else "1d8" if level < 17 else "1d10"
+
+
+# Monk weapons: shortswords and simple melee weapons without the two-handed or heavy property.
+MONK_WEAPONS = ("shortsword", "club", "dagger", "handaxe", "javelin", "mace", "quarterstaff", "spear")
+
+
+def is_unarmed_weapon(name: str) -> bool:
+    key = name.strip().lower()
+    return "unarmed" in key or key in ("fist", "fists", "punch", "kick", "headbutt", "")
+
+
+def is_monk_weapon(c: Character, weapon: str) -> bool:
+    """True when `weapon` (as the referee names it) is an unarmed strike or a monk weapon (not a spell attack)."""
+    if is_unarmed_weapon(weapon):
+        return True
+    key = weapon.strip().lower()
+    row = find_attack(c, weapon)
+    if row is not None and (key in row.name.lower() or row.name.lower() in key):
+        if "spell attack" in row.notes.lower():
+            return False
+        key = row.name.lower()
+    return any(re.search(rf"\b{w}s?\b", key) for w in MONK_WEAPONS)
+
+
+def sync_martial_die(c: Character) -> None:
+    """Put the Martial Arts die of the monk's level on the sheet's unarmed strike row, keeping its modifier."""
+    for a in c.attacks:
+        m = re.fullmatch(r"\s*\d+d\d+(\s*[+-]\s*\d+)?\s*", a.damage)
+        if "unarmed" in a.name.lower() and m:
+            a.damage = martial_die(c.level) + (m.group(1) or "").replace(" ", "")
+
+
 def has_reckless_attack(c: Character) -> bool:
     return (c.char_class.strip().lower() == "barbarian" and c.level >= 2) or any(
         f.strip().lower().startswith("reckless attack") for f in c.features)

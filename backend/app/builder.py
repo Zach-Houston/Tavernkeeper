@@ -273,7 +273,8 @@ def build(b: BuildIn) -> Character:
     # Attacks
     attacks = [_weapon_attack(wid, cls, final, prof, style) for wid, _ in kit["weapons"]]
     if cls.get("martial_arts"):
-        attacks.append(Attack(name="Unarmed strike", to_hit=dex + prof, damage=f"1d4{dex:+d}" if dex else "1d4",
+        best = max(dex, ability_mod(final["strength"]))  # Martial Arts: Strength or Dexterity, whichever is higher
+        attacks.append(Attack(name="Unarmed strike", to_hit=best + prof, damage=f"1d4{best:+d}" if best else "1d4",
                               damage_type="bludgeoning", notes="martial arts; bonus action after attacking"))
     spell_lines, spell_attacks, spell_features = _spellcasting(b, cls, final, prof)
     attacks += spell_attacks
