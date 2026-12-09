@@ -131,10 +131,12 @@ def build_fields(data: dict, level: int) -> dict:
     }
 
 
-async def generate(premise: str, level: int = 1, name: str | None = None) -> AsyncIterator[dict]:
-    """Stream progress events, then {"type": "campaign"} with the created campaign."""
+async def generate(premise: str, level: int = 1, name: str | None = None, *, messages: list[dict] | None = None,
+                   extra: dict | None = None) -> AsyncIterator[dict]:
+    """Stream progress events, then {"type": "campaign"} with the created campaign. `messages` replaces the
+    premise prompt and `extra` adds campaign fields (a library adventure uses both: see campaign_library.py)."""
     settings = db.get_settings()
-    messages = [
+    messages = messages or [
         {"role": "system", "content": DESIGNER.format(level=level, bestiary=_bestiary())},
         {"role": "user", "content": f"Premise: {premise.strip()}"},
     ]
@@ -156,4 +158,5 @@ async def generate(premise: str, level: int = 1, name: str | None = None) -> Asy
         raise ollama.OllamaError(str(e)) from e
     if name and name.strip():
         fields["name"] = name.strip()
+    fields.update(extra or {})
     yield {"type": "campaign", "campaign": db.create_campaign(fields)}

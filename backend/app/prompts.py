@@ -25,7 +25,7 @@ import hashlib
 import math
 import re
 
-from . import combat, content, maps, notebook, rolls, scene, state
+from . import campaign_library, combat, content, maps, notebook, rolls, scene, state
 from .character import Character, sheet_summary
 
 # Rough token estimate; good enough for trimming history to the context window.
@@ -275,6 +275,8 @@ def stable_sections(campaign: dict) -> list[tuple[str, str]]:
             "## Bestiary roster (5e SRD creatures in this campaign; full stat blocks for creatures in the "
             "scene are in the campaign state; scale numbers for a solo hero)\n"
             + "\n".join(_monster_line(m) for m in bestiary))))
+    if section := campaign_library.stable_section(campaign):
+        parts.append(section)
     if campaign.get("journal"):
         parts.append(("Pinned notes", "## Player's pinned notes (always keep these in mind)\n" + campaign["journal"]))
     if campaign.get("chronicle"):
@@ -474,6 +476,7 @@ def refusals(messages: list[dict]) -> list[str]:
                            "attempt failing (the spell fizzling, or the hero realising they're out of it).")
         out += [f"- {note}" for note in m.get("data", {}).get("corrections", [])]
         out += [f"- {n['tell']}" for n in m.get("data", {}).get("map_notes", []) if n.get("tell")]
+        out += [f"- {n['tell']}" for n in m.get("data", {}).get("adventure_notes", []) if n.get("tell")]
     return out
 
 
@@ -678,11 +681,15 @@ def _ctx(m: dict) -> dict:
 
 
 def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: dict | None = None,
-                  semantic: dict[str, float] | None = None) -> dict:
+                  semantic: dict[str, float] | None = None, adventure: str = "") -> dict:
     """Assemble the DM request so it extends the previous one wherever possible.
 
     Returns {"messages", "snapshot", "new_snapshot", "attach", "report"}. The caller stores a new
     snapshot and the `attach` (message id, ctx) so the next request renders identically.
+
+    `adventure` is the library adventure block for this turn (see campaign_library.py). It is appended to
+    the newest message at request time and never stored, so the next request's prefix is the same up to
+    that message and the stable system prompt never changes with it.
     """
     stable = system_prompt(campaign)
     pending = unsummarized(campaign, history)
@@ -699,7 +706,7 @@ def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: d
 
     def window(base: int, system_tokens: int) -> list[dict]:
         budget = (num_ctx - RESPONSE_RESERVE_TOKENS - system_tokens - tokens(_opening(campaign))
-                  - int(RECALL_LIMIT * RECALL_CHARS / CHARS_PER_TOKEN))
+                  - int(RECALL_LIMIT * RECALL_CHARS / CHARS_PER_TOKEN) - tokens(adventure))
         kept: list[dict] = []
         for m in reversed(pending):
             cost = tokens(history_message(m, base)["content"])
@@ -748,6 +755,8 @@ def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: d
         turns.append({"role": "user", "content": "[Continue.]"})
     system = stable + "\n\n" + _snapshot_text(snapshot)
     messages = [{"role": "system", "content": system}] + _merge([{"role": "user", "content": _opening(campaign)}] + turns)
+    if adventure:
+        messages[-1] = {**messages[-1], "content": messages[-1]["content"] + "\n\n" + adventure}
 
     updates = sum(tokens(_ctx(m).get("delta") or "") for m in kept if m["id"] > base)
     parts = [{"label": label, "tokens": tokens(text), "kind": "stable"} for label, text in stable_sections(campaign)]
@@ -755,6 +764,7 @@ def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: d
               for label, text in snapshot["sections"]]
     parts += [
         {"label": "State updates since the snapshot", "tokens": updates, "kind": "turn"},
+        *([{"label": "Library passages (this turn)", "tokens": tokens(adventure), "kind": "turn"}] if adventure else []),
         {"label": f"Recent messages ({len(kept)})",
          "tokens": sum(tokens(history_message(m)["content"]) for m in kept) + tokens(_opening(campaign)),
          "kind": "history"},
@@ -792,8 +802,9 @@ def continuation(campaign: dict, history: list[dict], num_ctx: int, snapshot: di
     return messages + [{"role": "user", "content": task}]
 
 
-def context_report(campaign: dict, history: list[dict], num_ctx: int, snapshot: dict | None = None) -> dict:
+def context_report(campaign: dict, history: list[dict], num_ctx: int, snapshot: dict | None = None,
+                   adventure: str = "") -> dict:
     """Token cost of each part of the next DM request, for the context meter."""
-    report = build_request(campaign, history, num_ctx, snapshot)["report"]
+    report = build_request(campaign, history, num_ctx, snapshot, adventure=adventure)["report"]
     used = sum(p["tokens"] for p in report["parts"])
     return {"num_ctx": num_ctx, "used": used, **report}

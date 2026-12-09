@@ -321,6 +321,7 @@ export default function App() {
       {dialog === "new" && (
         <NewCampaignDialog
           onClose={() => setDialog(null)}
+          onOpenSettings={() => setDialog("settings")}
           onCreated={async (c) => {
             await refreshList();
             setCurrent(c);

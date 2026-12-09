@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, streamGenerate } from "../api";
+import { api, streamFromLibrary, streamGenerate } from "../api";
 import { LibrarySection } from "./LibrarySection";
-import type { Campaign, CampaignSummary, Settings, Status, Template } from "../types";
+import type { AdventureList, Campaign, GenerateEvent, CampaignSummary, Settings, Status, Template } from "../types";
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   useEffect(() => {
@@ -23,15 +23,22 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
 }
 
 const GENERATE = "__generate";
+const LIBRARY = "__library";
 const GENERATE_STEPS = 6;
 
 export function NewCampaignDialog({
   onClose,
   onCreated,
+  onOpenSettings,
 }: {
   onClose: () => void;
   onCreated: (c: Campaign) => void;
+  onOpenSettings?: () => void;
 }) {
+  const [lib, setLib] = useState<AdventureList | null>(null);
+  const [book, setBook] = useState("");
+  const [chapter, setChapter] = useState(1);
+  const [fits, setFits] = useState(false);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [selected, setSelected] = useState<string>("");
   const [name, setName] = useState("");
@@ -47,10 +54,16 @@ export function NewCampaignDialog({
       setTemplates(ts);
       setSelected(ts.find((t) => t.id !== "blank")?.id ?? ts[0]?.id ?? "blank");
     });
+    api.adventures().then(setLib).catch(() => setLib({ adventures: [], lookup_allowed: true, reason: "" }));
     return () => abortRef.current?.abort();
   }, []);
 
-  const generating = selected === GENERATE;
+  const fromLibrary = selected === LIBRARY;
+  const generating = selected === GENERATE || fromLibrary;
+  const adventures = (lib?.adventures ?? []).filter(
+    (a) => !fits || ((a.level_min == null || a.level_min <= level) && (a.level_max == null || a.level_max >= level)),
+  );
+  const chosen = adventures.find((a) => a.path === book);
 
   const create = async () => {
     setBusy(true);
@@ -64,15 +77,13 @@ export function NewCampaignDialog({
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       let created: Campaign | null = null;
-      await streamGenerate(
-        { premise, level, name: name || undefined },
-        (e) => {
+      const onEvent = (e: GenerateEvent) => {
           if (e.type === "progress") setProgress((p) => [...p, { label: e.label, step: e.step }]);
           else if (e.type === "campaign") created = e.campaign;
           else if (e.type === "error") setError(e.error);
-        },
-        ctrl.signal,
-      );
+      };
+      if (fromLibrary) await streamFromLibrary({ book, chapter, level, name: name || undefined }, onEvent, ctrl.signal);
+      else await streamGenerate({ premise, level, name: name || undefined }, onEvent, ctrl.signal);
       if (created) onCreated(created);
     } catch (e) {
       if ((e as Error).name !== "AbortError") setError(String((e as Error).message));
@@ -96,6 +107,21 @@ export function NewCampaignDialog({
             plot threads with clues, NPCs with secrets, and the DM's starting notebook. Takes about 30 seconds.
           </span>
         </button>
+        <button
+          className={`template generate ${fromLibrary ? "selected" : ""}`}
+          onClick={() => {
+            if (!lib || lib.adventures.length === 0) onOpenSettings?.();
+            else setSelected(LIBRARY);
+          }}
+          disabled={busy}
+        >
+          <strong>📚 From a library adventure</strong>
+          <span>
+            {lib && lib.adventures.length === 0
+              ? "Set up your library in Settings"
+              : "Play one of the adventures from your own library. The DM gets the passages for the current chapter, area and people each turn, never the whole book."}
+          </span>
+        </button>
         {templates.map((t) => (
           <button
             key={t.id}
@@ -108,7 +134,50 @@ export function NewCampaignDialog({
           </button>
         ))}
       </div>
-      {generating && (
+      {fromLibrary && (
+        <>
+          {lib && !lib.lookup_allowed && <div className="error-banner">{lib.reason}</div>}
+          <label className="check">
+            <input type="checkbox" checked={fits} disabled={busy} onChange={(e) => setFits(e.target.checked)} /> Fits my level
+          </label>
+          <div className="templates">
+            {adventures.map((a) => (
+              <button
+                key={a.path}
+                className={`template ${book === a.path ? "selected" : ""}`}
+                disabled={busy}
+                onClick={() => { setBook(a.path); setChapter(1); }}
+              >
+                <strong>{a.title}</strong>
+                <span>
+                  {a.chapters.length} chapters · {a.pages} pages
+                  {a.level_min != null && ` · ${a.level_max != null && a.level_max !== a.level_min ? `levels ${a.level_min}-${a.level_max}` : `level ${a.level_min}`}`}
+                </span>
+              </button>
+            ))}
+            {adventures.length === 0 && <small className="muted">No adventure fits that level. Untick "Fits my level" to see them all.</small>}
+          </div>
+          {chosen && (
+            <label>
+              Start at chapter
+              <select value={chapter} disabled={busy} onChange={(e) => setChapter(parseInt(e.target.value, 10))}>
+                {chosen.chapters.map((c) => (
+                  <option key={c.chapter} value={c.chapter}>
+                    {c.chapter}. {c.title}
+                    {c.level_min != null ? ` (${c.level_max != null && c.level_max !== c.level_min ? `levels ${c.level_min}-${c.level_max}` : `level ${c.level_min}`})` : ""}
+                  </option>
+                ))}
+              </select>
+              {chapter > 1 && (
+                <small className="muted">
+                  The DM gets a short catch-up note for the earlier chapters; you can edit it on the Campaign tab (Pinned notes).
+                </small>
+              )}
+            </label>
+          )}
+        </>
+      )}
+      {selected === GENERATE && (
         <>
           <label>
             Premise
@@ -120,6 +189,10 @@ export function NewCampaignDialog({
               placeholder="e.g. A smuggler's port where the tide brings in drowned sailors who walk ashore at night. Gritty, a little cosmic horror."
             />
           </label>
+        </>
+      )}
+      {generating && (
+        <>
           <label>
             Hero level
             <input
@@ -159,7 +232,7 @@ export function NewCampaignDialog({
         <button onClick={onClose}>Cancel</button>
         <button
           className="primary"
-          disabled={!selected || busy || (generating && premise.trim().length < 3)}
+          disabled={!selected || busy || (fromLibrary ? !chosen : generating && premise.trim().length < 3)}
           onClick={create}
         >
           {generating ? (busy ? "Generating…" : "Generate") : "Create"}

@@ -1,5 +1,7 @@
 import type {
   CreationData,
+  AdventureList,
+  AdventureStatus,
   Campaign,
   CampaignSummary,
   Layout,
@@ -55,7 +57,7 @@ export const api = {
   updateCampaign: (
     id: number,
     patch: Partial<
-      Omit<Campaign, "id" | "character" | "chronicle_through" | "notebook_through" | "codex_through" | "audit" | "audit_through" | "atlas_through" | "combat" | "layout">
+      Omit<Campaign, "id" | "character" | "chronicle_through" | "notebook_through" | "codex_through" | "audit" | "audit_through" | "atlas_through" | "combat" | "layout" | "adventure">
     > & {
       character?: Character;
     },
@@ -67,6 +69,8 @@ export const api = {
   deleteCampaign: (id: number) => request<void>(`/campaigns/${id}`, { method: "DELETE" }),
   messages: (id: number) => request<Message[]>(`/campaigns/${id}/messages`),
   context: (id: number) => request<ContextReport>(`/campaigns/${id}/context`),
+  adventures: () => request<AdventureList>("/library/adventures"),
+  adventure: (id: number) => request<AdventureStatus>(`/campaigns/${id}/adventure`),
   revision: (id: number) => request<{ revision: string }>(`/campaigns/${id}/revision`),
   map: (id: number) => request<Layout>(`/campaigns/${id}/map`),
   settled: (id: number) => request<Campaign>(`/campaigns/${id}/settled`),
@@ -111,6 +115,15 @@ export function streamGenerate(
   signal: AbortSignal,
 ): Promise<void> {
   return streamEvents<GenerateEvent>("/campaigns/generate", body, onEvent, signal);
+}
+
+/** Design a campaign from one chapter of a library adventure. */
+export function streamFromLibrary(
+  body: { book: string; chapter: number; level: number; name?: string },
+  onEvent: (e: GenerateEvent) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  return streamEvents<GenerateEvent>("/campaigns/from-library", body, onEvent, signal);
 }
 
 async function streamEvents<T>(
