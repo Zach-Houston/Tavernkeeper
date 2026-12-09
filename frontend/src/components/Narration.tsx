@@ -4,7 +4,7 @@ import type { CodexEntry } from "../codex";
 const TAG_RE = /\[\[\s*(roll|check|save|attack|contest)\b\s*([\s\S]*?)\]\]/i;
 // Sheet and combat-tracker tags show as chips or in the tracker, not inline.
 const HIDDEN_TAG_RE =
-  /[ \t]*\[\[\s*(damage|heal|temp\s*hp|item|gold|condition|xp|level\s*up|set|spawn|hurt|remove|end\s+combat)\b[\s\S]*?\]\]/gi;
+  /[ \t]*\[\[\s*(damage|heal|temp\s*hp|item|gold|condition|xp|level\s*up|set|spawn|hurt|remove|end\s+combat|map)\b[\s\S]*?\]\]/gi;
 const INLINE_RE =
   /(\[\[[\s\S]*?\]\])|(\*\*[^*]+\*\*)|(\*[^*\n]+\*)|("[^"\n]{2,}"|“[^”\n]{2,}”)/g;
 

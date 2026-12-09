@@ -9,7 +9,7 @@ import logging
 import random
 from typing import AsyncIterator, Awaitable
 
-from . import agency, combat, db, declared, dicefix, embed, levelup, ollama, prompts, referee, rolls, rules, state
+from . import agency, combat, db, declared, dicefix, embed, levelup, maps, maptags, ollama, prompts, referee, rolls, rules, scene, state
 from .character import Character
 
 log = logging.getLogger(__name__)
@@ -152,6 +152,7 @@ def resolve_pending(campaign: dict, message_id: int, index: int, rng: random.Ran
     roll_msg = db.add_message(campaign["id"], "roll", result["summary"], result)
     if new_fight is not None:
         db.add_snapshot("encounters", campaign["id"], roll_msg["id"], json.dumps(new_fight))
+        _apply_map_tags(campaign["id"], "", roll_msg["id"])  # a foe at 0 HP is marked down on the map
     req["resolved"] = roll_msg["id"]
     if foe is not None and new_fight is not None and (combat.find(new_fight, foe["name"]) or {}).get("hp", 1) <= 0:
         # The foe dropped: the rest of the batch aimed at it is not rolled (the hero may turn on another foe).
@@ -189,6 +190,27 @@ def _apply_combat_tags(campaign: dict, text: str, message_id: int) -> dict | Non
     msg = db.get_message(message_id)
     if msg is not None and notes:
         db.update_message_data(message_id, {**msg["data"], "combat_notes": notes})
+    return new
+
+
+def _map_context(campaign: dict) -> dict:
+    here = scene.parse(campaign.get("atlas") or "")["scene"]
+    return {"hero": campaign["character"].get("name", ""), "combat": campaign.get("combat"),
+            "present": here.get("present") or [], "location": here.get("location") or ""}
+
+
+def _apply_map_tags(campaign_id: int, text: str, message_id: int) -> dict | None:
+    """Apply the DM's [[map ...]] tags (and bring tracked creatures onto the map; `text` may be empty for that
+    alone). The app validates every tag: refused ones change nothing and are kept as notes the DM reads next
+    turn. Returns the new layout if it changed. The layout is snapshotted against the message, so Rewind and
+    Regenerate roll it back."""
+    campaign = db.get_campaign(campaign_id)
+    new, notes = maptags.apply(campaign["layout"], text, _map_context(campaign))
+    if new is not None:
+        db.add_snapshot("layouts", campaign_id, message_id, maps.dumps(new))
+    msg = db.get_message(message_id)
+    if notes and msg is not None:
+        db.update_message_data(message_id, {**msg["data"], "map_notes": notes})
     return new
 
 
@@ -345,6 +367,10 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
         fight = _apply_combat_tags(campaign, text, dm_msg["id"])
         if fight is not None:
             dm_msg = db.get_message(dm_msg["id"])
+        layout = None
+        if fight is not None or maptags.has_tags(text):
+            layout = _apply_map_tags(campaign_id, text, dm_msg["id"])
+            dm_msg = db.get_message(dm_msg["id"])
         for roll_msg in made_msgs:
             yield {"type": "message", "message": roll_msg}
         yield {"type": "message", "message": dm_msg}
@@ -352,6 +378,8 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
             yield {"type": "character", "character": character}
         if fight is not None:
             yield {"type": "combat", "combat": fight}
+        if layout is not None:
+            yield {"type": "map", "map": maps.to_json(layout, campaign["character"].get("name", ""))}
 
         dm_rolls = [r for r in rolls.parse_tags(text) if r.kind == "roll"]
         if not reviewed and (not dm_rolls or dm_msg["data"]["requests"]):
@@ -452,6 +480,7 @@ async def _referee(campaign_id: int) -> tuple[dict | None, list[dict]]:
     text = referee.request_text(ruling, campaign.get("combat"))
     msg = db.add_message(campaign_id, "dm", text, {"requests": referee.pending_requests(text), "referee": ruling})
     if _apply_combat_tags(campaign, text, msg["id"]) is not None:  # an attack put its target on the tracker
+        _apply_map_tags(campaign_id, "", msg["id"])
         msg = db.get_message(msg["id"])
     return msg, sheet_msgs
 

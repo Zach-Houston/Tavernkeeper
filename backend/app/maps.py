@@ -29,7 +29,38 @@ blocking features are impassable. A path is for the mover's whole footprint: eve
 be allowed for each of those squares, so it cannot fit through a 1-square door or gap (it needs its full
 footprint and cannot squeeze). Path squares are the mover's origin (top-left) square.
 
+Optional extras: the layout may carry "name" (the place it draws, set by `[[map new ...]]`) and
+"came_from" (the place the hero left, used to put the hero at the exit they came through); a token may
+carry "down": true (a foe at 0 HP, which stays on the map until the fight ends).
+
 Everything here is pure: functions take and return plain dicts and never touch the database.
+
+The DM's `[[map ...]]` tags (maptags.py) are the only way the model changes the layout. The app validates
+each one with `validate` against the current layout; an invalid tag is refused, nothing changes and the DM
+is told why next turn. Layout tags come first, then placements, then moves in the order written.
+
+    [[map new The cellar]]                          a new place: replaces the layout (the hero and tracked creatures
+                                                    are put on it by the app)
+    [[map area Kitchen 12,0 6x8]]                   area: name, top-left x,y, width x height in squares
+    [[map door Kitchen door 11,4 to Kitchen closed]]   exit on an area's edge. Kinds: door, opening, archway, stairs, window,
+    [[map exit Front door 5,7 to the village square]]  passage, gate, hatch ("exit" = door). `to` is an area on the map (the
+                                                    square across the edge must belong to it) or a place off the map;
+                                                    optional `from <area>`, and open / closed / locked (doors and gates
+                                                    default to closed, other exits to open)
+    [[map feature Bar counter 8,1 3x1]]             a fixture (w x h defaults to 1x1); add "walkable" for a rug or a
+                                                    puddle: anything else blocks movement
+    [[map open Kitchen door]]  [[map close ...]]  [[map lock ...]]  [[map unlock ...]]   an exit's state
+    [[map place Goblin 2 at 6,3]]                   put a creature on the map (a tracked creature, an NPC in the scene's
+                                                    present list); a taken or invalid square falls back to the nearest
+                                                    free one. [[spawn goblin at 6,3]] says the same. The hero is placed
+                                                    by the app, never by a tag
+    [[map move Goblin 2 to 4,3]]  [[map move Goblin 2 to Rowan]]   walks the creature along the shortest path, at most its
+                                                    walking speed (stat block, default 30 ft) and stops where that runs out
+                                                    (the DM is told where); no path = refused. The hero is never moved by a tag
+    [[map remove Bar counter]]                      takes a feature, an exit or a creature off the map
+
+Creatures on the combat tracker are on the map automatically (a foe at 0 HP stays as a token marked down; a foe that
+is removed from the tracker, and every creature when the fight ends, leaves the map).
 """
 
 from __future__ import annotations
@@ -71,6 +102,9 @@ def load(raw: object) -> dict:
     if not isinstance(raw, dict):
         return empty()
     out = empty()
+    for key in ("name", "came_from"):
+        if isinstance(raw.get(key), str) and raw[key].strip():
+            out[key] = raw[key].strip()
     for key in ("areas", "exits", "features", "tokens"):
         items = raw.get(key)
         out[key] = [dict(i) for i in items if isinstance(i, dict)] if isinstance(items, list) else []
@@ -103,6 +137,11 @@ def validate(layout: object) -> list[str]:
     for key in ("areas", "exits", "features", "tokens"):
         if key in layout and not isinstance(layout[key], list):
             errors.append(f"'{key}' must be a list.")
+    if errors:
+        return errors
+    for key in ("name", "came_from"):
+        if key in layout and not isinstance(layout[key], str):
+            errors.append(f"'{key}' must be text.")
     if errors:
         return errors
     lists = {k: layout.get(k) or [] for k in ("areas", "exits", "features", "tokens")}
@@ -184,6 +223,12 @@ def validate(layout: object) -> list[str]:
         to = e.get("to")
         if to is not None and (to not in area_ids or to == src):
             errors.append(f"{label}: 'to' must be null or the id of a different area on the map.")
+        elif to is not None and to in good_areas:
+            tx, ty, tw, th = good_areas[to]
+            if not any(tx <= e["x"] + dx < tx + tw and ty <= e["y"] + dy < ty + th
+                       for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                errors.append(f"{label}: it leads to area {to!r}, but the square across its edge is not in that area "
+                              "(an exit between two areas must sit on the wall they share).")
         if e.get("to_name") is not None and not isinstance(e["to_name"], str):
             errors.append(f"{label}: 'to_name' must be text.")
         if (e["x"], e["y"]) in exit_squares:
@@ -234,6 +279,8 @@ def validate(layout: object) -> list[str]:
             errors.append(f"{label}: kind must be one of {', '.join(TOKEN_KINDS)}.")
         if t.get("combatant") is not None and not isinstance(t["combatant"], str):
             errors.append(f"{label}: 'combatant' must be text.")
+        if "down" in t and not isinstance(t["down"], bool):
+            errors.append(f"{label}: 'down' must be true or false.")
         if not need("Token", t, ("x", "y", "size")):
             continue
         if not 1 <= t["size"] <= MAX_TOKEN_SIZE:
@@ -252,6 +299,13 @@ def validate(layout: object) -> list[str]:
                 break
         else:
             taken.update({sq: t.get("name") or t.get("id") for sq in mine})
+    if not errors:
+        whole = load(layout)
+        for t in whole["tokens"]:
+            if t["size"] > 1 and len({area_of(*sq) for sq in squares(t)}) > 1 and not walkable(whole, t["x"], t["y"], t["size"]):
+                errors.append(f"Token {t['name']!r}: it is {t['size']}x{t['size']} squares and would straddle two areas; "
+                              "a creature that big can only stand across a boundary where an open exit joins them "
+                              "and the exit is as wide as it is.")
     return errors
 
 
@@ -425,7 +479,8 @@ def render_for_dm(layout: dict | None, hero_name: str = "") -> str:
     layout = load(layout)
     if is_empty(layout):
         return ""
-    lines = ["## Map (5-ft squares; x east, y south, from the top-left square 0,0). The app owns positions and "
+    of = f" of {layout['name']}" if layout.get("name") else ""
+    lines = [f"## Map{of} (5-ft squares; x east, y south, from the top-left square 0,0). The app owns positions and "
              "distances: use them as written, never move anyone yourself."]
     for a in layout["areas"]:
         note = f" - {a['note']}" if a.get("note") else ""
@@ -443,5 +498,45 @@ def render_for_dm(layout: dict | None, hero_name: str = "") -> str:
     for t in layout["tokens"]:
         size = f", {t['size']}x{t['size']} squares" if t.get("size", 1) > 1 else ""
         dist = f", {distance_ft(h, t)} ft from {h['name']}" if h is not None and t is not h else ""
-        lines.append(f"{t['name']} ({t['kind']}{size}) at {t['x']},{t['y']}{dist}")
+        down = ", DOWN" if t.get("down") else ""
+        lines.append(f"{t['name']} ({t['kind']}{size}{down}) at {t['x']},{t['y']}{dist}")
     return "\n".join(lines)
+
+
+def _line_key(line: str) -> str:
+    """What a rendered map line is about (its kind and name), so a changed line replaces the old one."""
+    return re.split(r"\s\(|:\s", line, maxsplit=1)[0]
+
+
+def diff_for_dm(old: str, new: str) -> str:
+    """The map part of a <dm-update>: only the lines that changed since `old` (both are `render_for_dm` text).
+    A map that appears, is cleared, or is for another place is sent whole; otherwise a moved token (with its
+    new distance), an added or removed area, exit or feature, and an exit's new state are one line each."""
+    if not new:
+        return "## Map\nThe map is cleared." if old else ""
+    if not old or new.splitlines()[0] != old.splitlines()[0]:
+        return new
+    before, after = old.splitlines()[1:], new.splitlines()[1:]
+    old_set, new_keys = set(before), {_line_key(line) for line in after}
+    lines = [line for line in after if line not in old_set]
+    lines += [f"{_line_key(line)}: (no longer on the map)" for line in before if _line_key(line) not in new_keys]
+    return ("## Map changes (the app moved or changed these; everything else on the map is as before)\n"
+            + "\n".join(lines)) if lines else ""
+
+
+_STOP = {"the", "a", "an", "of", "at", "in", "on", "to", "and", "near", "by", "from", "inside", "outside"}
+
+
+def words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", str(text).lower()) if w not in _STOP}
+
+
+def place_gap(layout: dict | None, location: str) -> str:
+    """The scene's location when it no longer matches the place the layout draws (the hero walked on and the
+    DM wrote no `[[map new]]`), else "". A layout with no name, or no layout at all, never has a gap: the app
+    does not guess where the hero is."""
+    layout = load(layout)
+    if is_empty(layout) or not layout.get("name") or not str(location or "").strip():
+        return ""
+    drawn = words(layout["name"]).union(*(words(a.get("name", "")) for a in layout["areas"]))
+    return "" if drawn & words(location) else str(location).strip()

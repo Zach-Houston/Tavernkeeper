@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 
-from . import rules
+from . import maptags, rules
 from .character import ABILITIES, Character, Resource, ability_mod, fmt_gold, resolve_ability, xp_for_next_level
 
 STATE_TAG_RE = re.compile(
@@ -41,7 +41,7 @@ def parse_tags(text: str) -> list[tuple[str, str]]:
 
 
 def strip_tags(text: str) -> str:
-    return STATE_TAG_RE.sub("", text)
+    return maptags.TAG_RE.sub("", STATE_TAG_RE.sub("", text))
 
 
 # --- inventory helpers -----------------------------------------------------------

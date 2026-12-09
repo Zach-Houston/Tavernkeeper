@@ -123,6 +123,11 @@ surrenders: [[remove Goblin 3]]. When the fight is over: [[end combat]].
 - The combat tracker in the campaign state lists the initiative order and current hit points: follow \
 its order and its numbers. A creature at 0 HP is down.
 
+## The map
+The app draws a map of the current place from tags you write and owns every position and distance. Sketch a place when {name} arrives somewhere new or a fight starts, in squares of 5 ft (x east, y south, from 0,0): [[map new The cellar]], [[map area Cellar 0,0 10x8]], [[map door Cellar door 4,0 to the kitchen closed]] (exits: door, opening, archway, stairs, window, passage, gate, hatch; `to` is an area on the map or a place off it), [[map feature Barrels 7,1 2x2]]. Change an exit with [[map open Cellar door]], [[map close ...]], [[map lock ...]], [[map unlock ...]]. The app puts {name} on the map itself and puts every creature you [[spawn]] on it; [[map place Goblin 2 at 6,3]] (or [[spawn goblin at 6,3]]) chooses its square, and an NPC from the scene can be placed the same way.
+- Move creatures only with [[map move Goblin 2 to 4,3]] or [[map move Goblin 2 to {name}]] (next to {name}); the app walks them along a real path, at most their speed. When the app says one stopped short or couldn't move, narrate that. Never move a creature by narration alone.
+- Use the distances and positions from the map exactly as given. Never move {name} with a tag, and never narrate {name} moving somewhere the player didn't say. If a map tag is refused, nothing changed: describe the world as the map stands, or fix the tag.
+
 ## Campaign state and updates
 The end of this system prompt holds the campaign state at one point in the story. After that, some \
 messages begin with a <dm-update> block from the app (not from the player) listing what has changed \
@@ -371,8 +376,14 @@ def current_state(campaign: dict, recent: list[dict]) -> dict:
         "monsters": [m["id"] for m in _scene_monsters(campaign, words, phrase)],
         "atlas": campaign.get("atlas") or "",
         "map": maps.render_for_dm(campaign.get("layout"), c.name),
+        "map_gap": maps.place_gap(campaign.get("layout"), scene.parse(campaign.get("atlas") or "")["scene"].get("location", "")),
         "combat": combat.render_for_dm(campaign.get("combat"), c.name),
     }
+
+
+def _map_gap_note(location: str) -> str:
+    return (f"(The scene has moved on to {location}, but the map above still draws the old place. The app doesn't guess: "
+            "sketch the new place with [[map new ...]] and its areas, exits and features, or the old map stays.)")
 
 
 def snapshot_sections(campaign: dict, state: dict, recent: list[dict], recalled: list[str],
@@ -387,7 +398,8 @@ def snapshot_sections(campaign: dict, state: dict, recent: list[dict], recalled:
     if state.get("atlas"):
         parts.append(("Scene", f"## Where {name} is now, and known locations\n" + scene.view(state["atlas"], lambda n: mentions(n, words, phrase))))
     if state.get("map"):
-        parts.append(("Map", state["map"]))
+        gap = ("\n" + _map_gap_note(state["map_gap"])) if state.get("map_gap") else ""
+        parts.append(("Map", state["map"] + gap))
     if state.get("combat"):
         parts.append(("Combat tracker", state["combat"]))
     blocks = [_monster_block(known[mid]) for mid in state["monsters"] if mid in known]
@@ -461,6 +473,7 @@ def refusals(messages: list[dict]) -> list[str]:
                 out.append(f"- The app refused: {ch['text']}. It didn't happen and nothing was spent. Narrate the "
                            "attempt failing (the spell fizzling, or the hero realising they're out of it).")
         out += [f"- {note}" for note in m.get("data", {}).get("corrections", [])]
+        out += [f"- {n['tell']}" for n in m.get("data", {}).get("map_notes", []) if n.get("tell")]
     return out
 
 
@@ -505,8 +518,11 @@ def state_delta(campaign: dict, old: dict, new: dict, recalled: list[str], refus
             lines.append("Location facts:\n" + "\n".join(f"- {n}: {t}" for n, t in changed.items()))
         if lines:
             parts.append(f"## Scene changes (where {name} is now)\n" + "\n".join(lines))
-    if new.get("map", "") != old.get("map", ""):
-        parts.append(new.get("map") or "## Map\nThe map is cleared.")
+    map_lines = maps.diff_for_dm(old.get("map", ""), new.get("map", ""))
+    if map_lines:
+        parts.append(map_lines)
+    if new.get("map_gap") and new.get("map_gap") != old.get("map_gap"):
+        parts.append("## Map\n" + _map_gap_note(new["map_gap"]))
     if new.get("combat", "") != old.get("combat", ""):
         parts.append(new.get("combat") or "## Combat tracker\nThe fight is over.")
     known = content.monsters()

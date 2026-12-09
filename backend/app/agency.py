@@ -18,7 +18,7 @@ import json
 import re
 from collections import Counter
 
-from . import combat, db, ollama, prompts, rolls
+from . import combat, db, maptags, ollama, prompts, rolls
 
 SCHEMA = {
     "type": "object",
@@ -129,7 +129,8 @@ def accept_revision(original: str, revised: str, needed: list[str] = ()) -> bool
     added_rolls = [t for t in added.elements() if (p := rolls.parse_tags(t)) and p[0].kind in _ROLL_KINDS]
     if len(added_rolls) < len(needed) or len(added_rolls) != sum(added.values()):
         return False  # a needed roll is missing, or something other than rolls was added
-    return Counter(combat.COMBAT_TAG_RE.findall(original)) == Counter(combat.COMBAT_TAG_RE.findall(revised))
+    return all(Counter(rx.findall(original)) == Counter(rx.findall(revised))
+               for rx in (combat.COMBAT_TAG_RE, maptags.TAG_RE))
 
 
 def _problems(name: str, quotes: list[str], unrolled: list[dict]) -> str:
