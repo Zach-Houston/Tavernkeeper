@@ -19,10 +19,12 @@ off, and none of it is stored here: cards hold titles, chapter numbers and the m
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import logging
 import re
+import uuid
 from collections import Counter
 
 from fastapi import APIRouter, HTTPException
@@ -53,9 +55,6 @@ class ChainError(Exception):
 
 # --- the record ---------------------------------------------------------------------------------------------
 
-def _last_id(campaign_id: int) -> int:
-    return max((m["id"] for m in db.list_messages(campaign_id)), default=0)
-
 
 def _blank() -> dict:
     return {"book": "", "title": "", "chapter": 0, "chapter_title": "", "start_chapter": 0,
@@ -84,8 +83,35 @@ def base_record(campaign: dict) -> dict:
     return dict(_resolved(campaign.get("adventure")) or _blank())
 
 
+def _edit_through(campaign_id: int) -> int:
+    """The message id the player's own edits (leave, dismiss, hooks) are saved against. Regenerate deletes the DM's
+    last reply and every snapshot saved against it, so an edit made on a record that came from that reply (an
+    ending, a chapter move) goes with it (the record it was made from is gone). Any other edit is saved against
+    the last player or player-roll message, which Regenerate keeps: it survives the new reply."""
+    messages = db.list_messages(campaign_id)
+    stable = 0
+    for m in messages:
+        if m["role"] == "player" or (m["role"] == "roll" and (m.get("data") or {}).get("by") == "player"):
+            stable = m["id"]
+    snap = db.latest_snapshot("adventures", campaign_id)
+    if snap is not None and snap["through_message_id"] > stable:
+        return max((m["id"] for m in messages), default=0)
+    return stable
+
+
 def _save(campaign_id: int, record: dict, through: int | None = None) -> None:
-    cl._save(campaign_id, record, _last_id(campaign_id) if through is None else through)
+    cl._save(campaign_id, record, _edit_through(campaign_id) if through is None else through)
+
+
+def _busy(campaign_id: int) -> bool:
+    """A turn is streaming: chain edits wait (the engine would overwrite them with its own stale record)."""
+    from . import engine           # (the engine imports this module)
+    return engine.lock_for(campaign_id).locked()
+
+
+def _refuse_if_busy(campaign_id: int) -> None:
+    if _busy(campaign_id):
+        raise HTTPException(409, "The DM is still responding")
 
 
 def hero_level(campaign: dict) -> int:
@@ -112,28 +138,36 @@ def _outline(path: str) -> tuple[list[dict], list[dict], dict]:
 
 # --- worlds -------------------------------------------------------------------------------------------------
 
-def _stamp() -> int:
-    try:
-        return library.index_path().stat().st_mtime_ns
-    except OSError:
-        return 0
+WORLD_PAGES = 80               # the pages of an adventure read for place names (its opening is enough)
+WORLD_CANDIDATES = 8           # only this many of the best-fitting adventures get their world worked out
+WORLD_TIMEOUT = 3              # seconds a busy index may hold a world lookup
+
+
+def _stamp(path: str) -> float:
+    """When the book was last (re)indexed: a world is worked out again only then (or when a setting book changes)."""
+    with library._connect(WORLD_TIMEOUT) as conn:
+        row = conn.execute("SELECT updated_at, (SELECT COALESCE(MAX(updated_at), 0) + COUNT(*) FROM books "
+                           "WHERE kind='setting' AND status='indexed') AS worlds FROM books WHERE rel_path=?",
+                           (path,)).fetchone()
+    return 0 if row is None else (row["updated_at"] or 0) + (row["worlds"] or 0)
 
 
 @functools.lru_cache(maxsize=128)
-def _world_cached(path: str, stamp: int) -> tuple[str | None, str]:
+def _world_cached(path: str, stamp: float) -> tuple[str | None, str]:
     """(setting book path, title) of the world whose distinctive place names occur most in the adventure's
     pages, or (None, "") when no setting book clearly wins. Best effort: a signal of fewer than
     WORLD_MIN_HITS names, or a tie, counts as unknown."""
     if not stamp:
         return None, ""
-    with library._connect() as conn:
+    with library._connect(WORLD_TIMEOUT) as conn:
         book = conn.execute("SELECT * FROM books WHERE rel_path=? AND status='indexed'", (path,)).fetchone()
         worlds = conn.execute("SELECT * FROM books WHERE status='indexed' AND kind='setting' "
                               "ORDER BY rel_path").fetchall()
         if book is None or not worlds:
             return None, ""
         rows = conn.execute("SELECT text FROM pages_fts WHERE rowid >= ? AND rowid <= ?",
-                            (library._rowid(book["id"], 1), library._rowid(book["id"], book["pages"] or 1))).fetchall()
+                            (library._rowid(book["id"], 1),
+                             library._rowid(book["id"], min(book["pages"] or 1, WORLD_PAGES)))).fetchall()
         seen: Counter = Counter()
         for r in rows:
             for name in set(setting_lore._names_in(r["text"])):
@@ -155,13 +189,19 @@ def _world_cached(path: str, stamp: int) -> tuple[str | None, str]:
 
 
 def world_of(path: str) -> dict:
-    """{"id": path or None, "title": str} of an adventure's world (id None: unknown)."""
+    """{"id": path or None, "title": str} of an adventure's world (id None: unknown). When the lookup itself
+    fails (a busy index) the answer carries "error": True and counts as a jump, so the player is asked."""
     try:
-        wid, title = _world_cached(path, _stamp())
+        wid, title = _world_cached(path, _stamp(path))
     except Exception:       # a world label is a bonus: never fail an offer over it
         log.warning("World lookup failed", exc_info=True)
-        wid, title = None, ""
+        return {"id": None, "title": "", "error": True}
     return {"id": wid, "title": title}
+
+
+def _kept(world: dict | None) -> dict | None:
+    """A world fit to store: a failed lookup is not stored (it is worked out again later)."""
+    return None if not world or world.get("error") else world
 
 
 def campaign_world(record: dict) -> dict:
@@ -172,7 +212,10 @@ def campaign_world(record: dict) -> dict:
 
 
 def is_jump(here: dict, there: dict) -> bool:
-    """A different known world is a jump; unknown against known is a jump; both unknown is not."""
+    """A different known world is a jump; unknown against known is a jump; both unknown is not. A world that
+    could not be looked up counts as a jump (the player is asked)."""
+    if here.get("error") or there.get("error"):
+        return True
     return (here.get("id") or None) != (there.get("id") or None)
 
 
@@ -188,18 +231,24 @@ def entry_chapter(path: str, level: int) -> dict | None:
         lo, hi = cl._chapter_levels(info, ch["chapter"])
         if _fits(lo, hi, level):
             return {"chapter": ch["chapter"], "chapter_title": ch["title"], "first": ch is content[0],
-                    "levels": _levels_text(lo, hi), "chapters": len(content), "lo": lo, "hi": hi}
+                    "levels": _levels_text(lo, hi), "chapters": len(content), "lo": lo, "hi": hi, "unknown": False}
+    if content and all(cl._chapter_levels(info, ch["chapter"])[0] is None for ch in content):
+        # no level stated anywhere: offered last, from its opening, tagged "level not stated"
+        return {"chapter": content[0]["chapter"], "chapter_title": content[0]["title"], "first": True, "levels": None,
+                "chapters": len(content), "lo": None, "hi": None, "unknown": True}
     return None
 
 
-def _card_for(path: str, title: str, chapter: int, chapter_title: str, kind: str, here: dict) -> dict:
+def _card_for(path: str, title: str, chapter: int, chapter_title: str, kind: str, here: dict,
+              world: dict | None = None) -> dict:
     outline, content, info = _outline(path)
     lo, hi = cl._chapter_levels(info, chapter)
-    there = world_of(path)
+    there = world if world is not None else world_of(path)
     jump = is_jump(here, there)
     return {"id": "", "kind": kind, "book": path, "title": title, "chapter": chapter, "chapter_title": chapter_title,
+            "chapter_page": page_of(path, chapter), "level_unknown": False,
             "levels": _levels_text(lo, hi), "chapters": len(content), "entry": None,
-            "jump": jump, "world": "jump" if jump else "same", "world_title": there["title"],
+            "jump": jump, "world": "jump" if jump else "same", "world_title": there.get("title", ""),
             "side_quest": len(content) <= SIDE_QUEST_CHAPTERS, "hook": "", "disabled": ""}
 
 
@@ -229,15 +278,23 @@ def build_cards(campaign: dict, record: dict, settings: dict | None = None) -> t
         entry = entry_chapter(b["path"], level)
         if entry is None:
             continue
+        # rank without the world first (the world costs a read of the adventure's pages): level not stated last,
+        # then one that starts at the beginning, then the one whose range is nearest the hero's level
+        mid = level if entry["unknown"] else ((entry["lo"] or level) + (entry["hi"] if entry["hi"] is not None else (entry["lo"] or level))) / 2
+        found.append(((entry["unknown"], not entry["first"], abs(mid - level), b["title"].lower()), b, entry))
+    found.sort(key=lambda t: t[0])
+    ranked: list[tuple] = []
+    for rank, b, entry in found[:WORLD_CANDIDATES]:       # only the best few get their world worked out
         card = _card_for(b["path"], b["title"], entry["chapter"], entry["chapter_title"], "adventure", here)
         card["entry"] = None if entry["first"] else entry["chapter"]
         card["levels"] = entry["levels"]
-        # same world first, then one that starts at the beginning, then the one whose range is nearest the hero's level
-        mid = ((entry["lo"] or level) + (entry["hi"] if entry["hi"] is not None else (entry["lo"] or level))) / 2
-        found.append(((card["jump"], not entry["first"], abs(mid - level), b["title"].lower()), card))
-    found.sort(key=lambda t: t[0])
+        card["level_unknown"] = entry["unknown"]
+        # then same world first
+        ranked.append(((rank[0], card["jump"], *rank[1:]), card))
+    ranked.sort(key=lambda t: t[0])
     room = MAX_CARDS - len(cards)
-    cards += [c for _, c in found[:max(room, 0)]]
+    cards += [c for _, c in ranked[:max(room, 0)]]
+    fitting = any(not e["unknown"] for _, _, e in found)
     for i, c in enumerate(cards):
         if c["kind"] == "adventure":
             c["id"] = f"adv:{i}"
@@ -245,13 +302,13 @@ def build_cards(campaign: dict, record: dict, settings: dict | None = None) -> t
             c["id"] = "return"
         if c["kind"] != "road" and not allowed:
             c["disabled"] = allowed.reason
-    return cards, ("" if found else HINT)
+    return cards, ("" if fitting else HINT)
 
 
 def open_offers(campaign: dict, record: dict, why: str, settings: dict | None = None) -> dict:
     cards, hint = build_cards(campaign, record, settings)
-    prior = (record.get("offers") or {}).get("id", 0)
-    return {"id": prior + 1, "open": True, "why": why, "level": hero_level(campaign),
+    # a fresh random id (not prior + 1): after a Rewind a new offer never reuses an id a stale hook reply carries
+    return {"id": uuid.uuid4().hex[:12], "open": True, "why": why, "level": hero_level(campaign),
             "from": record.get("title") or "", "hooked": False, "hint": hint, "cards": cards}
 
 
@@ -362,6 +419,8 @@ def _finished_entry(campaign: dict, adv: dict, outcome: str) -> dict:
 def _to_road(adv: dict, finished: list[dict], **over) -> dict:
     """The record once an adventure is over: no book, the finished list longer, the rest of the chain kept."""
     keep = {k: adv[k] for k in ("world", "suspended") if k in adv}
+    if "world" in over:
+        over["world"] = _kept(over["world"])
     return {**_blank(), **keep, "finished_adventures": finished, "offers": None, "bridge": None, **over}
 
 
@@ -383,10 +442,17 @@ def after_reply(campaign_id: int, text: str, message_id: int) -> list[dict]:
     if ADVENTURE_END_TAG_RE.search(text or "") and cl.following(adv):
         outline, content, _ = _outline(adv["book"])
         last = content[-1]["chapter"] if content else None
+        msg = db.get_message(message_id)
+        moved = any(n.get("moved") for n in ((msg or {}).get("data") or {}).get("adventure_notes", []))
         if not outline:
             notes.append({"text": "Ignored [[adventure end]]: the adventure's book is no longer in the index.", "ok": False,
                           "tell": "The app ignored [[adventure end]]: the adventure's book is no longer in the library "
                                   "index. Run on the campaign notes."})
+        elif adv.get("bridge") or moved:
+            why = "this reply is the bridge into the adventure" if adv.get("bridge") else "this reply also moved the story to another chapter"
+            notes.append({"text": f"Ignored [[adventure end]]: {why}.", "ok": False,
+                          "tell": f"The app ignored [[adventure end]]: {why}. Write it in a later reply, once the "
+                                  "adventure's last chapter has really been played."})
         elif adv["chapter"] != last:
             notes.append({"text": f"Ignored [[adventure end]]: the adventure ends in chapter {last}.", "ok": False,
                           "tell": f"The app ignored [[adventure end]]: the adventure only ends in its last chapter, "
@@ -396,7 +462,9 @@ def after_reply(campaign_id: int, text: str, message_id: int) -> list[dict]:
             road = _to_road(adv, fin, title="", ended=adv["title"], world=campaign_world(adv))
             road["offers"] = open_offers(campaign, {**road, "title": adv["title"]}, "ended")
             _save(campaign_id, road, message_id)
-            notes.append({"text": f"The adventure is finished: {adv['title']}.", "ok": True})
+            # the book's title is book text: this note reaches the DM next turn, so it is generic (the title goes
+            # into the per-turn block from the record, only while library lookup is allowed)
+            notes.append({"text": "The adventure is finished.", "ok": True})
             adv = road
     if adv.get("bridge"):       # the bridge was written: it must not be asked for again
         _save(campaign_id, {**adv, "bridge": None}, message_id)
@@ -526,16 +594,22 @@ async def make_offers(campaign_id: int, body: OffersIn) -> dict:
     if not (record.get("offers") or {}).get("open"):
         if not body.request:
             return public_offers(record, settings)
-        record = {**record, "offers": open_offers(campaign, record, "request", settings),
-                  "world": campaign_world(record)}
+        _refuse_if_busy(campaign_id)
+        offers = await asyncio.to_thread(open_offers, campaign, record, "request", settings)      # reads the index
+        _refuse_if_busy(campaign_id)
+        record = {**record, "offers": offers, "world": _kept(campaign_world(record))}
         _save(campaign_id, record)
     offers = record["offers"]
     if not offers.get("hooked"):
         hooks = await write_hooks(campaign, offers["cards"], settings)
+        if _busy(campaign_id):          # a turn started while the hooks were written: the cards stay as they were
+            return public_offers(record, settings)
         latest = db.get_campaign(campaign_id)
         record = base_record(latest)
         cur = record.get("offers") or {}
-        if cur.get("open") and cur.get("id") == offers["id"]:     # still the same offer (not dismissed or rewound)
+        if cur.get("open") and cur.get("id") == offers["id"] and any(hooks.values()):
+            # (still the same offer: not dismissed or rewound; and only marked hooked when a hook was written,
+            # so a failed call can be asked for again)
             cards = [{**c, "hook": hooks.get(c["id"], "")} for c in cur["cards"]]
             record = {**record, "offers": {**cur, "cards": cards, "hooked": True}}
             _save(campaign_id, record)
@@ -546,6 +620,7 @@ async def make_offers(campaign_id: int, body: OffersIn) -> dict:
 def dismiss_offers(campaign_id: int) -> dict:
     """"Not now": close the cards (the Campaign tab's What's next? opens them again)."""
     campaign = _campaign(campaign_id)
+    _refuse_if_busy(campaign_id)
     record = base_record(campaign)
     if (record.get("offers") or {}).get("open"):
         _save(campaign_id, {**record, "offers": {**record["offers"], "open": False}})
@@ -556,6 +631,7 @@ def dismiss_offers(campaign_id: int) -> dict:
 def leave_adventure(campaign_id: int) -> dict:
     """Leave the adventure in play (recorded as left, never offered again) and open "What's next?"."""
     campaign = _campaign(campaign_id)
+    _refuse_if_busy(campaign_id)
     adv = _resolved(campaign.get("adventure"))
     if not cl.following(adv):
         raise HTTPException(400, "No library adventure is in play.")
@@ -589,6 +665,14 @@ def choose(campaign_id: int, card_id: str, confirm_jump: bool = False) -> dict:
             raise ChainError("That adventure is already finished; a finished adventure is never started again.")
         if card["book"] == adv.get("book"):
             raise ChainError("That adventure is already in play.")
+        if card["kind"] == "return" and not adv.get("suspended"):
+            raise ChainError("There is no adventure waiting to be returned to.")
+        if card["kind"] == "adventure":
+            # the book may have been re-chaptered since the card was made: the chapter is the one holding its page
+            fresh = _resolved({**_blank(), "book": card["book"], "chapter": card["chapter"],
+                               "chapter_title": card["chapter_title"], "chapter_page": card.get("chapter_page"),
+                               "start_chapter": card["chapter"], "start_page": card.get("chapter_page")})
+            card = {**card, "chapter": fresh["chapter"], "chapter_title": fresh["chapter_title"]}
         try:
             cl.adventure_or_error(card["book"], card["chapter"])
         except ValueError as e:
@@ -601,19 +685,21 @@ def choose(campaign_id: int, card_id: str, confirm_jump: bool = False) -> dict:
     bridge = {"kind": card["kind"], "title": card["title"] if card["kind"] != "road" else "", "book": card["book"],
                   "chapter": card["chapter"], "chapter_title": card["chapter_title"], "jump": bool(card.get("jump"))}
     if leaving is not None:
-        if card["kind"] == "adventure" and card.get("side_quest") and not suspended:
+        # a side quest, or a "What's next?" the player asked for (the adventure was never ended): the adventure in
+        # play waits (a "Return to..." card later) instead of being recorded as left for good
+        if not suspended and ((card["kind"] == "adventure" and card.get("side_quest")) or offers.get("why") == "request"):
             suspended = {k: leaving.get(k, "") for k in ("book", "title", "chapter", "chapter_title", "start_chapter")}
             suspended.update({k: leaving.get(k) for k in ("chapter_page", "start_page")})
         else:
             finished.append(_finished_entry(campaign, leaving, "left"))
-    world = adv.get("world") if isinstance(adv.get("world"), dict) else campaign_world(adv)
+    world = adv.get("world") if isinstance(adv.get("world"), dict) else _kept(campaign_world(adv))
     if card["kind"] == "return":
         new = {**_blank(), "book": suspended["book"], "title": suspended["title"], "chapter": suspended["chapter"],
                "chapter_title": suspended.get("chapter_title", ""), "start_chapter": suspended.get("start_chapter", suspended["chapter"]),
                "chapter_page": suspended.get("chapter_page"), "start_page": suspended.get("start_page")}
         new = _resolved(new)            # the book may have been re-chaptered while it waited
         suspended = None
-        world = world_of(new["book"])
+        world = _kept(world_of(new["book"]))
     elif card["kind"] == "adventure":
         if suspended and not card.get("side_quest") and leaving is None:      # something else instead of going back
             finished.append({"book": suspended["book"], "title": suspended["title"], "level": hero_level(campaign),
@@ -623,13 +709,12 @@ def choose(campaign_id: int, card_id: str, confirm_jump: bool = False) -> dict:
         new = {**_blank(), "book": card["book"], "title": card["title"], "chapter": card["chapter"],
                "chapter_title": card["chapter_title"], "start_chapter": card["chapter"],
                "chapter_page": (pg := page_of(card["book"], card["chapter"])), "start_page": pg}
-        world = world_of(card["book"])
+        world = _kept(world_of(card["book"]))
     else:
         new = _blank()
     record = {**new, "finished_adventures": finished, "suspended": suspended, "world": world, "offers": None,
               "bridge": bridge}
-    shown = card["title"] if card["kind"] != "road" else "The road goes on"
     msg = db.add_message(campaign_id, "player", "[Next] Move on to the chosen path.",
-                         {"kind": "adventure_choice", "title": shown, "card": card_id})
+                         {"kind": "adventure_choice", "card": card_id, "card_kind": card["kind"]})
     _save(campaign_id, record, msg["id"])
     return msg

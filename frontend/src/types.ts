@@ -282,10 +282,12 @@ export interface NextCard {
   id: string; kind: "road" | "adventure" | "return"; title: string; chapter: number; chapter_title: string;
   levels: string | null; chapters: number; entry: number | null; jump: boolean; world: "same" | "jump"; world_title: string;
   side_quest: boolean; hook: string; disabled: string;
+  /** The adventure states no level anywhere: offered last, tagged "level not stated". */
+  level_unknown?: boolean;
 }
 export type NextOffers =
   | { open: false; lookup_allowed: boolean; reason: string }
-  | { open: true; id: number; why: "ended" | "left" | "request"; level: number; from: string; hooked: boolean; hint: string; cards: NextCard[]; lookup_allowed: boolean; reason: string };
+  | { open: true; id: string; why: "ended" | "left" | "request"; level: number; from: string; hooked: boolean; hint: string; cards: NextCard[]; lookup_allowed: boolean; reason: string };
 export interface AdventureList { adventures: LibraryAdventure[]; lookup_allowed: boolean; reason: string }
 /** A setting-book section the DM was given as lore for a place (book short title, section title, page; never text). */
 export interface LoreUsed { book: string; title: string; page: number }
@@ -422,7 +424,7 @@ export interface Message {
     map_notes?: { text: string; ok: boolean }[];
     combat_note?: string;
     /** On the player line that picks a "What's next?" card (kind "adventure_choice"). */
-    title?: string;
+    card_kind?: "road" | "adventure" | "return";
   } & Partial<RollData>;
   created_at: string;
 }

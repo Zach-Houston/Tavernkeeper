@@ -112,7 +112,7 @@ directly. Monsters and dice work as always: put creatures on the tracker with th
 app roll. When the story reaches another chapter of the adventure, write [[chapter N]] where N is the number \
 in square brackets in the block's chapter list (it can differ from the number in a chapter's own title); the app \
 checks it against the book and ignores one that doesn't exist. When the block has no passages, run on the \
-campaign notes and the notebook."""
+campaign notes and the notebook. When the adventure's last chapter has been played to its true end, write [[adventure end]] on its own: the app then closes the adventure and offers the player ways on. Write it only in that last chapter, never in the same reply as a [[chapter N]], and never to leave an adventure early."""
 
 
 def stable_section(campaign: dict) -> tuple[str, str] | None:
@@ -246,6 +246,9 @@ def _turn_block(campaign: dict, history: list[dict], adv: dict, head: str, setti
              chain.level_note(info, cur["chapter"], chain.hero_level(campaign)),
              "Chapters (write the number in brackets in [[chapter N]]; it can differ from the number in a chapter's "
              "own title): " + _outline_line(outline) + ". Move on with [[chapter N]] when the story gets there."]
+    if cur is content[-1]:
+        lines.append("This is the adventure's last chapter: when the adventure is truly over, write [[adventure end]] "
+                     "(on a later turn than any [[chapter N]]).")
     start = int(adv.get("start_chapter") or 0)
     earlier = [c for c in content if c["chapter"] < start]
     if earlier:     # book text, so it is here (guarded, this turn only) and not in the campaign's pinned notes
@@ -336,7 +339,7 @@ def apply_chapter_tags(campaign_id: int, text: str, message_id: int) -> list[dic
             record = {**record, "chapter": target["chapter"], "chapter_title": target["title"],
                       "chapter_page": target["start_page"], "used": [], "note": ""}
             notes.append({"text": f"The adventure moves to chapter {target['chapter']}: {target['title']}.",
-                          "ok": True})
+                          "ok": True, "moved": True})
     if record is not adv:
         _save(campaign_id, record, message_id)
     msg = db.get_message(message_id)

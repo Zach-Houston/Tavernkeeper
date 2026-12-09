@@ -631,7 +631,7 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
         except Exception:  # a bad [[chapter]] tag must never cost the reply its map tags or break the turn
             log.exception("Applying [[chapter]] tags failed")
         try:
-            if adventure_chain.after_reply(campaign_id, text, dm_msg["id"]):
+            if await asyncio.to_thread(adventure_chain.after_reply, campaign_id, text, dm_msg["id"]):
                 dm_msg = db.get_message(dm_msg["id"])
         except Exception:  # a bad [[adventure end]] must never break the turn
             log.exception("Applying [[adventure end]] failed")

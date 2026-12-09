@@ -454,8 +454,10 @@ def test_chain_a_side_quest_keeps_the_adventure_to_return_to(client, dm):
     assert adv["finished_adventures"] == []                                     # not finished, not left: waiting
     assert client.get(f"/api/campaigns/{c['id']}/adventure").json()["suspended"] == "Ashfall Ridge"
     # the side quest ends in its last chapter: the first card is the way back (across the jump back, which needs the OK)
-    dm.script.append("[[chapter 2]] The night passes. [[adventure end]]")
+    dm.script.append("[[chapter 2]] The night passes.")
     play(client, c["id"], "I keep watch")
+    dm.script.append("Dawn breaks. [[adventure end]]")
+    play(client, c["id"], "I wait for dawn")
     adv = record(c["id"])
     assert adv["finished_adventures"][0]["book"] == LAMPS and adv["suspended"]["book"] == RIDGE
     o = offers(client, c["id"])
@@ -477,7 +479,9 @@ def test_chain_picking_something_else_over_the_way_back_drops_the_waiting_advent
     lamps = card(offers(client, c["id"], request=True), "adventure", "Tide-Lamps of Corvane")
     dm.script.append("Lamps.")
     events(choose(client, c["id"], lamps["id"], confirm_jump=True))
-    dm.script.append("[[chapter 2]] Done. [[adventure end]]")
+    dm.script.append("[[chapter 2]] Done.")
+    play(client, c["id"])
+    dm.script.append("All done. [[adventure end]]")
     play(client, c["id"])
     dm.script.append("Road.")
     events(choose(client, c["id"], "road"))
@@ -558,7 +562,7 @@ def test_chain_a_failing_hook_call_leaves_bare_cards_that_still_work(client, dm,
 
     monkeypatch.setattr(ollama, "chat", broken)
     o = offers(client, c["id"])
-    assert o["hooked"] is True and all(x["hook"] == "" for x in o["cards"]) and len(o["cards"]) >= 2
+    assert o["hooked"] is False and all(x["hook"] == "" for x in o["cards"]) and len(o["cards"]) >= 2   # may be asked again
     dm.script.append("The road.")
     assert choose(client, c["id"], "road").status_code == 200
 
@@ -664,3 +668,172 @@ def test_chain_the_off_block_header_has_no_book_title_and_the_road_passes_resolv
     events(choose(client, c["id"], crown["id"]))
     adv = record(c["id"])
     assert adv["chapter_page"] is not None and adv["chapter_page"] == adv["start_page"]
+
+
+# --- review fixes (round 6) ---------------------------------------------------------------------------------
+
+def test_chain_the_dm_is_told_the_end_tag_exists_and_when_to_use_it(client, dm):
+    c = start(client)
+    assert "[[adventure end]]" in campaign_library.stable_section(db.get_campaign(c["id"]))[1]
+    dm.script.append("Fine.")
+    play(client, c["id"])
+    assert "last chapter" not in last_user(dm.sent[-1])                      # chapter 1 of 3: no cue yet
+    to_last_chapter(client, dm, c["id"])
+    dm.script.append("Fine.")
+    play(client, c["id"], "I go on")
+    assert "last chapter" in last_user(dm.sent[-1]) and "[[adventure end]]" in last_user(dm.sent[-1])
+
+
+def test_chain_the_finished_note_and_the_choice_message_carry_no_book_title(client, dm):
+    c = start(client)
+    finish(client, dm, c["id"], level=3)
+    msgs = client.get(f"/api/campaigns/{c['id']}/messages").json()
+    note = msgs[-1]["data"]["adventure_notes"][0]
+    assert note["text"] == "The adventure is finished." and "Ashfall" not in json.dumps(msgs[-1]["data"])
+    dm.script.append("Road.")
+    events(choose(client, c["id"], "road"))
+    choice = next(m for m in client.get(f"/api/campaigns/{c['id']}/messages").json() if m["data"].get("kind") == "adventure_choice")
+    assert {k: choice["data"][k] for k in ("kind", "card", "card_kind")} == {"kind": "adventure_choice", "card": "road", "card_kind": "road"}
+    assert "title" not in choice["data"]
+
+
+def test_chain_only_the_best_few_adventures_get_their_world_worked_out(client, dm, monkeypatch):
+    c = start(client)
+    set_level(c["id"], 3)
+    calls = []
+    real = chain.world_of
+    monkeypatch.setattr(chain, "world_of", lambda p: calls.append(p) or real(p))
+    monkeypatch.setattr(chain, "WORLD_CANDIDATES", 1)
+    cards, _ = chain.build_cards(db.get_campaign(c["id"]), chain.base_record(db.get_campaign(c["id"])))
+    assert len([x for x in calls if x != RIDGE]) == 1 and sum(1 for x in cards if x["kind"] == "adventure") == 1
+
+
+def test_chain_a_world_is_cached_on_the_books_index_time_not_the_index_file(client):
+    chain._world_cached.cache_clear()
+    chain.world_of(LAMPS)
+    chain.world_of(LAMPS)
+    assert chain._world_cached.cache_info().hits == 1
+    import os
+    os.utime(library.index_path())                                            # the file changes, not this book
+    chain.world_of(LAMPS)
+    assert chain._world_cached.cache_info().hits == 2
+    with library._connect() as conn:
+        conn.execute("UPDATE books SET updated_at = updated_at + 5 WHERE rel_path = ?", (LAMPS,))
+    chain.world_of(LAMPS)
+    assert chain._world_cached.cache_info().misses == 2                       # this book was re-indexed
+
+
+def test_chain_a_failed_world_lookup_counts_as_a_jump(client, monkeypatch):
+    def busy(*a, **k):
+        raise library.sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(chain, "_world_cached", busy)
+    w = chain.world_of(RIDGE)
+    assert w == {"id": None, "title": "", "error": True}
+    assert chain.is_jump({"id": None, "title": ""}, w) is True and chain.is_jump(w, {"id": None, "title": ""}) is True
+    assert chain._kept(w) is None                                             # never stored
+
+
+def test_chain_leave_dismiss_and_offers_wait_while_a_turn_is_streaming(client, dm, monkeypatch):
+    c = start(client)
+    finish(client, dm, c["id"], level=3)
+    class Held:
+        def locked(self):
+            return True
+    monkeypatch.setattr(engine, "lock_for", lambda cid: Held())
+    for path in ("offers/dismiss", "leave"):
+        assert client.post(f"/api/campaigns/{c['id']}/adventure/{path}").status_code == 409
+    assert client.post(f"/api/campaigns/{c['id']}/adventure/offers", json={"request": True}).status_code in (200, 409)
+    assert record(c["id"])["offers"]["open"] is True                          # nothing was changed
+
+
+def test_chain_leaving_survives_regenerating_the_last_reply(client, dm):
+    c = start(client)
+    dm.script.append("Fine.")
+    play(client, c["id"])
+    assert client.post(f"/api/campaigns/{c['id']}/adventure/leave").status_code == 200
+    assert record(c["id"])["book"] == "" and record(c["id"])["finished_adventures"][0]["outcome"] == "left"
+    dm.script.append("Another take.")
+    events(client.post(f"/api/campaigns/{c['id']}/regenerate"))
+    assert record(c["id"])["book"] == "" and record(c["id"])["finished_adventures"][0]["outcome"] == "left"
+
+
+def test_chain_offer_ids_are_never_reused_after_a_rewind(client, dm):
+    c = start(client)
+    finish(client, dm, c["id"], level=3)
+    first = record(c["id"])["offers"]["id"]
+    last = client.get(f"/api/campaigns/{c['id']}/messages").json()[-1]
+    client.delete(f"/api/campaigns/{c['id']}/messages/{last['id']}")
+    dm.script.append("The last ember gutters out. [[adventure end]]")
+    play(client, c["id"], "I light the beacon again")
+    assert record(c["id"])["offers"]["id"] != first
+
+
+def test_chain_returning_with_nothing_suspended_is_a_refusal_not_a_crash(client, dm):
+    c = start(client)
+    finish(client, dm, c["id"], level=3)
+    rec = record(c["id"])
+    fake = {**rec["offers"]["cards"][0], "id": "return", "kind": "return"}
+    campaign_library._save(c["id"], {**rec, "suspended": None, "offers": {**rec["offers"], "cards": [fake]}},
+                           max(m["id"] for m in db.list_messages(c["id"])))
+    assert choose(client, c["id"], "return").status_code == 400
+
+
+def test_chain_a_card_enters_the_chapter_holding_its_page_even_after_a_re_chaptering(client, dm):
+    c = start(client)
+    finish(client, dm, c["id"], level=3)
+    o = offers(client, c["id"])
+    crown = card(o, "adventure", "Hollow Crown Reach")
+    assert crown["chapter_page"] is not None
+    rec = record(c["id"])
+    stale = [{**x, "chapter": 1} if x["id"] == crown["id"] else x for x in rec["offers"]["cards"]]    # a stale number
+    campaign_library._save(c["id"], {**rec, "offers": {**rec["offers"], "cards": stale}},
+                           max(m["id"] for m in db.list_messages(c["id"])))
+    dm.script.append("On.")
+    events(choose(client, c["id"], crown["id"], confirm_jump=False))
+    assert record(c["id"])["chapter"] == crown["chapter"]
+
+
+def test_chain_an_end_tag_beside_a_chapter_move_or_in_the_bridge_reply_is_ignored(client, dm):
+    c = start(client)
+    dm.script.append("You climb on. [[chapter 3]] And it is over. [[adventure end]]")
+    play(client, c["id"], "I climb")
+    adv = record(c["id"])
+    assert adv["book"] == RIDGE and adv["chapter"] == 3 and adv["finished_adventures"] == []
+    note = client.get(f"/api/campaigns/{c['id']}/messages").json()[-1]["data"]["adventure_notes"][-1]
+    assert note["ok"] is False and "moved the story" in note["text"]
+    # the bridge reply: the adventure was just entered at its last chapter
+    last_msg = max(m["id"] for m in db.list_messages(c["id"]))
+    campaign_library._save(c["id"], {**adv, "bridge": {"kind": "adventure", "title": "Ashfall Ridge", "book": RIDGE,
+                           "chapter": 3, "chapter_title": adv["chapter_title"], "jump": False}}, last_msg)
+    dm.script.append("The beacon dies. [[adventure end]]")
+    play(client, c["id"], "I wait")
+    adv = record(c["id"])
+    assert adv["book"] == RIDGE and adv["finished_adventures"] == [] and not adv.get("bridge")
+
+
+def test_chain_the_road_picked_from_an_asked_for_whats_next_leaves_the_adventure_waiting(client, dm):
+    c = start(client)
+    offers(client, c["id"], request=True)
+    dm.script.append("The road goes on.")
+    events(choose(client, c["id"], "road"))
+    adv = record(c["id"])
+    assert adv["book"] == "" and adv["suspended"]["book"] == RIDGE and adv["finished_adventures"] == []
+    assert offers(client, c["id"], request=True)["cards"][0]["kind"] == "return"
+
+
+def test_chain_an_adventure_with_no_stated_level_is_offered_last_and_tagged(client, dm, root):
+    (root / "campaigns" / "Nameless Tale.pdf").write_bytes(make_pdf(
+        [para("A tale of the marsh."), para("Chapter One. The party wades in."), para("Chapter Two. It ends.")],
+        [("Chapter One", 1), ("Chapter Two", 2)]))
+    library.index_library(root)
+    c = start(client)
+    set_level(c["id"], 9)
+    o = offers(client, c["id"], request=True)
+    advs = [x for x in o["cards"] if x["kind"] == "adventure"]
+    assert [x["title"] for x in advs] == ["The Spire of Ash", "Nameless Tale"]
+    assert advs[0]["level_unknown"] is False and advs[1]["level_unknown"] is True and advs[1]["levels"] is None
+    assert o["hint"] == ""
+    client.post(f"/api/campaigns/{c['id']}/adventure/offers/dismiss")
+    set_level(c["id"], 20)                                                    # nothing fits: only the unstated one
+    o = offers(client, c["id"], request=True)
+    assert [x["title"] for x in o["cards"] if x["kind"] == "adventure"] == ["Nameless Tale"] and o["hint"]

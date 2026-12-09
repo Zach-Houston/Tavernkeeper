@@ -259,21 +259,24 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
   };
 
   const dismissOffers = async () => {
-    setOffers({ open: false, lookup_allowed: true, reason: "" });
+    const before = offers;
     try {
       await api.dismissNextOffers(campaign.id);
+      setOffers({ open: false, lookup_allowed: true, reason: "" });     // hidden only once the dismiss went through
     } catch (e) {
+      setOffers(before);
       setError(String((e as Error).message));
     }
   };
 
   const lastDmId = [...messages].reverse().find((m) => m.role === "dm")?.id;
   const lastId = messages[messages.length - 1]?.id;
+  const lastChoiceId = [...messages].reverse().find(isChoice)?.id;
   const name = campaign.character.name;
 
   const playerText = (m: Message) =>
     isChoice(m) ? (
-      <span className="look-line">➜ Moves on: {m.data.title}</span>
+      <span className="look-line">➜ Moves on: {m.data.card_kind === "road" ? "The road goes on" : m.id === lastChoiceId && campaign.adventure?.title ? campaign.adventure.title : "the chosen adventure"}</span>
     ) : m.content.startsWith(LOOK_PREFIX) ? (
       <span className="look-line">🔍 Takes a closer look at “{m.content.slice(LOOK_PREFIX.length)}”</span>
     ) : (

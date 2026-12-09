@@ -233,8 +233,8 @@ function AdventureBlock({ campaign, onChainChange }: { campaign: Campaign; onCha
       <div className="adventure-actions">
         <button
           type="button"
-          disabled={working || !lookup.ok}
-          title={lookup.ok ? "Offer two or three ways on: the DM writes the hooks, you pick" : lookup.reason}
+          disabled={working}
+          title={lookup.ok ? "Offer two or three ways on: the DM writes the hooks, you pick" : `The road card works without the library. ${lookup.reason}`}
           onClick={() => chain(() => api.makeNextOffers(campaign.id, true))}
         >
           {working ? "Opening…" : "What's next?"}
