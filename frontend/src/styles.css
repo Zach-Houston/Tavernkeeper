@@ -597,3 +597,23 @@ textarea { resize: vertical; }
 .map-empty { padding: 20px 16px; text-align: center; color: var(--text-dim); border-top: 1px solid var(--border); }
 .map-empty-glyph { font-size: 28px; opacity: 0.6; }
 .map-empty p { font-family: var(--font-story); font-size: 17px; margin: 4px 0; }
+
+/* D&D library (Settings) */
+.path-row { display: flex; gap: 6px; }
+.path-row input { flex: 1; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+.folders { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.folders span { background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 9px; color: var(--text-dim); }
+.folders span.ok { color: var(--good); }
+.lib-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.lib-ready { color: var(--good); }
+.lib-actions { display: flex; gap: 6px; align-items: center; }
+.lib-progress { background: var(--surface-2); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.bar { height: 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
+.bar div { height: 100%; background: var(--accent); }
+.kind { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; padding: 1px 6px; border-radius: 4px; background: var(--surface-3); margin-right: 6px; color: var(--accent); }
+.kind.setting { color: #9fc5d9; }
+.kind.guidebook { color: #b9c6ef; }
+.badge.bad { color: #f2a497; }
+.book-reason { color: #f0b46a; font-size: 12px; }
+.manage-list li.lib-problem { border-color: rgba(240, 180, 106, 0.5); }
+.lib-more { text-align: center; }

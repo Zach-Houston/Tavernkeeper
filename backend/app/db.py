@@ -29,6 +29,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_checks": True,
     "agency_check": True,
     "embed_model": "nomic-embed-text",
+    "library_path": "",   # the user's own D&D library folder (empty = no library)
 }
 
 SCHEMA = """
