@@ -187,18 +187,21 @@ export function CampaignPanel({ campaign, onSave, onCondense, onAudit, onDelete 
 /** The library adventure in play: chapter, level range and the sections the DM was given this turn (titles and pages only). */
 function AdventureBlock({ campaign }: { campaign: Campaign }) {
   const [info, setInfo] = useState<AdventureStatus | null>(null);
-  const stamp = JSON.stringify(campaign.adventure ?? null);
+  const stamp = JSON.stringify([campaign.adventure ?? null, campaign.atlas_through, campaign.chronicle_through]);
   useEffect(() => {
     let live = true;
     api.adventure(campaign.id).then((a) => live && setInfo(a)).catch(() => live && setInfo(null));
     return () => { live = false; };
   }, [campaign.id, stamp]);
   if (!info) return null;
+  const lore = info.lore ?? [];
+  const loreText = lore.map((u) => `${u.book}, ${u.title ? u.title + ", " : ""}p. ${u.page}`).join("; ");
   if (!info.active) {
     return (
       <div className="adventure-block">
         <strong>Adventure</strong>
         <small className="muted">No library adventure in play. The DM runs on the campaign notes.</small>
+        {loreText && <small className="muted">Used this turn (setting lore): {loreText}</small>}
       </div>
     );
   }
@@ -222,6 +225,9 @@ function AdventureBlock({ campaign }: { campaign: Campaign }) {
             ? info.used.map((u) => `${u.title} (p. ${u.page})`).join("; ")
             : "nothing yet"}
         </small>
+      )}
+      {info.available && info.lookup_allowed && loreText && (
+        <small className="muted">Setting lore used this turn: {loreText}</small>
       )}
     </div>
   );

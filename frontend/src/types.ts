@@ -219,12 +219,15 @@ export interface LibraryAdventure {
   chapters: { chapter: number; title: string; start_page: number | null; end_page: number | null; level_min: number | null; level_max: number | null }[];
 }
 export interface AdventureList { adventures: LibraryAdventure[]; lookup_allowed: boolean; reason: string }
+/** A setting-book section the DM was given as lore for a place (book short title, section title, page; never text). */
+export interface LoreUsed { book: string; title: string; page: number }
 export type AdventureStatus =
-  | { active: false }
+  | { active: false; lore?: LoreUsed[] }
   | {
       active: true; title: string; chapter: number; chapter_title: string; chapters: number; available: boolean;
       level_min: number | null; level_max: number | null; note: string; lookup_allowed: boolean; reason: string;
       used: { chapter: number; title: string; page: number }[];
+      lore?: LoreUsed[];
     };
 
 export interface MapArea { id: string; name: string; x: number; y: number; w: number; h: number; note?: string }
