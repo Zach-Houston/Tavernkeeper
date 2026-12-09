@@ -308,6 +308,7 @@ export interface Message {
     referee?: { kind?: "check" | "contest" | "attack"; skill?: string; dc?: number; reason: string; opponent?: string; weapon?: string };
     agency?: { revised: boolean; quotes: string[]; original?: string };
     combat_notes?: string[];
+    map_notes?: { text: string; ok: boolean }[];
     combat_note?: string;
   } & Partial<RollData>;
   created_at: string;

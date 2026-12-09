@@ -96,6 +96,25 @@ If the model starts narrating the outcome after a tag, the app cuts it off so th
 
 Your Initiative check sets your place in the order. The DM sees the tracker (order, HP, AC) every turn. If the DM repeats one of your hits as a `[[hurt]]` tag, the app ignores the duplicate. The tracker rolls back with Rewind.
 
+`[[spawn goblin x2 at 6,3]]` may say where on the map they appear (see Map tags); otherwise the app puts them on free squares about 30 ft from your hero.
+
+### Map tags
+
+The DM draws and updates the layout with `[[map ...]]` tags. The app validates every tag against the current layout (`maps.validate`); a bad one is refused, nothing changes, the DM is told why next turn, and the chip under its message says so. Layout tags apply first, then placements, then moves in the order written. Rewind and Regenerate roll all of it back.
+
+| Tag | Effect |
+| --- | --- |
+| `[[map new The cellar]]` | A new place: replaces the layout (the app puts your hero and the creatures on the tracker on it; the hero stands beside the exit that leads back to where they came from, else on the first free square) |
+| `[[map area Kitchen 12,0 6x8]]` | An area: name, top-left `x,y`, width x height in squares |
+| `[[map door Kitchen door 11,4 to Kitchen closed]]`, `[[map exit Front door 5,7 to the village square]]` | An exit on an area's edge (door, opening, archway, stairs, window, passage, gate, hatch; `exit` means door). `to` is an area on the map (the square across the edge must belong to it) or a place off it; optional `from <area>`; open, closed or locked (doors and gates default to closed) |
+| `[[map feature Bar counter 8,1 3x1]]` | A fixture that blocks movement (`walkable` for a rug) |
+| `[[map open Kitchen door]]`, `close`, `lock`, `unlock` | An exit's state |
+| `[[map place Goblin 2 at 6,3]]` | Puts a creature on the map: one on the tracker, or an NPC in the scene's present list. A taken or invalid square falls back to the nearest free one. Your hero is never placed by a tag |
+| `[[map move Goblin 2 to 4,3]]`, `[[map move Goblin 2 to Rowan]]` | Walks it along the shortest path (diagonals count 5 ft; a Large creature needs its whole footprint clear) at most its walking speed (stat block, default 30 ft); a longer move stops where the speed runs out and the DM is told where; no path (a closed door in the way) is refused. A reply's moves share the creature's speed. **The DM can never move your hero**: that tag is refused, and your hero moves only when you say so |
+| `[[map remove Bar counter]]` | Takes a feature, an exit or a free token off the map |
+
+Creatures on the tracker are on the map: a foe at 0 HP stays as a token marked down; a foe removed from the tracker, and every creature when `[[end combat]]` runs, leaves the map. The post-turn keeper never writes the layout. If the keeper reports a new location that doesn't match the map's place and the DM drew nothing new, the old map stays and the DM is told once that the new place has no map yet. In the DM's per-turn update only the changed map lines are sent (a moved token with its new distance from your hero, an added or removed thing, an exit's new state); the full map stays in the cached snapshot.
+
 ### Protecting your choices, and the dice
 
 After each reply, a short structured call checks two rules. First, it quotes any sentence where the DM made your character do, say, think, feel or decide something you didn't declare. Second, it finds results the DM decided without dice for something done *to* your character, like a guard shoving you back or a goblin's blade landing: the reply is cut back to the moment the creature acts and ends with the roll it needed (its attack roll, a contest or your save), and any sheet change from the cut outcome is undone. Describing what you perceive, restating your own action, and involuntary results (taking damage, being knocked prone) are allowed. If something crossed the line, a second call rewrites just those parts, and the rewrite is only accepted if it keeps every tag exactly, since the app has already acted on them. A note under the message says what was removed. Turn it off with **Protect your choices** in Settings.
@@ -163,7 +182,7 @@ The DM reads the notebook every turn and treats it as newer than the original se
 
 The same keeper call records where your character is (location, a short description of its architecture, light and smells, who's present, the exits) and merges every physical fact the DM establishes about a place into that place's entry. The DM sees the current scene and the relevant places every turn and is told never to change a recorded layout. The scene card above the story shows it; the full record is editable on the Campaign tab as **Scene and places**.
 
-The scene record also holds a **layout**: a simple grid map of the current place in 5-ft squares (at most 40x40; x east, y south). It lists areas (rooms as rectangles), exits (doors, openings, stairs, windows between areas or off the map, each open, closed or locked), fixtures that block movement, and a token for every hero and monster with its square and size (1 for Small or Medium, 2 Large, 3 Huge, 4 Gargantuan). The app owns it: the model never moves anyone. It is validated (inside the grid, areas don't overlap, exits on an area's edge, tokens inside areas, off blocking features and never sharing a square) and refused with reasons if not. Distances use the SRD 5.1 grid rule (every square, diagonals included, is 5 ft, measured between the nearest squares of larger creatures); walking paths can't cross walls, blocking fixtures or closed and locked exits, and a larger creature needs its whole footprint clear at every step (a Large creature can't fit through a 1-square door and can't squeeze). The layout is stored as a version beside the scene, so Rewind and Regenerate roll it back; campaigns with none load an empty one. When a layout exists, the DM sees it in the campaign state with the hero's distance to every token. `GET /api/campaigns/{id}/map` returns it (plus the hero's distances) and `PUT` replaces it by hand; the campaign payload carries it as `layout`. `[[map]]` tags and the Map panel come later.
+The scene record also holds a **layout**: a simple grid map of the current place in 5-ft squares (at most 40x40; x east, y south). It lists areas (rooms as rectangles), exits (doors, openings, stairs, windows between areas or off the map, each open, closed or locked), fixtures that block movement, and a token for every hero and monster with its square and size (1 for Small or Medium, 2 Large, 3 Huge, 4 Gargantuan). The app owns it: the model never moves anyone. It is validated (inside the grid, areas don't overlap, exits on an area's edge, tokens inside areas, off blocking features and never sharing a square) and refused with reasons if not. Distances use the SRD 5.1 grid rule (every square, diagonals included, is 5 ft, measured between the nearest squares of larger creatures); walking paths can't cross walls, blocking fixtures or closed and locked exits, and a larger creature needs its whole footprint clear at every step (a Large creature can't fit through a 1-square door and can't squeeze). The layout is stored as a version beside the scene, so Rewind and Regenerate roll it back; campaigns with none load an empty one. When a layout exists, the DM sees it in the campaign state with the hero's distance to every token. `GET /api/campaigns/{id}/map` returns it (plus the hero's distances) and `PUT` replaces it by hand; the campaign payload carries it as `layout`. The DM changes it with `[[map]]` tags (see Map tags); the Map panel comes later.
 
 ### The hero's codex
 
@@ -189,6 +208,7 @@ backend/app/
   notebook.py     DM notebook (incl. NPC minds) and hero codex: format, and the post-turn keeper
   scene.py        Current scene and the established facts of every location
   maps.py         Scene layout: grid areas, exits and tokens; validation, distances, walking paths, DM text
+  maptags.py      The DM's [[map ...]] tags: validate, apply, place tracked creatures, moves by speed
   referee.py      Decides before the DM narrates whether an action needs a check, and what spell, feature or rest the hero declared
   declared.py     Applies that declared spell, feature or rest to the sheet, with app-rolled healing
   dicefix.py      Keeps the DM's monster dice and damage numbers on the stat block and the rolled totals

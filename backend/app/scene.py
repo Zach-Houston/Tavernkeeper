@@ -53,7 +53,8 @@ stranger in the corner booth"). exits: the ways out and where they lead, if know
 in the same place and nothing about it changed, return the current scene unchanged.
 - locations: physical facts the DM established about any place in this exchange (layout, architecture, \
 materials, rooms, doors, exits, fixtures). Merge into the existing entry: keep every earlier fact and \
-add the new ones. Never contradict an existing entry. Return [] if no new facts were established."""
+add the new ones. Never contradict an existing entry. Return [] if no new facts were established.
+- Positions are the app's: it keeps the map of who stands where from the DM's tags. Describe places in words only; never place or move anyone, and never write coordinates or distances."""
 
 
 def parse(text: str) -> dict:

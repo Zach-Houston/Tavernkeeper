@@ -4,6 +4,7 @@ The DM puts enemies on the tracker with tags and the app does the bookkeeping:
     [[spawn goblin x3]]                    bestiary creatures, numbered Goblin 1..3
     [[spawn bandit as Varga]]              a named one
     [[spawn Cult Leader hp 30 ac 14]]      a creature that isn't in the bestiary
+    [[spawn goblin x2 at 6,3]]             optional: where on the map (maps.py); else the app picks free squares
     [[hurt Goblin 2 5]]                    damage from anything but the hero's own attacks
     [[remove Goblin 3]]                    fled or surrendered
     [[end combat]]
@@ -26,6 +27,7 @@ _HP_RE = re.compile(r"\bhp\s*(\d+)", re.IGNORECASE)
 _AC_RE = re.compile(r"\bac\s*(\d+)", re.IGNORECASE)
 _COUNT_RE = re.compile(r"(?:\bx\s*(\d+)\b|^(\d+)\s+)", re.IGNORECASE)
 _ALIAS_RE = re.compile(r"\bas\s+(.+)$", re.IGNORECASE)
+_AT_RE = re.compile(r"\bat\s*\(?\s*(\d+)\s*,\s*(\d+)\s*\)?", re.IGNORECASE)
 
 
 def parse_tags(text: str) -> list[tuple[str, str]]:
@@ -66,6 +68,8 @@ def find(state: dict | None, name: str) -> dict | None:
 
 
 def _spawn(state: dict, body: str, rng: random.Random | None) -> str:
+    at_m = _AT_RE.search(body)  # "at 6,3": where the map puts them (the app falls back to the nearest free square)
+    body = _AT_RE.sub(" ", body)
     hp_m, ac_m = _HP_RE.search(body), _AC_RE.search(body)
     rest = _AC_RE.sub("", _HP_RE.sub("", body))
     alias_m = _ALIAS_RE.search(rest)
@@ -92,7 +96,8 @@ def _spawn(state: dict, body: str, rng: random.Random | None) -> str:
             name = f"{base} {existing + i + 1}"
         init = dice.roll(dice.with_modifier("1d20", (dex - 10) // 2), rng).total
         fighters.append({"name": name, "base": base, "monster": monster["id"] if monster else None,
-                         "hp": hp, "max_hp": hp, "ac": ac, "init": init})
+                         "hp": hp, "max_hp": hp, "ac": ac, "init": init,
+                         **({"at": [int(at_m.group(1)), int(at_m.group(2))]} if at_m else {})})
         names.append(f"{name} (initiative {init})")
     return "Joined the fight: " + ", ".join(names)
 

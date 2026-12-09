@@ -204,8 +204,8 @@ def test_map_large_token_footprint_counts():
     assert "already taken" in errors_of(layout)
     layout["tokens"][1].update(x=4, y=4)  # covers 4-5 x 4-5
     assert maps.validate(layout) == []
-    layout["tokens"][1].update(x=11, y=0)  # runs into the kitchen: squares are in areas, still fine
-    assert maps.validate(layout) == []
+    layout["tokens"][1].update(x=11, y=0)  # straddles the wall into the kitchen: only an open exit as wide as it is allows that
+    assert "straddle" in errors_of(layout)
     layout["tokens"][1].update(x=17, y=7)  # runs off the map
     assert "not inside any area" in errors_of(layout)
     layout["tokens"][1].update(x=4, y=4, size=5)
