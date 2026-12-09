@@ -163,6 +163,8 @@ The DM reads the notebook every turn and treats it as newer than the original se
 
 The same keeper call records where your character is (location, a short description of its architecture, light and smells, who's present, the exits) and merges every physical fact the DM establishes about a place into that place's entry. The DM sees the current scene and the relevant places every turn and is told never to change a recorded layout. The scene card above the story shows it; the full record is editable on the Campaign tab as **Scene and places**.
 
+The scene record also holds a **layout**: a simple grid map of the current place in 5-ft squares (at most 40x40; x east, y south). It lists areas (rooms as rectangles), exits (doors, openings, stairs, windows between areas or off the map, each open, closed or locked), fixtures that block movement, and a token for every hero and monster with its square and size (1 for Small or Medium, 2 Large, 3 Huge, 4 Gargantuan). The app owns it: the model never moves anyone. It is validated (inside the grid, areas don't overlap, exits on an area's edge, tokens inside areas, off blocking features and never sharing a square) and refused with reasons if not. Distances use the SRD 5.1 grid rule (every square, diagonals included, is 5 ft, measured between the nearest squares of larger creatures); walking paths can't cross walls, blocking fixtures or closed and locked exits. The layout is stored as a version beside the scene, so Rewind and Regenerate roll it back; campaigns with none load an empty one. When a layout exists, the DM sees it in the campaign state with the hero's distance to every token. `GET /api/campaigns/{id}/map` returns it (plus the hero's distances) and `PUT` replaces it by hand; the campaign payload carries it as `layout`. `[[map]]` tags and the Map panel come later.
+
 ### The hero's codex
 
 The **Codex** tab is your character's encyclopedia: People, Places, Creatures and Lore, each entry saying what your character knows or believes and how they learned it. The same keeper call keeps it updated. Beliefs can be wrong. If the villagers blame goblins, that's what the codex says, while the hidden notebook holds the truth.
@@ -186,6 +188,7 @@ backend/app/
   consistency.py  Periodic check that fixes contradictions in the notebook and codex
   notebook.py     DM notebook (incl. NPC minds) and hero codex: format, and the post-turn keeper
   scene.py        Current scene and the established facts of every location
+  maps.py         Scene layout: grid areas, exits and tokens; validation, distances, walking paths, DM text
   referee.py      Decides before the DM narrates whether an action needs a check, and what spell, feature or rest the hero declared
   declared.py     Applies that declared spell, feature or rest to the sheet, with app-rolled healing
   dicefix.py      Keeps the DM's monster dice and damage numbers on the stat block and the rolled totals

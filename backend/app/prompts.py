@@ -25,7 +25,7 @@ import hashlib
 import math
 import re
 
-from . import combat, content, notebook, rolls, scene, state
+from . import combat, content, maps, notebook, rolls, scene, state
 from .character import Character, sheet_summary
 
 # Rough token estimate; good enough for trimming history to the context window.
@@ -370,6 +370,7 @@ def current_state(campaign: dict, recent: list[dict]) -> dict:
         "sheet": sheet_summary(c),
         "monsters": [m["id"] for m in _scene_monsters(campaign, words, phrase)],
         "atlas": campaign.get("atlas") or "",
+        "map": maps.render_for_dm(campaign.get("layout"), c.name),
         "combat": combat.render_for_dm(campaign.get("combat"), c.name),
     }
 
@@ -385,6 +386,8 @@ def snapshot_sections(campaign: dict, state: dict, recent: list[dict], recalled:
         parts.append(("Notebook", "## Your private notebook\n" + _notebook_view(state["notebook"], words, phrase)))
     if state.get("atlas"):
         parts.append(("Scene", f"## Where {name} is now, and known locations\n" + scene.view(state["atlas"], lambda n: mentions(n, words, phrase))))
+    if state.get("map"):
+        parts.append(("Map", state["map"]))
     if state.get("combat"):
         parts.append(("Combat tracker", state["combat"]))
     blocks = [_monster_block(known[mid]) for mid in state["monsters"] if mid in known]
@@ -502,6 +505,8 @@ def state_delta(campaign: dict, old: dict, new: dict, recalled: list[str], refus
             lines.append("Location facts:\n" + "\n".join(f"- {n}: {t}" for n, t in changed.items()))
         if lines:
             parts.append(f"## Scene changes (where {name} is now)\n" + "\n".join(lines))
+    if new.get("map", "") != old.get("map", ""):
+        parts.append(new.get("map") or "## Map\nThe map is cleared.")
     if new.get("combat", "") != old.get("combat", ""):
         parts.append(new.get("combat") or "## Combat tracker\nThe fight is over.")
     known = content.monsters()

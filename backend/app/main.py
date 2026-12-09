@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import builder, consistency, content, db, embed, engine, generator, levelup, memory, notebook, ollama, prompts, rolls, rules
+from . import builder, consistency, content, db, embed, engine, generator, levelup, maps, memory, notebook, ollama, prompts, rolls, rules
 from .character import Character
 from .dice import DiceError
 
@@ -156,6 +156,29 @@ def generate_campaign(body: GenerateIn) -> StreamingResponse:
 @app.get("/api/campaigns/{campaign_id}")
 def get_campaign(campaign_id: int) -> dict:
     return _campaign_or_404(campaign_id)
+
+
+def _map_payload(campaign: dict) -> dict:
+    return maps.to_json(campaign.get("layout"), campaign["character"].get("name", ""))
+
+
+@app.get("/api/campaigns/{campaign_id}/map")
+def get_map(campaign_id: int) -> dict:
+    return _map_payload(_campaign_or_404(campaign_id))
+
+
+@app.put("/api/campaigns/{campaign_id}/map")
+async def put_map(campaign_id: int, body: dict) -> dict:
+    """A hand edit of the whole layout. Refused with the reasons (and nothing changed) if invalid;
+    recorded as a scene snapshot, so Rewind undoes it."""
+    _campaign_or_404(campaign_id)
+    layout, errors = maps.set_layout(body)
+    if layout is None:
+        raise HTTPException(422, {"errors": errors})
+    await engine.wait_background(campaign_id)
+    last = max((m["id"] for m in db.list_messages(campaign_id)), default=0)
+    db.add_snapshot("layouts", campaign_id, last, maps.dumps(layout))
+    return _map_payload(_campaign_or_404(campaign_id))
 
 
 class CampaignPatch(BaseModel):
