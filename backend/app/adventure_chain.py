@@ -375,10 +375,10 @@ def _story_state(campaign: dict) -> str:
     return "\n".join(lines)
 
 
-async def write_hooks(campaign: dict, cards: list[dict], settings: dict) -> dict[str, str]:
+async def write_hooks(campaign: dict, cards: list[dict], settings: dict, errors: list | None = None) -> dict[str, str]:
     """One hook per card, id -> text (a card with none is left bare). A library card's hook sees the opening
     passages of its chapter, but only while library lookup is allowed; with it off a library card gets no hook
-    and its title is not in the request at all."""
+    and its title is not in the request at all. When the call fails, a plain reason is appended to `errors`."""
     allowed = bool(lk.library_allowed(settings))
     items, passages = [], {}
     for c in cards:
@@ -399,8 +399,11 @@ async def write_hooks(campaign: dict, cards: list[dict], settings: dict) -> dict
     try:
         raw = await ollama.chat(settings, messages, temperature=0.8, schema=HOOK_SCHEMA)
         data = json.loads(raw)
-    except (ollama.OllamaError, ValueError, TypeError):
+    except (ollama.OllamaError, ValueError, TypeError) as e:
         log.warning("Writing the What's-next hooks failed", exc_info=True)
+        if errors is not None:
+            errors.append("the model isn't reachable" if isinstance(e, ollama.OllamaError)
+                          else "the model's reply couldn't be read")
         return {}
     out: dict[str, str] = {}
     for h in data.get("hooks", []) if isinstance(data, dict) else []:
@@ -583,6 +586,8 @@ def get_offers(campaign_id: int) -> dict:
 
 class OffersIn(BaseModel):
     request: bool = False      # open a "What's next?" now, when none is open
+    hooks: bool = True         # False: only build the cards (the hooks come in a later call, so opening never waits on the model)
+    retry: bool = False        # ask again for hooks after a failed call
 
 
 @router.post("/api/campaigns/{campaign_id}/adventure/offers")
@@ -600,19 +605,27 @@ async def make_offers(campaign_id: int, body: OffersIn) -> dict:
         record = {**record, "offers": offers, "world": _kept(campaign_world(record))}
         _save(campaign_id, record)
     offers = record["offers"]
-    if not offers.get("hooked"):
-        hooks = await write_hooks(campaign, offers["cards"], settings)
+    if offers.get("hook_error") and body.retry:
+        offers = {**offers, "hook_error": ""}
+        record = {**record, "offers": offers}
+    if not offers.get("hooked") and body.hooks and not offers.get("hook_error"):
+        errors: list[str] = []
+        hooks = await write_hooks(campaign, offers["cards"], settings, errors)
         if _busy(campaign_id):          # a turn started while the hooks were written: the cards stay as they were
             return public_offers(record, settings)
         latest = db.get_campaign(campaign_id)
         record = base_record(latest)
         cur = record.get("offers") or {}
-        if cur.get("open") and cur.get("id") == offers["id"] and any(hooks.values()):
-            # (still the same offer: not dismissed or rewound; and only marked hooked when a hook was written,
-            # so a failed call can be asked for again)
-            cards = [{**c, "hook": hooks.get(c["id"], "")} for c in cur["cards"]]
-            record = {**record, "offers": {**cur, "cards": cards, "hooked": True}}
-            _save(campaign_id, record)
+        if cur.get("open") and cur.get("id") == offers["id"]:
+            # (still the same offer: not dismissed or rewound.) Only marked hooked when a hook was written; a failed
+            # call is recorded as hook_error (the cards stay pickable, the UI offers Retry)
+            if any(hooks.values()):
+                cards = [{**c, "hook": hooks.get(c["id"], "")} for c in cur["cards"]]
+                record = {**record, "offers": {**cur, "cards": cards, "hooked": True, "hook_error": ""}}
+                _save(campaign_id, record)
+            elif errors:
+                record = {**record, "offers": {**cur, "hook_error": errors[0]}}
+                _save(campaign_id, record)
     return public_offers(record, settings)
 
 

@@ -217,6 +217,7 @@ type Pick = { kind: "token" | "exit"; id: string } | null;
 export function MapPanel({ layout: layoutIn, before, combat, character }: Props) {
   const [open, setOpen] = useState(readOpen);
   const [pick, setPick] = useState<Pick>(null);
+  const [tall, setTall] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   const [boxW, setBoxW] = useState(560);
 
@@ -252,22 +253,31 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
     let padL = 30;
     let padR = 30;
     let padT = 32;
+    const narrow = boxW < 520;
     for (const e of layout.exits) {
       if (layout.areas.some((a) => a.id === e.to)) continue;
       const edge = exitEdge(e, layout);
-      if (edge === "W") padL = 160;
-      if (edge === "E") padR = 120;
+      if (edge === "W") padL = narrow ? 100 : 160;
+      if (edge === "E") padR = narrow ? 84 : 120;
       if (edge === "N") padT = 52;
     }
     return { minX, minY, w, h, padL, padR, padT, padB: 44 };
-  }, [layout, empty]);
+  }, [layout, empty, boxW < 520]);
 
   const avail = Math.max(200, boxW - 16);
   let cell = 32;
   if (g) {
     const all = Math.floor((avail - g.padL - g.padR) / g.w);
-    const heroFit = heroArea ? Math.floor((avail - g.padL - g.padR) / heroArea.w) : 32;
-    cell = all >= 20 ? Math.min(all, 40) : Math.max(20, Math.min(heroFit, 40));
+    // A map too wide for the box is scaled to fit the hero's area and the foes in view (down to 14 px a square) before it scrolls.
+    let fitW = heroArea?.w ?? 0;
+    if (layout && hero && heroArea) {
+      const near = layout.tokens.filter((t) => t.kind === "monster" && !t.down);
+      const lo = Math.min(heroArea.x, ...near.map((t) => t.x));
+      const hi = Math.max(heroArea.x + heroArea.w, ...near.map((t) => t.x + size(t)));
+      fitW = Math.min(hi - lo, g.w);
+    }
+    const heroFit = fitW ? Math.floor((avail - g.padL - g.padR) / fitW) : 32;
+    cell = all >= 20 ? Math.min(all, 40) : Math.max(14, Math.min(heroFit, 40));
   }
 
   // Scroll a big map to the hero's area when the hero changes area, and follow the hero when it leaves the visible part.
@@ -389,12 +399,17 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
       <div className="map-head">
         <span className="map-title" title={summary}>🗺 {open ? title : summary}</span>
         {changes.length > 0 && <span className="map-chip" title={changes.join(" · ")}>{changes.slice(0, 2).join(" · ")}{changes.length > 2 ? ` +${changes.length - 2}` : ""}</span>}
+        {open && (
+          <button className="link" onClick={() => setTall((t) => !t)} aria-pressed={tall} title="Give the map more height">
+            {tall ? "Shrink" : "Expand"}
+          </button>
+        )}
         <button className="link" onClick={toggle} aria-expanded={open}>{open ? "Hide" : "Show map"}</button>
       </div>
       {open && (
         <>
           <div className="map-body" ref={boxRef}>
-            <div className="map-scroll" ref={scrollRef}>
+            <div className={`map-scroll${tall ? " tall" : ""}`} ref={scrollRef}>
               <svg
                 width={width}
                 height={height}

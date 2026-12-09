@@ -287,7 +287,7 @@ export interface NextCard {
 }
 export type NextOffers =
   | { open: false; lookup_allowed: boolean; reason: string }
-  | { open: true; id: string; why: "ended" | "left" | "request"; level: number; from: string; hooked: boolean; hint: string; cards: NextCard[]; lookup_allowed: boolean; reason: string };
+  | { open: true; id: string; why: "ended" | "left" | "request"; level: number; from: string; hooked: boolean; hook_error?: string; hint: string; cards: NextCard[]; lookup_allowed: boolean; reason: string };
 export interface AdventureList { adventures: LibraryAdventure[]; lookup_allowed: boolean; reason: string }
 /** A setting-book section the DM was given as lore for a place (book short title, section title, page; never text). */
 export interface LoreUsed { book: string; title: string; page: number }
