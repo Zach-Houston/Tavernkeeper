@@ -11,7 +11,9 @@ per-turn part of the request, never the stable prefix. The DM moves the story al
 from __future__ import annotations
 
 import json
+import logging
 import re
+import sqlite3
 from typing import AsyncIterator
 
 from fastapi import APIRouter, HTTPException
@@ -20,10 +22,12 @@ from pydantic import BaseModel, Field
 
 from . import db, generator, library_lookup as lk, maps, ollama, scene, setting_lore
 from . import notebook as notebook_mod
+from .state import CHAPTER_TAG_RE
 
+log = logging.getLogger(__name__)
 router = APIRouter()
 
-CHAPTER_TAG_RE = re.compile(r"\[\[\s*chapter\b\s*(.*?)\]\]", re.IGNORECASE | re.DOTALL)
+_CHAPTER_ARG_RE = re.compile(r"#?(\d{1,6})\b", re.ASCII)      # "3", "#3", "3: The Mill" (ASCII digits only)
 TURN_PASSAGES = 4
 TURN_WORDS = 220
 TURN_TOKENS = 1500
@@ -36,9 +40,10 @@ _WORD = re.compile(r"[A-Za-z][A-Za-z'-]{3,}")
 # --- the stored record ------------------------------------------------------------------------------
 
 def new_record(book: dict, chapter: int, chapter_title: str) -> dict:
-    """`finished_adventures` is for chaining adventures (filled when an adventure is completed)."""
+    """`start_chapter` is where the story began (the chapters before it are told to the DM as already dealt with).
+    `finished_adventures` is for chaining adventures (filled when an adventure is completed)."""
     return {"book": book["path"], "title": book["title"], "chapter": chapter, "chapter_title": chapter_title,
-            "finished_adventures": [], "used": [], "note": ""}
+            "start_chapter": chapter, "finished_adventures": [], "used": [], "note": ""}
 
 
 def _save(campaign_id: int, record: dict, through_message_id: int) -> None:
@@ -48,22 +53,24 @@ def _save(campaign_id: int, record: dict, through_message_id: int) -> None:
 # --- what the DM reads --------------------------------------------------------------------------------
 
 STABLE_RULES = """\
-## Library adventure: "{title}"
 This campaign follows a published adventure from the player's own library. Each turn the app adds a \
 "Library adventure" block to the newest message: the current chapter, and a few reference passages for the \
 current chapter, area and people. Follow the adventure's plot, locations and encounters. The passages are \
 reference for you alone: narrate in your own words, never read or quote them aloud, and never reveal them \
 directly. Monsters and dice work as always: put creatures on the tracker with the combat tags and let the \
-app roll. When the story reaches another chapter of the adventure, write [[chapter N]] (a number from the \
-block's chapter list); the app checks it against the book and ignores one that doesn't exist. When the \
-block has no passages, run on the campaign notes and the notebook."""
+app roll. When the story reaches another chapter of the adventure, write [[chapter N]] where N is the number \
+in square brackets in the block's chapter list (it can differ from the number in a chapter's own title); the app \
+checks it against the book and ignores one that doesn't exist. When the block has no passages, run on the \
+campaign notes and the notebook."""
 
 
 def stable_section(campaign: dict) -> tuple[str, str] | None:
     adv = campaign.get("adventure")
     if not adv:
         return None
-    return ("Library adventure", STABLE_RULES.format(title=adv.get("title", "")))
+    # The book's title is book text: it goes into the stable prompt only while library lookup is allowed.
+    heading = f'## Library adventure: "{adv.get("title", "")}"' if lk.library_allowed() else "## Library adventure"
+    return ("Library adventure", heading + "\n" + STABLE_RULES)
 
 
 def _name(entry: str) -> str:
@@ -106,8 +113,19 @@ _CHAT_WORDS = {"what", "with", "that", "this", "then", "they", "them", "there", 
                "check", "open", "take", "make", "does", "into", "over", "back", "away", "next", "while"}
 
 
+def _content(outline: list[dict]) -> list[dict]:
+    """The real chapters of an outline (front and back matter left out)."""
+    return [c for c in outline if not c.get("matter")]
+
+
 def _outline_line(outline: list[dict]) -> str:
-    return "; ".join(f"{c['chapter']} {c['title'][:60]}" for c in outline[:MAX_OUTLINE])
+    """Each real chapter as `[number] title`: the bracketed number is what [[chapter N]] takes."""
+    return "; ".join(f"[{c['chapter']}] {c['title'][:60]}" for c in _content(outline)[:MAX_OUTLINE])
+
+
+def _span(outline: list[dict]) -> str:
+    nums = [c["chapter"] for c in _content(outline)]
+    return f"{nums[0]} to {nums[-1]}" if len(nums) > 1 else str(nums[0]) if nums else "none"
 
 
 def _levels(lo, hi) -> str:
@@ -141,12 +159,23 @@ def _adventure_block(campaign: dict, history: list[dict], settings: dict | None 
     if not allowed:
         return {"text": head + f"No passages this turn. {allowed.reason}\nRun on the campaign notes and the notebook.",
                 "used": [], "state": "off"}
+    try:
+        return _turn_block(campaign, history, adv, head, settings)
+    except sqlite3.Error:        # the index is busy (it is being rebuilt): no passages this turn, the turn goes on
+        log.warning("Library index unavailable for this turn", exc_info=True)
+        return {"text": head + "No passages this turn: the library index is busy.\n"
+                              "Run on the campaign notes and the notebook.", "used": adv.get("used") or [],
+                "state": adv.get("state") or "ok"}
+
+
+def _turn_block(campaign: dict, history: list[dict], adv: dict, head: str, settings: dict | None) -> dict:
     outline = lk.chapter_outline(adv["book"])
     if not outline:
         return {"text": head + "No passages this turn: the adventure's book is no longer in the library index.\n"
                               "Run on the campaign notes and the notebook.", "used": [], "state": "missing"}
     chapter = int(adv.get("chapter") or 1)
-    cur = next((c for c in outline if c["chapter"] == chapter), outline[0])
+    content = _content(outline) or outline
+    cur = next((c for c in content if c["chapter"] == chapter), content[0])
     info = lk.level_info(adv["book"]) or {}
     lv = _levels(*_chapter_levels(info, cur["chapter"]))
     passages = [p for p in lk.find_passages(adv["book"], lookup_terms(campaign, history), chapter=cur["chapter"],
@@ -155,8 +184,15 @@ def _adventure_block(campaign: dict, history: list[dict], settings: dict | None 
     if not passages:
         passages = lk.chapter_start(adv["book"], cur["chapter"], max_passages=2, max_words=TURN_WORDS,
                                     max_tokens=TURN_TOKENS, settings=settings)
-    lines = [head + f'Now in chapter {cur["chapter"]} of {len(outline)}: "{cur["title"]}"' + (f" ({lv})" if lv else ""),
-             "Chapters: " + _outline_line(outline) + ". Move on with [[chapter N]] when the story gets there."]
+    lines = [head + f'Now in [{cur["chapter"]}] "{cur["title"]}" (chapter {content.index(cur) + 1} of {len(content)})'
+             + (f" ({lv})" if lv else ""),
+             "Chapters (write the number in brackets in [[chapter N]]; it can differ from the number in a chapter's "
+             "own title): " + _outline_line(outline) + ". Move on with [[chapter N]] when the story gets there."]
+    start = int(adv.get("start_chapter") or 0)
+    earlier = [c for c in content if c["chapter"] < start]
+    if earlier:     # book text, so it is here (guarded, this turn only) and not in the campaign's pinned notes
+        lines.append("The story began partway in; these chapters are treated as already dealt with: "
+                     + "; ".join(c["title"][:60] for c in earlier[:MAX_OUTLINE]) + ".")
     if passages:
         lines.append("Reference passages for this chapter's current place and people (for you alone: follow "
                      "their plot, locations and encounters, narrate in your own words, never read them out):")
@@ -170,9 +206,11 @@ def _adventure_block(campaign: dict, history: list[dict], settings: dict | None 
 def record_used(campaign: dict, block: dict | None, through_message_id: int) -> None:
     """Remember which sections the DM was given for this turn (titles and pages only), for the Campaign tab."""
     adv = campaign.get("adventure")
-    if not adv or block is None or adv.get("used") == block["used"] and adv.get("state") == block["state"]:
+    if not adv or block is None or (adv.get("used") == block["used"] and adv.get("state") == block["state"]
+                                    and not adv.get("note")):
         return
-    _save(campaign["id"], {**adv, "used": block["used"], "state": block["state"]}, through_message_id)
+    # the invalid-chapter note was shown for a turn already: it is cleared once this turn is built
+    _save(campaign["id"], {**adv, "used": block["used"], "state": block["state"], "note": ""}, through_message_id)
 
 
 # --- chapter progress ----------------------------------------------------------------------------------
@@ -195,11 +233,13 @@ def apply_chapter_tags(campaign_id: int, text: str, message_id: int) -> list[dic
                           "ok": False, "tell": "The app ignored [[chapter]]: the adventure's book is no longer in "
                                                "the library index. Run on the campaign notes."})
             break
-        want = int(arg) if arg.isdigit() else next(
-            (c["chapter"] for c in outline if c["title"].lower() == arg.lower()), None)
+        if m := _CHAPTER_ARG_RE.match(arg):
+            want = int(m.group(1))
+        else:
+            want = next((c["chapter"] for c in outline if c["title"].lower() == arg.lower()), None)
         target = next((c for c in outline if c["chapter"] == want), None)
-        if target is None:
-            span = f"1 to {len(outline)}"
+        if target is None or target.get("matter"):      # missing, or a cover, credits, index...: not a chapter
+            span = _span(outline)
             notes.append({"text": f"Ignored [[chapter {arg}]]: the adventure has chapters {span}.", "ok": False,
                           "tell": f"The app ignored [[chapter {arg}]]: the adventure has chapters {span}. "
                                   f"The story stays in chapter {record['chapter']}."})
@@ -233,29 +273,36 @@ Fill in these fields:""" + generator.DESIGNER.split("Fill in these fields:", 1)[
     "passages describe it: where the hero is, the hook, and a situation")
 
 
-def _catch_up(outline: list[dict], chapter: int, title: str) -> str:
-    earlier = [c["title"] for c in outline if c["chapter"] < chapter]
-    return (f"Catch-up note (edit freely): the hero joins \"{title}\" at chapter {chapter}. The earlier chapters "
-            f"({'; '.join(earlier)}) are already behind the hero; assume they went the way that suits the story so far "
-            "and don't replay them.")
+def _catch_up(chapter: int) -> str:
+    """Pinned notes go into the stable prompt, so no book text here (the earlier chapters' titles reach the
+    DM in the guarded per-turn block instead)."""
+    return (f"Catch-up note (edit freely): the story starts at chapter {chapter}; earlier chapters are treated as "
+            "already dealt with. Recap them if the player asks.")
 
 
-def adventure_or_error(path: str, chapter: int) -> tuple[dict, list[dict], dict]:
-    """(book, outline, chapter entry) of an indexed adventure, or ValueError with the reason."""
+def adventure_or_error(path: str, chapter: int | None = None) -> tuple[dict, list[dict], dict]:
+    """(book, outline, chapter entry) of an indexed adventure, or ValueError with the reason. No `chapter`
+    means the first real chapter (not the cover, credits or contents)."""
     book = next((b for b in lk.books(ADVENTURE_KIND) if b["path"] == path), None)
     if book is None:
         raise ValueError("That adventure isn't in your library index (any more). Index the library in Settings.")
     outline = lk.chapter_outline(path)
+    if chapter is None:
+        chapter = lk.first_content(outline)
     target = next((c for c in outline if c["chapter"] == chapter), None)
     if target is None:
         raise ValueError("That chapter isn't in the adventure.")
     return book, outline, target
 
 
-async def generate(path: str, chapter: int, level: int, name: str | None) -> AsyncIterator[dict]:
+async def generate(path: str, chapter: int | None, level: int, name: str | None) -> AsyncIterator[dict]:
     """Stream progress, then {"type": "campaign"}: the world, plot, NPCs and opening written from the
     chosen chapter's first pages."""
-    book, outline, target = adventure_or_error(path, chapter)
+    try:
+        book, outline, target = adventure_or_error(path, chapter)
+    except ValueError as e:      # the book left the index between the endpoint's check and this stream
+        raise ollama.OllamaError(str(e)) from e
+    chapter = target["chapter"]
     settings = db.get_settings()
     allowed = lk.library_allowed(settings)
     if not allowed:
@@ -268,10 +315,11 @@ async def generate(path: str, chapter: int, level: int, name: str | None) -> Asy
     user = (f'Adventure: "{book["title"]}". Chapter {chapter}: "{target["title"]}".\n'
             + "\n\n".join(f"[page {p['page']}] {p['text']}" for p in passages))
     extra = {"template_id": "library", "adventure": new_record(book, chapter, target["title"])}
-    if chapter > 1:
-        extra["journal"] = _catch_up(outline, chapter, book["title"])
+    if chapter > (lk.first_content(outline) or 1):
+        extra["journal"] = _catch_up(chapter)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    async for event in generator.generate("", level, name, messages=messages, extra=extra):
+    async for event in generator.generate("", level, name, messages=messages, extra=extra,
+                                             settings=settings):
         yield event
 
 
@@ -288,13 +336,15 @@ def adventures() -> dict:
         out.append({**b, "chapters": [
             {**c, "level_min": _chapter_levels(info, c["chapter"])[0], "level_max": _chapter_levels(info, c["chapter"])[1],
              "start_page": outline.get(c["chapter"], {}).get("start_page"),
-             "end_page": outline.get(c["chapter"], {}).get("end_page")} for c in info.get("chapters", [])]})
+             "end_page": outline.get(c["chapter"], {}).get("end_page"),
+             "matter": outline.get(c["chapter"], {}).get("matter")} for c in info.get("chapters", [])],
+            "first_chapter": lk.first_content(list(outline.values()))})
     return {"adventures": out, "lookup_allowed": bool(allowed), "reason": allowed.reason}
 
 
 class FromLibraryIn(BaseModel):
     book: str = Field(min_length=1, max_length=1000)
-    chapter: int = Field(1, ge=1, le=500)
+    chapter: int | None = Field(None, ge=1, le=500)       # None: the first real chapter
     level: int = Field(1, ge=1, le=20)
     name: str | None = Field(None, max_length=200)
 
@@ -336,7 +386,7 @@ def adventure_status(campaign_id: int) -> dict:
     lo, hi = _chapter_levels(info, adv["chapter"])
     allowed = lk.library_allowed()
     return {"active": True, "title": adv["title"], "chapter": adv["chapter"], "chapter_title": adv["chapter_title"],
-            "chapters": len(outline), "available": bool(outline),
+            "chapters": len(_content(outline)), "available": bool(outline),
             "level_min": lo, "level_max": hi,
             "used": adv.get("used") or [], "note": adv.get("note") or "", "lookup_allowed": bool(allowed),
             "reason": allowed.reason, "finished_adventures": adv.get("finished_adventures") or [], "lore": lore}

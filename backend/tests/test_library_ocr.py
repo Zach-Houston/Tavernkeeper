@@ -132,11 +132,9 @@ def test_library_ocr_resumes_without_redoing_finished_pages(idx, monkeypatch):
         return real(doc, i)
 
     monkeypatch.setattr(library, "_ocr_page", counting)
-    batches = {"n": 0}
 
     def stop():                       # let two batches (4 pages) finish, then stop
-        batches["n"] += 1
-        return batches["n"] > 3
+        return len(seen) >= 4
 
     counts = library.index_library(root, stop=stop)
     assert counts["stopped"] == 1

@@ -517,9 +517,14 @@ def load_prompt_snapshot(campaign_id: int) -> dict | None:
     return json.loads(snap["content"]) if snap else None
 
 
-async def prepare_request_async(campaign: dict, history: list[dict], num_ctx: int) -> list[dict]:
+async def prepare_request_async(campaign: dict, history: list[dict], num_ctx: int,
+                                settings: dict | None = None) -> list[dict]:
     """prepare_request, with semantic recall scores when the newest message still needs its update
-    (that's the only time recall runs; the result is stored, so later turns render identically)."""
+    (that's the only time recall runs; the result is stored, so later turns render identically).
+    `settings` are the ones the request itself goes out with: the library lookup guard uses these, not a fresh read."""
+    settings = settings if settings is not None else db.get_settings()
+    # sqlite reads and writes for the adventure block run off the event loop
+    block = await asyncio.to_thread(campaign_library.turn_block, campaign, history, settings)
     last = history[-1] if history else None
     semantic = None
     if last is not None and last["role"] != "dm" and not last["data"].get("ctx"):
@@ -528,17 +533,27 @@ async def prepare_request_async(campaign: dict, history: list[dict], num_ctx: in
             semantic = await embed.scores(campaign["id"], latest_player)
         except Exception:  # semantic recall is a bonus; never fail a turn over it
             log.exception("Semantic recall failed")
-    return prepare_request(campaign, history, num_ctx, semantic)
+    messages = prepare_request(campaign, history, num_ctx, semantic, settings, block=block)
+    await asyncio.to_thread(campaign_library.record_used, campaign, block, max((m["id"] for m in history), default=0))
+    return messages
+
+
+_COMPUTE = object()
 
 
 def prepare_request(campaign: dict, history: list[dict], num_ctx: int,
-                    semantic: dict[str, float] | None = None) -> list[dict]:
+                    semantic: dict[str, float] | None = None, settings: dict | None = None,
+                    block=_COMPUTE) -> list[dict]:
     """Build the DM request and store what keeps the next one identical up to its new tail:
-    a refreshed state snapshot, and the state update attached to the newest message."""
-    block = campaign_library.turn_block(campaign, history)  # library passages for this turn (never stored in the prompt)
+    a refreshed state snapshot, and the state update attached to the newest message.
+    `block` is the library adventure block for this turn (computed here, and recorded, when not given)."""
+    computed = block is _COMPUTE
+    if computed:     # library passages for this turn (never stored in the prompt)
+        block = campaign_library.turn_block(campaign, history, settings)
     req = prompts.build_request(campaign, history, num_ctx, load_prompt_snapshot(campaign["id"]), semantic,
                                 adventure=block["text"] if block else "")
-    campaign_library.record_used(campaign, block, max((m["id"] for m in history), default=0))
+    if computed:
+        campaign_library.record_used(campaign, block, max((m["id"] for m in history), default=0))
     if req["new_snapshot"]:
         db.add_snapshot("prompt_snapshots", campaign["id"], req["snapshot"]["base"], json.dumps(req["snapshot"]))
     if req["attach"]:
@@ -557,7 +572,8 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
         if campaign is None:
             raise TurnError("Campaign not found.")
         settings = db.get_settings()
-        messages = await prepare_request_async(campaign, db.list_messages(campaign_id), int(settings["num_ctx"]))
+        messages = await prepare_request_async(campaign, db.list_messages(campaign_id), int(settings["num_ctx"]),
+                                               settings)
 
         yield {"type": "dm_start"}
         text = ""
@@ -593,8 +609,11 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
         fight = _apply_combat_tags(campaign, text, dm_msg["id"])
         if fight is not None:
             dm_msg = db.get_message(dm_msg["id"])
-        if campaign_library.apply_chapter_tags(campaign_id, text, dm_msg["id"]):
-            dm_msg = db.get_message(dm_msg["id"])
+        try:
+            if campaign_library.apply_chapter_tags(campaign_id, text, dm_msg["id"]):
+                dm_msg = db.get_message(dm_msg["id"])
+        except Exception:  # a bad [[chapter]] tag must never cost the reply its map tags or break the turn
+            log.exception("Applying [[chapter]] tags failed")
         layout = None
         if fight is not None or maptags.has_tags(text):
             layout = _apply_map_tags(campaign_id, text, dm_msg["id"])

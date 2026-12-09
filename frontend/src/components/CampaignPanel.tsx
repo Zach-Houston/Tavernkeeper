@@ -187,16 +187,26 @@ export function CampaignPanel({ campaign, onSave, onCondense, onAudit, onDelete 
 /** The library adventure in play: chapter, level range and the sections the DM was given this turn (titles and pages only). */
 function AdventureBlock({ campaign }: { campaign: Campaign }) {
   const [info, setInfo] = useState<AdventureStatus | null>(null);
+  const [hasLibrary, setHasLibrary] = useState(false);
   const stamp = JSON.stringify([campaign.adventure ?? null, campaign.atlas_through, campaign.chronicle_through]);
   useEffect(() => {
     let live = true;
-    api.adventure(campaign.id).then((a) => live && setInfo(a)).catch(() => live && setInfo(null));
-    return () => { live = false; };
+    const load = () => {
+      api.adventure(campaign.id).then((a) => live && setInfo(a)).catch(() => live && setInfo(null));
+      // a campaign with no adventure only mentions the feature when there is a library to play from
+      api.adventures().then((l) => live && setHasLibrary(l.adventures.length > 0)).catch(() => live && setHasLibrary(false));
+    };
+    load();
+    // Lookup can be turned off, or the book removed, while this panel is open: look again now and then.
+    const timer = window.setInterval(load, 15000);
+    window.addEventListener("focus", load);
+    return () => { live = false; window.clearInterval(timer); window.removeEventListener("focus", load); };
   }, [campaign.id, stamp]);
   if (!info) return null;
   const lore = info.lore ?? [];
   const loreText = lore.map((u) => `${u.book}, ${u.title ? u.title + ", " : ""}p. ${u.page}`).join("; ");
   if (!info.active) {
+    if (!hasLibrary && !loreText) return null;
     return (
       <div className="adventure-block">
         <strong>Adventure</strong>
