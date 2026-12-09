@@ -207,6 +207,29 @@ export interface Campaign {
   atlas: string;
   atlas_through: number;
   combat: CombatState | null;
+  layout?: Layout;
+}
+
+export interface MapArea { id: string; name: string; x: number; y: number; w: number; h: number; note?: string }
+export interface MapExit {
+  id: string; name: string; kind: string; x: number; y: number; from: string; to: string | null; to_name?: string;
+  state: "open" | "closed" | "locked";
+}
+export interface MapFeature { name: string; x: number; y: number; w: number; h: number; blocks?: boolean }
+export interface MapToken {
+  id: string; name: string; kind: "hero" | "monster" | "npc" | "object"; x: number; y: number; size?: number;
+  combatant?: string; down?: boolean;
+}
+/** The scene's grid map (backend/app/maps.py). x grows east, y south, every square is 5 ft. */
+export interface Layout {
+  version?: number;
+  name?: string;
+  areas: MapArea[];
+  exits: MapExit[];
+  features: MapFeature[];
+  tokens: MapToken[];
+  hero?: string | null;
+  distances?: Record<string, number>;
 }
 
 export interface Combatant {
@@ -357,6 +380,7 @@ export type TurnEvent =
   | { type: "message"; message: Message }
   | { type: "character"; character: Character }
   | { type: "combat"; combat: CombatState }
+  | { type: "map"; map: Layout }
   | { type: "status"; text: string }
   | { type: "memory"; status: "working" | "done" | "error"; error?: string }
   | { type: "error"; error: string }

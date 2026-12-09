@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CharacterWizard } from "./CharacterWizard";
 import { LevelUpDialog } from "./LevelUpDialog";
 import { ABILITIES, SKILLS, type Ability, type Attack, type Character, type Resource, type SheetActionResult, type SpellSlots } from "../types";
@@ -344,7 +344,12 @@ function CharacterEditor({
   const [c, setC] = useState<Character>(character);
   const [base, setBase] = useState<Character>(character); // what the edit started from: only changes are written
   const [saving, setSaving] = useState(false);
+  // A sheet that changed behind the editor's back (a script, another tab) replaces the form only while the form
+  // has no unsaved edits; otherwise the player's typing stays, and Save writes just those fields over the latest sheet.
+  const live = useRef({ c, base });
+  live.current = { c, base };
   useEffect(() => {
+    if (JSON.stringify(live.current.c) !== JSON.stringify(live.current.base)) return;
     setC(character);
     setBase(character);
   }, [character]);

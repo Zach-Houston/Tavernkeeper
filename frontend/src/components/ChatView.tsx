@@ -2,8 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, streamTurn } from "../api";
 import { codexHistory, codexIndex, CODEX_SECTIONS, type CodexEntry } from "../codex";
 import { CodexFacts } from "./CodexPanel";
-import type { Campaign, Character, CombatState, ContextReport, Message, TurnEvent } from "../types";
+import type { Campaign, Character, CombatState, ContextReport, Layout, Message, TurnEvent } from "../types";
 import { ContextMeter } from "./ContextMeter";
+import { MapPanel } from "./MapPanel";
 import { Narration, type CodexLinks } from "./Narration";
 import { RollCard } from "./RollCard";
 import { StatusStrip, type SheetRunner } from "./Resources";
@@ -54,6 +55,15 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => setCombat(campaign.combat), [campaign.combat]);
+
+  // The map: redrawn from the campaign record and from the turn's {"type": "map"} event. The layout as it was when the
+  // player sent a message is kept, so after the DM's turn the tokens that moved show a ghost until the next message.
+  const [layout, setLayout] = useState<Layout | null>(campaign.layout ?? null);
+  const [mapBefore, setMapBefore] = useState<Layout | null>(null);
+  const layoutRef = useRef<Layout | null>(layout);
+  const turnStartLayout = useRef<Layout | null>(null);
+  layoutRef.current = layout;
+  useEffect(() => setLayout(campaign.layout ?? null), [campaign.layout]);
 
   const codex = useMemo(() => codexIndex(campaign.codex || ""), [campaign.codex]);
   const links: CodexLinks = useMemo(
@@ -140,6 +150,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
       );
     } else if (e.type === "character") onCharacter(e.character);
     else if (e.type === "combat") setCombat(e.combat);
+    else if (e.type === "map") setLayout(e.map);
     else if (e.type === "status") setStatus(e.text);
     else if (e.type === "memory") {
       setMemoryBusy(e.status === "working");
@@ -155,6 +166,8 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
     setLook(null);
     setPopover(null);
     stickRef.current = true;
+    turnStartLayout.current = path.endsWith("/regenerate") ? null : layoutRef.current;
+    setMapBefore(null);
     try {
       await streamTurn(path, body, handleEvent, ctrl.signal);
     } catch (e) {
@@ -165,6 +178,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
       setStatus("");
       setStreaming(null);
       abortRef.current = null;
+      setMapBefore(turnStartLayout.current);
       await load();
       onActivity();
       inputRef.current?.focus();
@@ -206,6 +220,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
     if (busy) return;
     if (!confirm("Rewind the story to before this message? It and everything after it will be deleted.")) return;
     await api.rewind(campaign.id, m.id);
+    setMapBefore(null);
     if (m.role === "player") setInput(m.content.startsWith(LOOK_PREFIX) ? "" : m.content);
     await load();
     onActivity();
@@ -228,6 +243,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
         <SceneCard atlas={campaign.atlas || ""} />
         <StatusStrip c={campaign.character} run={onSheetAction} />
         <CombatTracker combat={combat} hero={name} heroHp={campaign.character.hp} heroMaxHp={campaign.character.max_hp} />
+        <MapPanel layout={layout} before={mapBefore} combat={combat} character={campaign.character} />
       </div>
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll} onMouseUp={onSelect} onKeyUp={onSelect}>
         <div className="chat-inner">

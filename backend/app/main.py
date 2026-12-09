@@ -158,6 +158,16 @@ def get_campaign(campaign_id: int) -> dict:
     return _campaign_or_404(campaign_id)
 
 
+@app.get("/api/campaigns/{campaign_id}/revision")
+def get_revision(campaign_id: int) -> dict:
+    """A change stamp the UI polls: when it differs from the last one, something (the sheet, the map, the
+    scene or the messages) changed, possibly outside the app, and the UI refetches the campaign."""
+    rev = db.revision(campaign_id)
+    if rev is None:
+        raise HTTPException(404, "Campaign not found")
+    return {"revision": rev}
+
+
 def _map_payload(campaign: dict) -> dict:
     return maps.to_json(campaign.get("layout"), campaign["character"].get("name", ""))
 

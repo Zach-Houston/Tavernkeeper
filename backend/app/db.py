@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -227,6 +228,34 @@ def get_campaign(campaign_id: int) -> dict | None:
     layout = latest_snapshot("layouts", campaign_id)
     campaign["layout"] = maps.load(layout["content"] if layout else "")
     return campaign
+
+
+def revision(campaign_id: int) -> str | None:
+    """A cheap change stamp for one campaign: it changes whenever the sheet (or any other campaign field),
+    a scene snapshot (atlas, layout, combat, notebook ...) or the messages change, however they changed
+    (the app, the API, another tab or a hand edit of the database), and stays the same otherwise.
+    None when the campaign does not exist."""
+    h = hashlib.sha1()
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+        if not row:
+            return None
+        h.update(json.dumps({k: row[k] for k in row.keys() if k != "updated_at"}, default=str, sort_keys=True).encode())
+        for table in (*SNAPSHOT_TABLES, *INTERNAL_SNAPSHOT_TABLES):
+            if table == "prompt_snapshots":
+                continue  # the DM's own prompt cache: nothing the player sees
+            snap = conn.execute(
+                f"SELECT id, through_message_id, content FROM {table} WHERE campaign_id = ? ORDER BY id DESC LIMIT 1",
+                (campaign_id,),
+            ).fetchone()
+            h.update(json.dumps([table, *(tuple(snap) if snap else ())]).encode())
+        msgs = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(LENGTH(content)), 0), COALESCE(SUM(LENGTH(data)), 0) "
+            "FROM messages WHERE campaign_id = ?",
+            (campaign_id,),
+        ).fetchone()
+        h.update(json.dumps(list(tuple(msgs))).encode())
+    return h.hexdigest()[:16]
 
 
 def create_campaign(fields: dict) -> dict:
