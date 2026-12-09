@@ -261,7 +261,7 @@ export interface Campaign {
   combat: CombatState | null;
   layout?: Layout;
   /** The library adventure in play (backend/app/campaign_library.py), or null. */
-  adventure?: { book: string; title: string; chapter: number; chapter_title: string; finished_adventures: unknown[] } | null;
+  adventure?: { book: string; title: string; chapter: number; chapter_title: string; finished_adventures: FinishedAdventure[] } | null;
 }
 
 export interface LibraryAdventure {
@@ -271,17 +271,30 @@ export interface LibraryAdventure {
   /** The first real chapter (the default start). */
   first_chapter: number | null;
 }
+/** An adventure the campaign finished or left (backend/app/adventure_chain.py). */
+export interface FinishedAdventure { book: string; title: string; level: number; chapter: number; chapter_title: string; outcome: "finished" | "left" }
+/** The chain keys of the Adventure block (titles and numbers only). */
+export interface ChainStatus { finished_adventures?: FinishedAdventure[]; offer_open?: boolean; suspended?: string | null; world?: string | null; ended?: string | null }
+/** One "What's next?" card. `hook` is the model's own one-liner; `disabled` is why a library card can't be chosen now. */
+export interface NextCard {
+  id: string; kind: "road" | "adventure" | "return"; title: string; chapter: number; chapter_title: string;
+  levels: string | null; chapters: number; entry: number | null; jump: boolean; world: "same" | "jump"; world_title: string;
+  side_quest: boolean; hook: string; disabled: string;
+}
+export type NextOffers =
+  | { open: false; lookup_allowed: boolean; reason: string }
+  | { open: true; id: number; why: "ended" | "left" | "request"; level: number; from: string; hooked: boolean; hint: string; cards: NextCard[]; lookup_allowed: boolean; reason: string };
 export interface AdventureList { adventures: LibraryAdventure[]; lookup_allowed: boolean; reason: string }
 /** A setting-book section the DM was given as lore for a place (book short title, section title, page; never text). */
 export interface LoreUsed { book: string; title: string; page: number }
 export type AdventureStatus =
-  | { active: false; lore?: LoreUsed[] }
-  | {
+  | ({ active: false; lore?: LoreUsed[] } & ChainStatus)
+  | ({
       active: true; title: string; chapter: number; chapter_title: string; chapters: number; available: boolean;
       level_min: number | null; level_max: number | null; note: string; lookup_allowed: boolean; reason: string;
       used: { chapter: number; title: string; page: number }[];
       lore?: LoreUsed[];
-    };
+    } & ChainStatus);
 
 export interface MapArea { id: string; name: string; x: number; y: number; w: number; h: number; note?: string }
 export interface MapExit {
@@ -406,6 +419,8 @@ export interface Message {
     combat_notes?: string[];
     map_notes?: { text: string; ok: boolean }[];
     combat_note?: string;
+    /** On the player line that picks a "What's next?" card (kind "adventure_choice"). */
+    title?: string;
   } & Partial<RollData>;
   created_at: string;
 }

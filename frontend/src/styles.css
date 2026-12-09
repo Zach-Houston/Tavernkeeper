@@ -280,6 +280,11 @@ textarea { resize: vertical; }
 /* ---------- campaign generator ---------- */
 .template.generate { border-style: dashed; }
 .adventure-block { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; margin-bottom: 12px; background: var(--surface-2); border-radius: 6px; }
+.adventure-actions { display: flex; gap: 6px; align-items: center; }
+.adventure-actions button:first-child { flex: 1; }
+.adventure-block details { font-size: 12px; color: var(--text-dim); }
+.adventure-block summary { cursor: pointer; }
+.adventure-finished { margin: 4px 0 0; padding-left: 16px; }
 .template.generate.selected { border-style: solid; }
 .gen-progress {
   list-style: none; margin: 0; padding: 10px 12px; background: var(--surface-2);
@@ -628,3 +633,22 @@ textarea { resize: vertical; }
 .book-reason { color: #f0b46a; font-size: 12px; }
 .manage-list li.lib-problem { border-color: rgba(240, 180, 106, 0.5); }
 .lib-more { text-align: center; }
+
+/* ---------- "What's next?" cards under the last narration ---------- */
+.next-offers { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.next-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.next-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+.next-card {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: var(--surface-2);
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.next-card.picked { border-color: var(--accent); }
+.next-card h5 { margin: 0; font-family: var(--font-title); font-size: 14px; color: var(--accent); }
+.next-card .sp { flex: 1; }
+.next-hook { font-family: var(--font-story); font-size: 14px; line-height: 1.4; }
+.next-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.next-tags span { font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--border); color: var(--text-dim); }
+.next-tags .next-world.same { color: var(--good); border-color: var(--good); }
+.next-tags .next-world.jump { color: #f0b46a; border-color: #f0b46a; }
+.next-confirm { padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; font-size: 13px; }
+.next-confirm-row { display: flex; gap: 6px; margin-top: 6px; }

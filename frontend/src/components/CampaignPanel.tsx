@@ -60,9 +60,11 @@ interface Props {
   onCondense: () => Promise<boolean>;
   onAudit: () => Promise<void>;
   onDelete: () => void;
+  /** A "What's next?" was opened, or an adventure left: the story view reloads to show (or drop) the cards. */
+  onChainChange?: () => void;
 }
 
-export function CampaignPanel({ campaign, onSave, onCondense, onAudit, onDelete }: Props) {
+export function CampaignPanel({ campaign, onSave, onCondense, onAudit, onDelete, onChainChange }: Props) {
   const [draft, setDraft] = useState<Fields>(pick(campaign));
   const base = useRef<Fields>(pick(campaign));
   const [showSpoilers, setShowSpoilers] = useState(false);
@@ -103,7 +105,7 @@ export function CampaignPanel({ campaign, onSave, onCondense, onAudit, onDelete 
         }
       }}
     >
-      <AdventureBlock campaign={campaign} />
+      <AdventureBlock campaign={campaign} onChainChange={onChainChange} />
       {FIELDS.map((f) => (
         <label key={f.key}>
           {f.label}
@@ -185,16 +187,23 @@ export function CampaignPanel({ campaign, onSave, onCondense, onAudit, onDelete 
 }
 
 /** The library adventure in play: chapter, level range and the sections the DM was given this turn (titles and pages only). */
-function AdventureBlock({ campaign }: { campaign: Campaign }) {
+function AdventureBlock({ campaign, onChainChange }: { campaign: Campaign; onChainChange?: () => void }) {
   const [info, setInfo] = useState<AdventureStatus | null>(null);
   const [hasLibrary, setHasLibrary] = useState(false);
+  const [lookup, setLookup] = useState<{ ok: boolean; reason: string }>({ ok: true, reason: "" });
+  const [working, setWorking] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const stamp = JSON.stringify([campaign.adventure ?? null, campaign.atlas_through, campaign.chronicle_through]);
   useEffect(() => {
     let live = true;
     const load = () => {
       api.adventure(campaign.id).then((a) => live && setInfo(a)).catch(() => live && setInfo(null));
       // a campaign with no adventure only mentions the feature when there is a library to play from
-      api.adventures().then((l) => live && setHasLibrary(l.adventures.length > 0)).catch(() => live && setHasLibrary(false));
+      api.adventures().then((l) => {
+        if (!live) return;
+        setHasLibrary(l.adventures.length > 0);
+        setLookup({ ok: l.lookup_allowed, reason: l.reason });
+      }).catch(() => live && setHasLibrary(false));
     };
     load();
     // Lookup can be turned off, or the book removed, while this panel is open: look again now and then.
@@ -205,13 +214,68 @@ function AdventureBlock({ campaign }: { campaign: Campaign }) {
   if (!info) return null;
   const lore = info.lore ?? [];
   const loreText = lore.map((u) => `${u.book}, ${u.title ? u.title + ", " : ""}p. ${u.page}`).join("; ");
+  const finished = info.finished_adventures ?? [];
+  const chain = async (what: () => Promise<unknown>) => {
+    setWorking(true);
+    setProblem(null);
+    try {
+      await what();
+      onChainChange?.();
+    } catch (e) {
+      setProblem(String((e as Error).message));
+    } finally {
+      setWorking(false);
+    }
+  };
+  // "What's next?" and "Leave adventure" are for a campaign with a library; lookup off disables them with the reason
+  const buttons = (info.active || hasLibrary) && (
+    <>
+      <div className="adventure-actions">
+        <button
+          type="button"
+          disabled={working || !lookup.ok}
+          title={lookup.ok ? "Offer two or three ways on: the DM writes the hooks, you pick" : lookup.reason}
+          onClick={() => chain(() => api.makeNextOffers(campaign.id, true))}
+        >
+          {working ? "Opening…" : "What's next?"}
+        </button>
+        {info.active && (
+          <button
+            type="button"
+            className="link"
+            disabled={working}
+            onClick={() => {
+              if (confirm(`Leave "${info.title}"? It is recorded as left and is not offered again. The story carries on.`)) {
+                void chain(() => api.leaveAdventure(campaign.id));
+              }
+            }}
+          >
+            Leave adventure
+          </button>
+        )}
+      </div>
+      {problem && <small className="muted">{problem}</small>}
+    </>
+  );
+  const finishedList = finished.length > 0 && (
+    <details>
+      <summary>Finished adventures ({finished.length})</summary>
+      <ul className="adventure-finished">
+        {finished.map((f, i) => (
+          <li key={i}>{f.title} · {f.outcome === "left" ? "left" : "finished"} at level {f.level}</li>
+        ))}
+      </ul>
+    </details>
+  );
   if (!info.active) {
-    if (!hasLibrary && !loreText) return null;
+    if (!hasLibrary && !loreText && finished.length === 0) return null;
     return (
       <div className="adventure-block">
         <strong>Adventure</strong>
-        <small className="muted">No library adventure in play. The DM runs on the campaign notes.</small>
+        <small className="muted">No library adventure in play. The DM is telling its own story{info.suspended ? `; ${info.suspended} is waiting for you` : ""}.</small>
         {loreText && <small className="muted">Used this turn (setting lore): {loreText}</small>}
+        {finishedList}
+        {buttons}
       </div>
     );
   }
@@ -239,6 +303,9 @@ function AdventureBlock({ campaign }: { campaign: Campaign }) {
       {info.available && info.lookup_allowed && loreText && (
         <small className="muted">Setting lore used this turn: {loreText}</small>
       )}
+      {info.suspended && <small className="muted">A side quest: {info.suspended} waits for you.</small>}
+      {finishedList}
+      {buttons}
     </div>
   );
 }

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import builder, campaign_library, consistency, content, db, embed, engine, generator, guidebook, levelup, library, maps, memory, notebook, ollama, prompts, rolls, rules
+from . import adventure_chain, builder, campaign_library, consistency, content, db, embed, engine, generator, guidebook, levelup, library, maps, memory, notebook, ollama, prompts, rolls, rules
 from .character import Character
 from .dice import DiceError
 
@@ -31,6 +31,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="AI-DnD", lifespan=lifespan)
 app.include_router(campaign_library.router)  # library adventures: before the catch-all page route
+app.include_router(adventure_chain.router)    # chaining adventures: What's next?, leave
 app.include_router(guidebook.router)  # guidebook options for the wizard and level-up
 
 
@@ -415,6 +416,31 @@ async def regenerate(campaign_id: int) -> StreamingResponse:
     await engine.wait_background(campaign_id)
     engine.rewind_for_regenerate(campaign_id)
     return _stream(campaign_id, engine.run_dm(campaign_id))
+
+
+class ChooseIn(BaseModel):
+    card: str = Field(min_length=1, max_length=40)
+    confirm_jump: bool = False  # the player's explicit OK for a card in a different world
+
+
+async def _choice_then_dm(campaign_id: int, message: dict) -> AsyncIterator[dict]:
+    yield {"type": "message", "message": message}
+    async for event in engine.run_dm(campaign_id):
+        yield event
+
+
+@app.post("/api/campaigns/{campaign_id}/adventure/choose")
+async def adventure_choose(campaign_id: int, body: ChooseIn) -> StreamingResponse:
+    """Pick a "What's next?" card: set the new adventure (or the road) and stream the DM's bridge turn."""
+    _campaign_or_404(campaign_id)
+    if engine.lock_for(campaign_id).locked():
+        raise HTTPException(409, "The DM is still responding")
+    await engine.wait_background(campaign_id)
+    try:
+        message = adventure_chain.choose(campaign_id, body.card, body.confirm_jump)
+    except adventure_chain.ChainError as e:
+        raise HTTPException(400, str(e))
+    return _stream(campaign_id, _choice_then_dm(campaign_id, message))
 
 
 class SheetActionIn(BaseModel):

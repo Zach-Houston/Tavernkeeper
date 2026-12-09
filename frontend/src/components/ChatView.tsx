@@ -2,9 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, streamTurn } from "../api";
 import { codexHistory, codexIndex, CODEX_SECTIONS, type CodexEntry } from "../codex";
 import { CodexFacts } from "./CodexPanel";
-import type { Campaign, Character, CombatState, ContextReport, Layout, Message, TurnEvent } from "../types";
+import type { Campaign, Character, CombatState, ContextReport, Layout, Message, NextCard, NextOffers, TurnEvent } from "../types";
 import { ContextMeter } from "./ContextMeter";
 import { MapPanel } from "./MapPanel";
+import { NextCards } from "./NextCards";
 import { Narration, type CodexLinks } from "./Narration";
 import { RollCard } from "./RollCard";
 import { StatusStrip, type SheetRunner } from "./Resources";
@@ -32,6 +33,9 @@ interface Popover {
   y: number;
 }
 
+/** The player line the app adds when a "What's next?" card is chosen. */
+const isChoice = (m: Message) => (m.data.kind as string | undefined) === "adventure_choice";
+
 /** The map notes the engine writes on a message (a move, a foe marked down, "no room on the map"): on DM and roll messages alike. */
 function mapNoteChips(m: Message) {
   return (m.data.map_notes ?? []).map((n, i) => (
@@ -56,6 +60,8 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
   const [input, setInput] = useState("");
   const [look, setLook] = useState<{ text: string; x: number; y: number } | null>(null);
   const [popover, setPopover] = useState<Popover | null>(null);
+  const [offers, setOffers] = useState<NextOffers | null>(null);
+  const hookingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -88,6 +94,18 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
     try {
       setMessages(await api.messages(campaign.id));
       api.context(campaign.id).then(setContext).catch(() => setContext(null));
+      // the open "What's next?" cards (a campaign with no library never has any); their hooks are written once
+      api.nextOffers(campaign.id).then(async (o) => {
+        setOffers(o);
+        if (o.open && !o.hooked && !hookingRef.current) {
+          hookingRef.current = true;
+          try {
+            setOffers(await api.makeNextOffers(campaign.id, false));
+          } finally {
+            hookingRef.current = false;
+          }
+        }
+      }).catch(() => setOffers(null));
     } catch (e) {
       setError(String((e as Error).message));
     }
@@ -101,6 +119,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
     setBusy(false);
     setStatus("");
     setPopover(null);
+    setOffers(null);
     stickRef.current = true;
     load();
   }, [load]);
@@ -228,9 +247,24 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
     if (!confirm("Rewind the story to before this message? It and everything after it will be deleted.")) return;
     await api.rewind(campaign.id, m.id);
     setMapBefore(null);
-    if (m.role === "player") setInput(m.content.startsWith(LOOK_PREFIX) ? "" : m.content);
+    if (m.role === "player") setInput(m.content.startsWith(LOOK_PREFIX) || isChoice(m) ? "" : m.content);
     await load();
     onActivity();
+  };
+
+  const chooseCard = (card: NextCard, confirmJump: boolean) => {
+    if (busy) return;
+    setOffers(null);
+    run(`/campaigns/${campaign.id}/adventure/choose`, { card: card.id, confirm_jump: confirmJump });
+  };
+
+  const dismissOffers = async () => {
+    setOffers({ open: false, lookup_allowed: true, reason: "" });
+    try {
+      await api.dismissNextOffers(campaign.id);
+    } catch (e) {
+      setError(String((e as Error).message));
+    }
   };
 
   const lastDmId = [...messages].reverse().find((m) => m.role === "dm")?.id;
@@ -238,7 +272,9 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
   const name = campaign.character.name;
 
   const playerText = (m: Message) =>
-    m.content.startsWith(LOOK_PREFIX) ? (
+    isChoice(m) ? (
+      <span className="look-line">➜ Moves on: {m.data.title}</span>
+    ) : m.content.startsWith(LOOK_PREFIX) ? (
       <span className="look-line">🔍 Takes a closer look at “{m.content.slice(LOOK_PREFIX.length)}”</span>
     ) : (
       m.content
@@ -366,6 +402,10 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
               )}
             </div>
           ))}
+
+          {!busy && streaming === null && offers?.open && (
+            <NextCards offers={offers} busy={busy} onChoose={chooseCard} onDismiss={dismissOffers} />
+          )}
 
           {streaming !== null && (
             <div className="msg msg-dm">

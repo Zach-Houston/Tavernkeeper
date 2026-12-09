@@ -297,6 +297,7 @@ export default function App() {
               <CampaignPanel
                 key={current.id}
                 campaign={current}
+                onChainChange={() => setChatReload((n) => n + 1)}
                 onCondense={async () => {
                   const fresh = await api.condense(current.id);
                   setCurrent(fresh);

@@ -2,6 +2,7 @@ import type {
   CreationData,
   AdventureList,
   AdventureStatus,
+  NextOffers,
   Campaign,
   CampaignSummary,
   GuidebookOptions,
@@ -74,6 +75,13 @@ export const api = {
   context: (id: number) => request<ContextReport>(`/campaigns/${id}/context`),
   adventures: () => request<AdventureList>("/library/adventures"),
   adventure: (id: number) => request<AdventureStatus>(`/campaigns/${id}/adventure`),
+  /** The open "What's next?" cards (no model call). */
+  nextOffers: (id: number) => request<NextOffers>(`/campaigns/${id}/adventure/offers`),
+  /** Open "What's next?" on request (if none is open) and have the hooks written. */
+  makeNextOffers: (id: number, ask: boolean) =>
+    request<NextOffers>(`/campaigns/${id}/adventure/offers`, { method: "POST", body: JSON.stringify({ request: ask }) }),
+  dismissNextOffers: (id: number) => request<{ open: false }>(`/campaigns/${id}/adventure/offers/dismiss`, { method: "POST" }),
+  leaveAdventure: (id: number) => request<NextOffers>(`/campaigns/${id}/adventure/leave`, { method: "POST" }),
   revision: (id: number) => request<{ revision: string }>(`/campaigns/${id}/revision`),
   map: (id: number) => request<Layout>(`/campaigns/${id}/map`),
   settled: (id: number) => request<Campaign>(`/campaigns/${id}/settled`),
