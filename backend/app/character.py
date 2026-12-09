@@ -59,6 +59,22 @@ class DeathSaves(BaseModel):
     failures: int = Field(0, ge=0, le=3)
 
 
+class LibraryOption(BaseModel):
+    """An option from the player's own guidebook (see guidebook.py): kept with its source, never with the book's
+    text. The app applies none of its rules, so `dm_adjudicates` is true and the DM rules on it."""
+    kind: Literal["race", "subclass", "spell", "feat"]
+    name: str
+    char_class: str = Field("", alias="class")   # a subclass's class
+    level: int | None = None                      # a spell's level
+    book_id: int | None = None
+    book: str = ""
+    source: str = ""                              # the book's initials
+    page: int | None = None
+    dm_adjudicates: bool = True
+
+    model_config = {"populate_by_name": True}
+
+
 def _pending_ok(entry) -> bool:
     if not isinstance(entry, dict) or not isinstance(entry.get("open", {}), dict):
         return False
@@ -116,6 +132,8 @@ class Character(BaseModel):
     armor: str = ""
     shield: bool = False
     pending_levelup: list[dict] = Field(default_factory=list)
+    # Options taken from a guidebook in the player's library (race, subclass, spells, feats): recorded, not modelled.
+    library_options: list[LibraryOption] = Field(default_factory=list)
 
     model_config = {"populate_by_name": True}
 
@@ -136,6 +154,9 @@ class Character(BaseModel):
         # An open level-up entry needs a whole-number level and a dict of open choices; a hand-made one that
         # doesn't have them can't be settled, so it is dropped rather than break every read of the sheet.
         self.pending_levelup = [e for e in self.pending_levelup if _pending_ok(e)]
+        if self.library_options:   # a library spell whose line is gone from the sheet is no longer an option
+            names = {re.split(r"\s*[(:]", x, maxsplit=1)[0].strip().lower() for x in self.spells}
+            self.library_options = [o for o in self.library_options if o.kind != "spell" or o.name.lower() in names]
         if not self.subclass and self.features:
             from . import progression  # local: progression imports this module for typing only
 
@@ -265,6 +286,10 @@ def sheet_summary(c: Character) -> str:
     from . import rules  # local: rules imports this module
 
     lines += rules.summary_lines(c)
+    if c.library_options:
+        lines.append("Guidebook options (not SRD 5.1: the app applies none of their rules, you adjudicate them): "
+                     + "; ".join(f"{o.kind.title()}: {o.name} ({o.source or 'guidebook'}, DM adjudicates)"
+                                 for o in c.library_options))
     if c.backstory:
         lines.append("Backstory: " + c.backstory)
     return "\n".join(lines)

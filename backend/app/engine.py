@@ -9,7 +9,7 @@ import logging
 import random
 from typing import AsyncIterator, Awaitable
 
-from . import agency, campaign_library, combat, db, declared, dicefix, distances, embed, levelup, maps, maptags, ollama, prompts, referee, rolls, rules, scene, state
+from . import agency, campaign_library, combat, db, declared, dicefix, distances, embed, guidebook, levelup, maps, maptags, ollama, prompts, referee, rolls, rules, scene, state
 from .character import Character
 
 log = logging.getLogger(__name__)
@@ -541,6 +541,12 @@ async def prepare_request_async(campaign: dict, history: list[dict], num_ctx: in
 _COMPUTE = object()
 
 
+def library_turn_text(campaign: dict, history: list[dict], block: dict | None, settings: dict | None = None) -> str:
+    """The library parts of this turn's newest message: the adventure block, then a passage for any guidebook
+    option of the hero's the player's message names. Never stored, never in the stable prompt."""
+    return "\n\n".join(t for t in (block["text"] if block else "", guidebook.turn_text(campaign, history, settings)) if t)
+
+
 def prepare_request(campaign: dict, history: list[dict], num_ctx: int,
                     semantic: dict[str, float] | None = None, settings: dict | None = None,
                     block=_COMPUTE) -> list[dict]:
@@ -551,7 +557,7 @@ def prepare_request(campaign: dict, history: list[dict], num_ctx: int,
     if computed:     # library passages for this turn (never stored in the prompt)
         block = campaign_library.turn_block(campaign, history, settings)
     req = prompts.build_request(campaign, history, num_ctx, load_prompt_snapshot(campaign["id"]), semantic,
-                                adventure=block["text"] if block else "")
+                                adventure=library_turn_text(campaign, history, block, settings))
     if computed:
         campaign_library.record_used(campaign, block, max((m["id"] for m in history), default=0))
     if req["new_snapshot"]:

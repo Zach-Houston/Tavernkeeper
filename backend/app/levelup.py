@@ -57,9 +57,9 @@ from __future__ import annotations
 import random
 import re
 
-from . import builder, dice, progression, rules
-from .character import (ABILITIES, SKILLS, Attack, Character, ability_mod, proficiency_bonus, resolve_ability,
-                        xp_for_next_level)
+from . import builder, dice, guidebook, progression, rules
+from .character import (ABILITIES, SKILLS, Attack, Character, LibraryOption, ability_mod, proficiency_bonus,
+                        resolve_ability, xp_for_next_level)
 
 DEFAULT_HP = "average"
 
@@ -134,7 +134,15 @@ def _hp_gain_average(c: Character) -> int:
 # --- spells on the sheet -----------------------------------------------------------------------
 
 def _spell_map() -> dict[str, dict]:
-    return rules.srd_spells()
+    """SRD spells by spell key, plus the library's (guidebook.spell_map, empty without a library)."""
+    lib = guidebook.spell_map()
+    return {**rules.srd_spells(), **lib} if lib else rules.srd_spells()
+
+
+def _record_library(c: Character, entry: dict) -> None:
+    """Keep a guidebook option on the sheet (once)."""
+    if not any(o.kind == entry["kind"] and o.name.lower() == entry["name"].lower() for o in c.library_options):
+        c.library_options.append(LibraryOption.model_validate(entry))
 
 
 def _spell_label(s: dict) -> str:
@@ -178,12 +186,19 @@ def _regular(c: Character, level_min: int = 1) -> list[dict]:
     return [s for s in _sheet_spells(c) if s["level"] >= level_min and not (s["racial"] or s["always"] or s["secrets"] or s["arcanum"])]
 
 
-def _class_spell_options(cls: str, lo: int, hi: int, exclude: set[str], extra_ids: set[str] = frozenset(), any_class: bool = False) -> list[dict]:
+def _class_spell_options(cls: str, lo: int, hi: int, exclude: set[str], extra_ids: set[str] = frozenset(), any_class: bool = False,
+                         library: bool = False) -> list[dict]:
+    """The spells of a level range a class may take. `library` adds the guidebook spells (any class: the app doesn't
+    know their lists), each tagged with its source and `dm_adjudicates`; they are never in the any-class lists."""
     out = []
     for s in _spell_map().values():
         if not lo <= s["level"] <= hi or rules.spell_key(s["name"]) in exclude:
             continue
-        if any_class or cls in s["classes"] or s["id"] in extra_ids:
+        if s.get("library"):
+            if library:
+                out.append(_opt(s["id"], s["name"], s.get("excerpt") or s["summary"], level=s["level"],
+                                source=s["source"], dm_adjudicates=True))
+        elif any_class or cls in s["classes"] or s["id"] in extra_ids:
             out.append(_opt(s["id"], s["name"], s["summary"], level=s["level"]))
     return sorted(out, key=lambda o: (o["level"], o["label"]))
 
@@ -237,6 +252,7 @@ LABELS = {
     "superior_hunters_defense": "Superior Hunter's Defense", "mystic_arcanum": "Mystic Arcanum",
     "invocation_swap": "Replace an invocation", "swap": "Replace a known spell", "cantrip_swap": "Replace a cantrip (optional rule)",
     "expertise": "Expertise", "bonus_skills": "Bonus proficiencies", "cantrips": "Cantrips", "spells": "Spells",
+    "feat": "Feat",
 }
 LINE_NAMES = {"hunters_prey": "Hunter's Prey", "defensive_tactics": "Defensive Tactics", "hunter_multiattack": "Multiattack",
               "superior_hunters_defense": "Superior Hunter's Defense"}
@@ -373,29 +389,39 @@ def _specs(c: Character, level: int) -> dict[str, dict]:
     con = _mod(c, "constitution")
     out["hp"] = {"label": "Hit points", "required": False, "options": ["average", "roll"], "die": sides, "con_mod": con,
                  "bonus": _hp_bonus_per_level(c), "average": sides // 2 + 1, "gain_average": _hp_gain_average(c)}
+    lib = guidebook.available()   # guidebook options may be offered: library subclasses, feats and spells
     if level == progression.subclass_level(cls) and not c.subclass and progression.subclass_for(cls):
         out["subclass"] = {"label": "Subclass", "required": False, "count": 1,
                            "options": [_opt(progression.subclass_for(cls), summary=_subclass_summary(cls))]}
+        if lib:
+            out["subclass"]["options"] += [
+                _opt(o["name"], summary=o["summary"], source=o["source"], dm_adjudicates=True, library=guidebook.sheet_entry(o))
+                for o in guidebook.list_options("subclass", cls)["options"]]
     if level in progression.asi_levels(cls):
         out["asi"] = {"label": "Ability Score Improvement", "required": True, "points": 2, "max_score": 20,
                       "abilities": {a: {"score": int(c.abilities.get(a, 10)), "plus1": int(c.abilities.get(a, 10)) <= 19,
                                         "plus2": int(c.abilities.get(a, 10)) <= 18} for a in ABILITIES}}
+        feats = guidebook.list_options("feat")["options"] if lib else []
+        if feats:   # a guidebook feat instead of the ability score improvement
+            out["feat"] = {"label": "Feat", "required": False, "count": 1, "exact": True, "options": [
+                _opt(o["name"], summary=o["summary"], source=o["source"], dm_adjudicates=True, library=guidebook.sheet_entry(o))
+                for o in feats]}
     known = _known_keys(c)
     maxlv = progression.max_spell_level(cls, level)
     # cantrips and spells
     cantrip_gain = progression.cantrips_known(cls, level) - progression.cantrips_known(cls, level - 1)
     if cantrip_gain > 0:
-        opts = _class_spell_options(cls, 0, 0, known)
+        opts = _class_spell_options(cls, 0, 0, known, library=lib)
         if opts:
             out["cantrips"] = {"label": "Cantrips", "required": True, "count": min(cantrip_gain, len(opts)), "exact": True, "options": opts}
     extra = set(progression.always_prepared_spells(cls, level, sub)) if cls == "warlock" else set()
     if cls == "wizard":
-        opts = _class_spell_options("wizard", 1, maxlv, known)
+        opts = _class_spell_options("wizard", 1, maxlv, known, library=lib)
         out["spells"] = {"label": "Spellbook spells", "required": True, "count": min(2, len(opts)), "exact": True, "options": opts,
                          "kind": "spellbook"}
     elif progression.spells_known(cls, level) is not None:
         gain = (_known_target(cls, level) or 0) - (_known_target(cls, level - 1) or 0)
-        opts = _class_spell_options(cls, 1, maxlv, known, extra)
+        opts = _class_spell_options(cls, 1, maxlv, known, extra, library=lib)
         if gain > 0 and opts:
             out["spells"] = {"label": "Spells known", "required": True, "count": min(gain, len(opts)), "exact": True,
                              "options": opts, "kind": "known"}
@@ -408,7 +434,7 @@ def _specs(c: Character, level: int) -> dict[str, dict]:
         prepared = progression.prepared_count(cls, level, rules.spellcasting_mod(c))
         if prepared:
             room = prepared - len(_regular(c))
-            opts = _class_spell_options(cls, 1, maxlv, known)
+            opts = _class_spell_options(cls, 1, maxlv, known, library=lib)
             if room > 0 and opts:
                 out["spells"] = {"label": "Prepared spells", "required": False, "defer_open": True, "count": min(room, len(opts)),
                                  "exact": False, "options": opts, "kind": "prepared", "prepared_count": prepared}
@@ -509,10 +535,30 @@ def _explain_spell(c: Character, cls: str, maxlv: int, want_cantrip: bool, any_c
             return f"{s['name']} is a cantrip, not a leveled spell"
         if s["level"] > maxlv:
             return f"{s['name']} is level {s['level']}; you can only learn spells up to level {maxlv}"
-        if not any_class and cls not in s["classes"]:
+        if not any_class and cls not in s["classes"] and not s.get("library"):
             return f"{s['name']} is not on the {cls} spell list"
+        if s.get("library") and any_class:
+            return f"{s['name']} is a guidebook spell: pick it as a spell or cantrip, not here"
         return ""
     return explain
+
+
+def _library_option(spec: dict | None, raw) -> dict | None:
+    """The guidebook option in a spec's options that `raw` names (value or label), or None."""
+    key = _norm(raw)
+    return next((o for o in (spec or {}).get("options", []) if o.get("library") and key in (_norm(o["value"]), _norm(o["label"]))), None)
+
+
+def _feat_choice(specs: dict, raw, level: int) -> dict:
+    """The guidebook feat the player takes instead of an Ability Score Improvement (or a refusal)."""
+    if isinstance(raw, (list, tuple)) and len(raw) == 1:
+        raw = raw[0]
+    if "feat" not in specs:
+        raise LevelUpError(f"There is no feat choice at level {level}")
+    opt = _library_option(specs["feat"], raw) if isinstance(raw, (str, int)) else None
+    if opt is None:
+        raise LevelUpError(f"{raw} is not a feat you can take")
+    return opt
 
 
 def _parse_asi(c: Character, raw) -> dict[str, int]:
@@ -622,6 +668,9 @@ def _sync_always_prepared(c: Character) -> list[str]:
 
 def _add_spell(c: Character, sid_or_key: str, note: str = "") -> dict:
     s = _spell_map().get(_norm(sid_or_key))
+    if s.get("library"):   # a guidebook spell: tagged on the line, recorded as a library option, no rules modelled
+        note += f", {s['source']}, DM adjudicates"
+        _record_library(c, s["library"])
     c.spells.append(_spell_line(s, note))
     row = _spell_row(c, s, progression.spellcasting_ability(_cls(c)) or "charisma")
     if row and not any(a.name == row.name for a in c.attacks):
@@ -881,7 +930,7 @@ def change_class_or_level(c: Character, before: Character) -> list[str]:
         old_sub_keys = {rules.spell_key(builder.spells()[i]["name"]) for i in ids if i in builder.spells()}
     for s in _iter_sheet(c):
         spell = _spell_map().get(s["key"]) if s["name"] else None
-        if spell is None or s["racial"]:
+        if spell is None or s["racial"] or spell.get("library"):   # a guidebook spell has no class list we know: kept
             keep.append(s["line"])
         elif s["level"] > maxlv:
             dropped.append(s["name"])
@@ -965,7 +1014,7 @@ def _pending_view(c: Character) -> list[dict]:
         probe = _copy(c)
         specs = _specs(probe, entry["level"])
         open_ = entry.get("open", {})
-        choices = {k: v for k, v in specs.items() if k in open_ and k != "hp"}
+        choices = {k: v for k, v in specs.items() if (k in open_ or (k == "feat" and "asi" in open_)) and k != "hp"}
         if "hp" in open_:
             choices["hp"] = {**specs["hp"], "applied": entry.get("hp_gain"), "options": ["roll", "average"]}
         out.append({"level": entry["level"], "hp_gain": entry.get("hp_gain"), "open": dict(open_), "choices": choices})
@@ -1174,13 +1223,21 @@ def apply(c: Character, choices: dict | None = None, rng: random.Random | None =
     if str(hp_mode).lower() not in ("average", "roll"):
         raise LevelUpError('Hit points: choose "average" or "roll"')
     hp_mode = str(hp_mode).lower()
+    lib_sub = None
     if "subclass" in choices and choices["subclass"] not in (None, ""):
-        if "subclass" not in specs or progression._sub(cls, str(choices["subclass"])) is None or not str(choices["subclass"]).strip():
+        lib_sub = _library_option(specs.get("subclass"), choices["subclass"])
+        if lib_sub is None and ("subclass" not in specs or progression._sub(cls, str(choices["subclass"])) is None
+                                or not str(choices["subclass"]).strip()):
             raise LevelUpError(f"{choices['subclass']} isn't a subclass option at level {level}")
+    feat = None
+    if choices.get("feat") not in (None, "", [], {}):
+        if asi_pts:
+            raise LevelUpError("Choose an Ability Score Improvement or a feat, not both")
+        feat = _feat_choice(specs, choices["feat"], level)
     required = set() if defer else None
     parsed = _validate(after, level, specs, choices, required)
-    if "asi" in specs and not asi_pts and not defer:
-        raise LevelUpError("Ability Score Improvement: a choice is required (+2 to one ability or +1 to two)")
+    if "asi" in specs and not asi_pts and not feat and not defer:
+        raise LevelUpError("Ability Score Improvement: a choice is required (+2 to one ability or +1 to two), or take a feat")
 
     # --- everything checked: apply ---
     if hp_mode == "roll":
@@ -1190,8 +1247,14 @@ def apply(c: Character, choices: dict | None = None, rng: random.Random | None =
     after.max_hp += gain
     if after.hp > 0:  # a dying or unconscious hero is not healed by a level
         after.hp += gain
+    if lib_sub:   # a guidebook subclass: its name is recorded, its features are the DM's
+        after.subclass = lib_sub["value"]
+        _record_library(after, lib_sub["library"])
     rec = progression.reconcile_features(after)
     got = _apply_picks(after, parsed, spells=False)
+    if feat:
+        _record_library(after, feat["library"])
+        got.append(f"Feat: {feat['label']} ({feat['source']}, DM adjudicates)")
     derived = refresh_derived(after, before)
     got += _apply_picks(after, parsed, spells=True)
     always = _sync_always_prepared(after)
@@ -1205,6 +1268,8 @@ def apply(c: Character, choices: dict | None = None, rng: random.Random | None =
         lines.append("Ability Score Improvement: " + ", ".join(parts) + ".")
     if rec["subclass"]:
         lines.append(f"Subclass: {rec['subclass']}.")
+    if lib_sub:
+        lines.append(f"Subclass: {lib_sub['label']} ({lib_sub['source']}, DM adjudicates).")
     if rec["added"]:
         lines.append("New features: " + "; ".join(x.rstrip(".") for x in rec["added"]) + ".")
     if rec["replaced"]:
@@ -1217,7 +1282,7 @@ def apply(c: Character, choices: dict | None = None, rng: random.Random | None =
         lines.append("Always prepared: " + ", ".join(always) + ".")
     lines += [d if d.endswith(".") else d + "." for d in derived]
     open_kinds = {k: v.get("count", 2) for k, v in specs.items()
-                  if (v.get("required") or v.get("defer_open")) and k not in parsed and not (k == "asi" and asi_pts)}
+                  if (v.get("required") or v.get("defer_open")) and k not in parsed and not (k == "asi" and (asi_pts or feat))}
     if defer:
         entry: dict = {"level": level, "hp_gain": gain, "open": dict(open_kinds)}
         if hp_mode == "average":
@@ -1252,7 +1317,7 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     level = int(entry["level"])
     open_ = dict(entry.get("open", {}))
     for k in choices:
-        if k not in open_ and k not in SPECIAL:
+        if k not in open_ and k not in SPECIAL and not (k == "feat" and "asi" in open_):
             raise LevelUpError(f"{LABELS.get(k, k)} isn't open for level {level}")
     if "subclass" in choices:
         raise LevelUpError(f"The subclass was already set for level {level}")
@@ -1270,8 +1335,13 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     for a, n in asi_pts.items():
         after.abilities[a] = int(after.abilities.get(a, 10)) + n
     specs = _specs(after, level)
+    feat = None
+    if choices.get("feat") not in (None, "", [], {}):
+        if asi_pts:
+            raise LevelUpError("Choose an Ability Score Improvement or a feat, not both")
+        feat = _feat_choice(specs, choices["feat"], level)
     specs = {k: v for k, v in specs.items() if k in open_ or k == "hp"}
-    given = {k: v for k, v in choices.items() if k not in ("hp", "asi")}
+    given = {k: v for k, v in choices.items() if k not in ("hp", "asi", "feat")}
     if not choices and open_ and all(k in SWAP_KINDS for k in open_):
         given = {k: KEEP for k in open_}  # nothing but optional swaps left: applying with nothing picked keeps them all
     kept = [k for k, v in given.items() if isinstance(v, str) and v.strip().lower() == KEEP]
@@ -1282,7 +1352,7 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
             raise LevelUpError(f"{LABELS.get(k, k)} is not an optional choice: it can't be kept as it is")
         del given[k]
     parsed = _validate(after, level, specs, given, set())
-    if not parsed and not asi_pts and not hp_mode and not kept:
+    if not parsed and not asi_pts and not feat and not hp_mode and not kept:
         raise LevelUpError("Nothing to apply: give at least one of the open choices")
 
     lines: list[str] = [f"Level {level} choices settled."]
@@ -1297,6 +1367,9 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
         entry["hp_gain"] = gain
         lines.append(f"Level {level} HP: {how} instead of the average {applied} ({diff:+d} max HP).")
     got = _apply_picks(after, parsed, spells=False)
+    if feat:
+        _record_library(after, feat["library"])
+        got.append(f"Feat: {feat['label']} ({feat['source']}, DM adjudicates)")
     derived = refresh_derived(after, before)
     if hp_mode == "roll":
         entry["hp_gain"] = gain + _mod(after, "constitution") - _mod(before, "constitution")
@@ -1311,7 +1384,7 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     lines += [d if d.endswith(".") else d + "." for d in derived]
     if kept:
         lines.append("Kept as they are: " + ", ".join(LABELS.get(k, k) for k in kept) + ".")
-    for k in list(parsed) + kept + (["asi"] if asi_pts else []) + (["hp"] if hp_mode else []):
+    for k in list(parsed) + kept + (["asi"] if asi_pts or feat else []) + (["hp"] if hp_mode else []):
         open_.pop(k, None)
     entry["open"] = open_
     rest = [e for i, e in enumerate(after.pending_levelup) if i != idx]

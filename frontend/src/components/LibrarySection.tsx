@@ -186,6 +186,7 @@ export function LibrarySection() {
                       {b.path.split("/")[0]}/ &middot; {b.pages} pages
                       {b.ocr_pages > 0 && b.ocr_pages * 2 < b.pages ? ` (${b.ocr_pages} read by OCR)` : ""}
                       {b.chapters > 0 && <> &middot; {b.chapters} chapters</>}
+                      {(b.options ?? 0) > 0 && <> &middot; {b.options} options for the wizard and level-up</>}
                       {levels(b) && <> &middot; {levels(b)}</>}
                     </span>
                   ) : (
