@@ -605,7 +605,7 @@ def _ocr_page(doc, index: int) -> str:
 # parts above the chapters. The outline is read as a tree and the level whose entries look like chapters
 # is chosen; an outline that can't give chapters falls back to headings in the page text.
 
-OPTIONS_VERSION = 2           # bump when the guidebook option rules change: indexed guidebooks' options are rebuilt once
+OPTIONS_VERSION = 3           # bump when the guidebook option rules change: indexed guidebooks' options are rebuilt once
 CHAPTERS_VERSION = 2          # bump when the chapter rules change: indexed books are rebuilt from their stored pages
 WRAPPER_SHARE = 0.8           # one entry covering this much of the book (besides its siblings) is a wrapper
 MAX_CHAPTERS = 60
@@ -931,7 +931,10 @@ def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int, o
             guidebook.extract_options(conn, book_id, doc, pages, None if has_outline else chapters)
         except sqlite3.Error:
             raise
-        except Exception:                # an odd book never costs its pages: it just offers no options
+        except Exception as e:           # an odd book never costs its pages: it just offers no options
+            log.warning("Extracting guidebook options failed (%s)", e.__class__.__name__)
+            if book["options_done"]:     # a rebuild keeps the options the book had (the caller undoes the delete)
+                raise
             conn.execute("DELETE FROM options WHERE book_id = ?", (book_id,))
     conn.execute("UPDATE books SET status='indexed', reason=NULL, chapter_count=?, has_outline=?, level_min=?, "
                  "level_max=?, options_done=?, options_ver=?, chapters_ver=?, updated_at=? WHERE id=?",

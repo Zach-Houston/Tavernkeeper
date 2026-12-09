@@ -886,3 +886,25 @@ def test_chain_an_adventure_with_no_stated_level_is_offered_last_and_tagged(clie
     set_level(c["id"], 20)                                                    # nothing fits: only the unstated one
     o = offers(client, c["id"], request=True)
     assert [x["title"] for x in o["cards"] if x["kind"] == "adventure"] == ["Nameless Tale"] and o["hint"]
+
+
+def test_chain_a_reply_with_no_hooks_is_reported_and_retry_keeps_the_error_until_it_is_answered(client, dm, monkeypatch):
+    c = start(client)
+    finish(client, dm, c["id"], level=3)
+    good = ollama.chat
+
+    async def empty(settings, messages, temperature=None, schema=None):
+        return '{"hooks": []}'
+
+    monkeypatch.setattr(ollama, "chat", empty)
+    o = offers(client, c["id"])
+    assert o["hooked"] is False and "no hooks" in o["hook_error"]
+    assert offers(client, c["id"])["hook_error"] == o["hook_error"]            # not asked again on every load
+
+    async def check(settings, messages, temperature=None, schema=None):
+        assert db.get_campaign(c["id"])["adventure"]["offers"]["hook_error"]                                              # still recorded while the retry runs
+        return await good(settings, messages, temperature=temperature, schema=schema)
+
+    monkeypatch.setattr(ollama, "chat", check)
+    o = offers(client, c["id"], retry=True)
+    assert o["hooked"] is True and not o["hook_error"]

@@ -85,13 +85,16 @@ _PREREQ_LINE = re.compile(r"^\s*prerequisites?\b", re.I)
 _PREREQ_FULL = re.compile(r"^\W*prerequisites?\s*[:.–—-]\s*\S", re.I)     # "Prerequisite: ...": a feat's, not a table's
 _NOT_FEAT_PREREQ = re.compile(r"\b(warlock|pact|invocations?|maneuvers?|metamagic|fighting style|infusions?|"
                               r"eldritch|multiclass(?:ing)?)\b", re.I)
+_CLASS_ONLY = re.compile(rf"^\W*prerequisites?\s*[:.–—-]\s*(?:the\s+)?(?:{'|'.join(progression.CLASS_IDS)})(?:\s+class)?\W*$"
+                         r"|^\W*prerequisites?\s*[:.–—-][^.]*\bfeatures?\W*$", re.I)
 _LEVEL_ONLY = re.compile(r"^\W*prerequisites?\s*[:.–—-]\s*(?:\w+\s+)?(?:\d+(?:st|nd|rd|th)[- ]level|level\s+\d+)\W*$", re.I)
 # the lines that open a race's trait block (a bold label, then its text)
 _TRAIT_KEYS = [(k, re.compile(rx, re.I)) for k, rx in (
     ("asi", r"^\W*ability scores?\s+(?:increase|improvement|adjustment)s?\b"),
     ("age", r"^\W*age\s*[.:–—-]|^\W*age\s*$"),
     ("alignment", r"^\W*alignment\s*[.:–—-]|^\W*alignment\s*$"),
-    ("size", r"^\W*size\b"), ("speed", r"^\W*speed\b"), ("languages", r"^\W*languages?\b"),
+    ("size", r"^\W*size\s*[.:–—-]|^\W*size\s+(?:tiny|small|medium|large|huge|gargantuan)\b"),
+    ("speed", r"^\W*speed\s*[.:–—-]"), ("speedn", r"^\W*speed\s+\d"), ("languages", r"^\W*languages?\s*[.:–—-]"),
     ("dark", r"^\W*darkvision\b"), ("type", r"^\W*creature type\b"))]
 _LABELS = {
     "ability score increase", "age", "alignment", "size", "speed", "languages", "language", "darkvision", "prerequisite",
@@ -101,6 +104,7 @@ _LABELS = {
     "feat", "feats", "race", "races", "species", "table", "tables", "sidebar", "playing", "optional", "choices",
     "choice", "contents", "foreword", "preface", "credits", "chapter", "part", "section", "level", "levels", "cantrips",
 }
+_RULES_HEAD = re.compile(r"\b(feats?|gaining|using|multiple|rules?|choosing|taking|optional)\b", re.I)
 _PUNCT_END = (".", ",", ";", ":", "!", "?", ")", "]", "”", '"', "…")
 _SMALL_WORDS = {"of", "the", "and", "a", "an", "for", "to", "in", "on", "at", "or", "with", "from", "by"}
 _SUBCLASS_HINT = re.compile(r"\b(sub-?class|archetype)\b", re.I)
@@ -120,7 +124,8 @@ def _srd_names() -> dict[str, frozenset[str]]:
     for cid in progression.CLASS_IDS:
         sub = progression.data()["classes"][cid]["subclass"]
         sub_names |= {_norm(sub["name"]), _norm(sub["key"]), _norm(sub["key"].removeprefix("the "))}
-    return {"race": frozenset(race_names | {"halfelf", "halforc", "tiefling", "dragonborn"}),
+    return {"race": frozenset(race_names | {"halfelf", "halforc", "tiefling", "dragonborn", "lightfoot", "stout",
+                                            "varianthuman", "forestgnome", "rockgnome", "hilldwarf", "highelf"}),
             "subclass": frozenset(sub_names),
             "spell": frozenset(rules.srd_spells()), "feat": frozenset({"grappler"})}
 
@@ -214,9 +219,11 @@ def _tidy(line: str) -> str:
     """Undo two text-extraction habits of display headings: letter spacing ("H e a l e r", a new word at each capital)
     and a drop cap split from its word ("T he")."""
     parts = line.split()
-    if len(parts) >= 4 and sum(len(p) == 1 for p in parts) * 10 >= len(parts) * 7:
+    if len(parts) >= 4 and sum(len(p) == 1 and p.isalpha() for p in parts) * 10 >= len(parts) * 7:
         return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", "".join(parts))
-    return re.sub(r"^([B-HJ-Z])\s([a-z]{2,8})\b", r"\1\2", line)
+    if len(parts) <= 7 and not line.rstrip().endswith(_PUNCT_END):      # (only a line that could be a heading)
+        return re.sub(r"^([B-HJ-WYZ])\s([a-z]{2,8})\b", r"\1\2", line)
+    return line
 
 
 class _Book:
@@ -398,7 +405,7 @@ def _scan_race_traits(book: _Book, found: _Found, race_pages: list[tuple[int, in
     for blk in blocks:
         have = {keys[n] for n in blk}
         solo_asi = have == {"asi"} and any(a <= st[blk[0]][0] <= b for a, b in race_pages)
-        if not (len(have) >= 3 and have & {"asi", "size", "speed"}) and not solo_asi:
+        if not (len(have) >= 3 and have & {"asi", "size", "speed"}) and not solo_asi:      # ("Speed 30 ft." alone is a monster's)
             continue
         top = blk[0]
         for n in range(top - 1, max(-1, top - (9 if solo_asi else 31)), -1):
@@ -421,7 +428,7 @@ def _scan_feat_prereqs(book: _Book, found: _Found, feat_pages: list[tuple[int, i
     for n, (page, idx, ln) in enumerate(st):
         if n == 0 or not _PREREQ_FULL.match(ln) or _NOT_FEAT_PREREQ.search(ln):
             continue
-        if _LEVEL_ONLY.match(ln) and not any(a <= page <= b for a, b in feat_pages):
+        if (_LEVEL_ONLY.match(ln) or _CLASS_ONLY.match(ln)) and not any(a <= page <= b for a, b in feat_pages):
             continue
         h = _head_ending_at(book, n - 1)
         if h is not None:
@@ -433,6 +440,7 @@ def _scan_feat_heads(book: _Book, found: _Found, first: int, last: int) -> None:
     """Feats of a feat section that has no bookmarks of its own: a heading followed by a Prerequisite line or by a
     line of running text, and not itself part of a run of heading-like lines (a table or a list of names)."""
     st = book.stream
+    sure, plain = [], []
     for j, (page, idx, ln) in enumerate(st):
         if not first <= page <= last or j + 1 >= len(st):
             continue
@@ -441,11 +449,18 @@ def _scan_feat_heads(book: _Book, found: _Found, first: int, last: int) -> None:
             continue
         before = st[h[1] - 1][2] if h[1] > 0 else ""
         nxt = st[j + 1][2]
-        follows = (_PREREQ_FULL.match(nxt) and not _NOT_FEAT_PREREQ.search(nxt)) or _prose(nxt)
-        if follows and not _headlike(before):
+        prereq = bool(_PREREQ_FULL.match(nxt)) and not _NOT_FEAT_PREREQ.search(nxt)
+        if (prereq or _prose(nxt)) and not _headlike(before):
+            (sure if prereq else plain).append((h, page, idx))
+    # a heading followed by prose alone is also the chapter's own subheading ("Gaining a Feat"): such a heading is taken
+    # only when the section's feats keep that shape (three or more of them, or a Prerequisite entry among them)
+    plain = [x for x in plain if not _RULES_HEAD.search(x[0][0])]
+    if sure or len(plain) >= 3:
+        for h, page, idx in sure + plain:
             found.add("feat", h[0], "", None, st[h[1]][0], book.excerpt(page, idx, (st[h[1]][0], st[h[1]][1])))
 
 
+SUB_NAMES_PAGES = 1         # pages a bare class line is trusted for
 _NAME_CLASS = {"domain": "cleric", "oath": "paladin", "patron": "warlock", "conclave": "ranger", "college": "bard",
                "circle": "druid", "way": "monk"}
 
@@ -462,24 +477,47 @@ def _name_class(name: str) -> str:
 
 def _scan_sub_names(book: _Book, found: _Found) -> None:
     """Subclass names anywhere in the text: a heading that reads like a subclass ("Path of ...") followed by running
-    text, under the last class heading seen ("Barbarian", "Barbarian Paths")."""
+    text, under a class heading or a "Barbarian Paths"-style section heading. A bare class line ("Wizard", which an
+    NPC's heading or a sentence's first word can be) is trusted only for the next few pages, only for names that do
+    not belong to another class by their keyword, and only when two or more are found under it."""
     st = book.stream
-    here = ""
+    here, here_page, sectioned = "", 0, False
+    pending: list[tuple] = []
+
+    def flush() -> None:
+        for args in pending:
+            if sectioned or len(pending) >= 2 or _name_class(args[1]) == here:
+                found.add(*args)
+        pending.clear()
+
     for j, (page, idx, ln) in enumerate(st):
         if len(ln) <= 30 and ln.lower().rstrip("s") in progression.CLASS_IDS:
-            here = ln.lower().rstrip("s")
+            if ln.lower().rstrip("s") == here:      # (a repeated class line: a page head, the same class goes on)
+                here_page = page
+                continue
+            flush()
+            here, here_page, sectioned = ln.lower().rstrip("s"), page, False
             continue
         if len(ln.split()) <= 4 and _SUB_SEC.search(ln) and _headlike(ln):      # "Barbarian Paths", "Cleric Domains"
             named = _classes_in(ln)
             if len(named) == 1:
-                here = next(iter(named))
+                flush()
+                here, here_page, sectioned = next(iter(named)), page, True
                 continue
         if not here or j + 1 >= len(st):
             continue
+        if not sectioned and page - here_page > SUB_NAMES_PAGES:
+            flush()
+            here = ""
+            continue
         h = _head_ending_at(book, j)
         if h is not None and _SUB_NAME.search(h[0]) and _prose(st[j + 1][2]):
-            found.add("subclass", h[0], _name_class(h[0]) or here, None, st[h[1]][0],
-                      book.excerpt(page, idx, (st[h[1]][0], st[h[1]][1])))
+            owner = _name_class(h[0])
+            if not sectioned and owner and owner != here:
+                continue
+            pending.append(("subclass", h[0], owner or here, None, st[h[1]][0],
+                            book.excerpt(page, idx, (st[h[1]][0], st[h[1]][1]))))
+    flush()
 
 
 def _from_children(book: _Book, found: _Found, kind: str, nodes: list[dict], node: dict, cls: str = "",

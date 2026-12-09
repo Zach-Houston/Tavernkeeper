@@ -409,6 +409,8 @@ async def write_hooks(campaign: dict, cards: list[dict], settings: dict, errors:
     for h in data.get("hooks", []) if isinstance(data, dict) else []:
         if isinstance(h, dict) and isinstance(h.get("id"), str) and h["id"] in {c["id"] for c in cards}:
             out[h["id"]] = clean_hook(h.get("hook", ""), passages.get(h["id"], []))
+    if not any(out.values()) and errors is not None:
+        errors.append("the model wrote no hooks")
     return out
 
 
@@ -605,10 +607,8 @@ async def make_offers(campaign_id: int, body: OffersIn) -> dict:
         record = {**record, "offers": offers, "world": _kept(campaign_world(record))}
         _save(campaign_id, record)
     offers = record["offers"]
-    if offers.get("hook_error") and body.retry:
-        offers = {**offers, "hook_error": ""}
-        record = {**record, "offers": offers}
-    if not offers.get("hooked") and body.hooks and not offers.get("hook_error"):
+    # (a Retry asks again but leaves the stored failure in place until the call has finished)
+    if not offers.get("hooked") and body.hooks and (body.retry or not offers.get("hook_error")):
         errors: list[str] = []
         hooks = await write_hooks(campaign, offers["cards"], settings, errors)
         if _busy(campaign_id):          # a turn started while the hooks were written: the cards stay as they were

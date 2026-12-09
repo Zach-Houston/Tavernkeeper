@@ -62,7 +62,8 @@ def no_outline_book() -> bytes:
          "A warlock option and not a feat.",
          "Shore Drill", "Prerequisite: 3rd level", "A class option gated only by level."],
         ["Almanac of the Fens", "Barbarian", "Path of the Reed Wolf", "Barbarians who hunt in packs along the shore.",
-         "Tide Domain", "Clerics who read the turning of the water for their people."],
+         "Path of the Salt Bear", "Barbarians who stand alone against the surf and the storm.",
+         "Cleric", "Tide Domain", "Clerics who read the turning of the water for their people."],
     ])
 
 
@@ -73,7 +74,8 @@ def test_library_options_without_an_outline_found_by_trait_blocks_prerequisites_
     assert races == ["Brightfen", "Marrowkin of the Deep Hollows", "Stonewake"]      # split and ALL CAPS headings
     assert names("fenbook", "feat") == ["Lamp Keeper", "Net Weaver"]               # not the invocation, not level-only
     subs = {r["name"]: r["class_name"] for r in rows("fenbook") if r["kind"] == "subclass"}
-    assert subs == {"Path of the Reed Wolf": "barbarian", "Tide Domain": "cleric"}   # a Domain is a cleric's
+    assert subs == {"Path of the Reed Wolf": "barbarian", "Path of the Salt Bear": "barbarian",
+                    "Tide Domain": "cleric"}   # a Domain is a cleric's
     everything = " ".join(r["name"] for r in rows("fenbook"))
     for junk in ("Almanac", "Boats", "Reed Boat", "Net Raft", "Whisper Step", "Shore Drill", "Feats are"):
         assert junk not in everything
@@ -178,3 +180,90 @@ def test_library_options_rebuild_once_by_version_and_a_failure_is_not_retried(sh
     assert len(calls) == 1                                                             # reported, not retried forever
     with library._connect() as conn:
         assert conn.execute("SELECT options_ver FROM books").fetchone()[0] == library.OPTIONS_VERSION
+
+
+# --- round 7 review fixes: false positives of the text rules, tidy, and a failing rebuild ---------------------
+
+def test_library_options_a_class_word_does_not_turn_later_factions_into_subclasses(shelf):
+    pages = [["Wizard", "Elminster is a wizard of great renown."],
+             ["Factions", "Order of the Silver Hand", "A knightly order that guards the roads and the passes of the north.",
+              "Way of the Merchant", "Traders who follow the old routes across the sea and bargain hard.",
+              "Fey Patron", "A mysterious figure who gives gifts to the lost."],
+             ["Travel", "School of Hard Knocks", "Where the common folk learn their trades from sun to sun."]]
+    shelf("setting", make_pdf(pages))
+    index(shelf)
+    assert names("setting", "subclass") == []
+
+
+def test_library_options_subclasses_under_their_class_heading_are_still_found(shelf):
+    pages = [["Cleric", "Clerics serve a god and draw on its power to heal and to smite."],
+             ["Cleric Domains", "Tide Domain", "Servants of the sea keep ships safe and drown their enemies.",
+              "Ember Domain", "Keepers of the hearth warm the cold and burn the wicked."]]
+    shelf("cleric", make_pdf(pages))
+    index(shelf)
+    assert names("cleric", "subclass") == ["Tide Domain", "Ember Domain"]
+
+
+def test_library_options_prose_or_a_monsters_stat_lines_are_not_a_race(shelf):
+    pages = [["Bestiary", "Goblin Boss", "Medium humanoid (goblinoid), neutral evil",
+              "Armor Class 17", "Hit Points 21", "Speed 30 ft.", "Languages Common, Goblin", "Alignment", "Size",
+              "Darkvision 60 ft.", "Challenge 1"],
+             ["Travelling", "Size of the Party", "The size of a party changes how fast it moves.",
+              "Speed of Travel", "Languages are tricky.", "Age of Sail", "Alignment shifts slowly."]]
+    shelf("monsters", make_pdf(pages))
+    index(shelf)
+    assert names("monsters", "race") == []
+
+
+def test_library_options_a_feat_chapters_own_subheadings_are_not_feats(shelf):
+    pages = [["Feats", "Gaining a Feat", "Some prose that explains the thing in running text form here.",
+              "Alert", "Always on the lookout for danger, you gain these benefits as long as you wait.",
+              "Sharp Eye", "Your eyes pick out small things that others miss in poor light and at range.",
+              "Quick Hands", "Your fingers move faster than the eye can follow when you reach for a tool.",
+              "Multiple Feats", "You can take a feat more than once only if it says so in the text."]]
+    shelf("featchap", make_pdf(pages, [(0, "Feats", 0)]))
+    index(shelf)
+    assert names("featchap", "feat") == ["Alert", "Sharp Eye", "Quick Hands"]
+
+
+def test_library_options_a_class_or_feature_prerequisite_alone_is_not_a_feat(shelf):
+    pages = [["Notes", "Combat Superiority", "Prerequisite: Fighter", "Use maneuvers.",
+              "Spell Mastery", "Prerequisite: Spellcasting feature", "Master a spell.",
+              "Lamp Keeper", "Prerequisite: Wisdom 13 or higher", "You tend flames well."]]
+    shelf("prereq", make_pdf(pages))
+    index(shelf)
+    assert names("prereq", "feat") == ["Lamp Keeper"]
+
+
+def test_library_options_srd_subrace_short_names_are_not_repeated(shelf):
+    pages = [["Races", "Lightfoot", "Ability Score Increase. Your Charisma score increases by 1.",
+              "Size. Small", "Speed. 25 feet.", "Languages. Common and Halfling."]]
+    shelf("subrace", make_pdf(pages))
+    index(shelf)
+    assert names("subrace", "race") == []
+
+
+def test_library_options_tidy_keeps_table_rows_and_sentences():
+    assert guidebook._tidy("Cantrips 2 2 3 3") == "Cantrips 2 2 3 3"
+    assert guidebook._tidy("X marks the spot, said the guide.") == "X marks the spot, said the guide."
+    assert guidebook._tidy("H e a l e r") == "Healer"
+    assert guidebook._tidy("T he Reed Folk") == "The Reed Folk"
+
+
+def test_library_options_a_failing_rebuild_keeps_the_old_options(shelf, monkeypatch):
+    shelf("fenbook", no_outline_book())
+    index(shelf)
+    n = len(rows("fenbook"))
+    assert n > 0
+
+    def boom(*a, **k):
+        raise ValueError("odd book")
+
+    monkeypatch.setattr(guidebook, "extract_options", boom)
+    with library._connect() as conn:
+        conn.execute("UPDATE books SET options_ver = 0")
+    index(shelf)
+    assert len(rows("fenbook")) == n                                                   # the old rows stay
+    with library._connect() as conn:
+        reason = conn.execute("SELECT reason FROM books").fetchone()[0]
+    assert "ValueError" in reason
