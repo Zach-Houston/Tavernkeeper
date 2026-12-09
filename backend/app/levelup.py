@@ -23,6 +23,7 @@ Choices (all keys optional in the JSON; a bare string is accepted where a list i
      "swap": {"drop": "id", "learn": "id"},          known-casters: replace one known spell (optional)
      "magical_secrets": [...], "mystic_arcanum": [...],
      "fighting_style": ["dueling"], "expertise": ["stealth", "perception"], "bonus_skills": [...],
+     "invocation_swap": {"drop": "Name", "learn": "Name"},   warlock: replace one known invocation (optional)
      "invocations": [...], "pact_boon": [...], "metamagic": [...], "favored_enemy": [...],
      "natural_explorer": [...], "circle_terrain": [...], "dragon_ancestor": [...], "hunters_prey": [...],
      "defensive_tactics": [...], "hunter_multiattack": [...], "superior_hunters_defense": [...],
@@ -234,6 +235,7 @@ LABELS = {
     "circle_terrain": "Circle terrain", "dragon_ancestor": "Dragon ancestor", "hunters_prey": "Hunter's Prey",
     "defensive_tactics": "Defensive Tactics", "hunter_multiattack": "Multiattack", "magical_secrets": "Magical Secrets",
     "superior_hunters_defense": "Superior Hunter's Defense", "mystic_arcanum": "Mystic Arcanum",
+    "invocation_swap": "Replace an invocation", "swap": "Replace a known spell",
     "expertise": "Expertise", "bonus_skills": "Bonus proficiencies", "cantrips": "Cantrips", "spells": "Spells",
 }
 LINE_NAMES = {"hunters_prey": "Hunter's Prey", "defensive_tactics": "Defensive Tactics", "hunter_multiattack": "Multiattack",
@@ -241,9 +243,10 @@ LINE_NAMES = {"hunters_prey": "Hunter's Prey", "defensive_tactics": "Defensive T
 OPTION_LISTS = {"hunters_prey", "defensive_tactics", "hunter_multiattack", "superior_hunters_defense"}
 # the order choices are applied in (pact boon and cantrips before invocations: their prerequisites)
 ORDER = ["cantrips", "spells", "swap", "magical_secrets", "mystic_arcanum", "pact_boon", "fighting_style", "expertise",
-         "bonus_skills", "invocations", "metamagic", "favored_enemy", "natural_explorer", "circle_terrain",
+         "bonus_skills", "invocations", "invocation_swap", "metamagic", "favored_enemy", "natural_explorer", "circle_terrain",
          "dragon_ancestor", "hunters_prey", "defensive_tactics", "hunter_multiattack", "superior_hunters_defense"]
 SPECIAL = {"hp", "subclass", "asi", "level"}
+KEEP = "keep"  # resolve only: close an open optional swap without changing anything
 
 
 def _feature_lines(c: Character, name: str) -> list[str]:
@@ -397,6 +400,8 @@ def _specs(c: Character, level: int) -> dict[str, dict]:
         drop = [_opt(s["key"], s["name"], level=s["level"]) for s in _regular(c)]
         if level > 1 and drop and opts:
             out["swap"] = {"label": "Replace a known spell", "required": False, "count": 1, "drop": drop, "learn": opts}
+            if cls == "warlock":  # a DM-granted level keeps it open: SRD 5.1 lets the warlock swap on every level gained
+                out["swap"]["defer_open"] = True
     else:
         prepared = progression.prepared_count(cls, level, rules.spellcasting_mod(c))
         if prepared:
@@ -420,6 +425,12 @@ def _specs(c: Character, level: int) -> dict[str, dict]:
             opts = _choice_options(c, kind, level)
             if opts:
                 out[kind] = {"label": LABELS.get(kind, kind), "required": True, "count": min(count, len(opts)), "exact": True, "options": opts}
+    if cls == "warlock" and level > 1:
+        known_inv = [_tail_name(x) for x in _feature_lines(c, "Invocation")]
+        learn = _invocation_options(c, level)
+        if known_inv and learn:
+            out["invocation_swap"] = {"label": "Replace an invocation", "required": False, "defer_open": True, "count": 1,
+                                      "drop": [_opt(n, n) for n in known_inv if n], "learn": learn}
     if (cls == "sorcerer" and "dragon_ancestor" not in out and not _feature_lines(c, "Dragon Ancestor")
             and sub == progression.subclass_for(cls) and level >= 1):
         out["dragon_ancestor"] = {"label": LABELS["dragon_ancestor"], "required": False, "count": 1, "exact": True,
@@ -994,6 +1005,24 @@ def _validate(after: Character, level: int, specs: dict, choices: dict, required
                           explain=_explain_spell(after, cls, maxlv, False))
             parsed[kind] = {"drop": drop[0], "learn": once(kind, learn)[0]}
             continue
+        if kind == "invocation_swap":
+            if not isinstance(raw, dict) or not raw.get("drop") or not raw.get("learn"):
+                raise LevelUpError('Replace an invocation: give {"drop": invocation, "learn": invocation}')
+            drop = _pick(kind, raw["drop"], {"count": 1, "options": spec["drop"]}, explain=lambda v: f"{v} isn't an invocation you know")
+            opts = _invocation_options(after, level, pact=(parsed.get("pact_boon") or [""])[0],
+                                       cantrip_keys={rules.spell_key(_spell_map()[_norm(x)]["name"]) for x in parsed.get("cantrips", [])})
+            opts = [o for o in opts if o["value"] not in parsed.get("invocations", [])]
+            known = {_norm(_tail_name(x)) for x in _feature_lines(after, "Invocation")}
+
+            def why(v) -> str:
+                if _norm(v) in known:
+                    return f"{v} is an invocation you already know"
+                if any(_norm(i["name"]) == _norm(v) for i in progression.options()["invocations"]):
+                    return f"{v} isn't available (needs a higher level, a different pact, a cantrip you lack, or it is picked as a new invocation)"
+                return f"{v} is not an Eldritch Invocation"
+            learn = _pick(kind, raw["learn"], {"count": 1, "options": opts}, explain=why)
+            parsed[kind] = {"drop": drop[0], "learn": learn[0]}
+            continue
         if kind in ("cantrips",):
             parsed[kind] = once(kind, _pick(kind, raw, spec, explain=_explain_spell(after, cls, 0, True)))
         elif kind == "spells":
@@ -1037,6 +1066,12 @@ def _apply_picks(after: Character, parsed: dict, spells: bool) -> list[str]:
             after.attacks = [a for a in after.attacks if rules.spell_key(a.name) != val["drop"]]
             s = _add_spell(after, val["learn"])
             got.append(f"{s['name']} ({_spell_label(s)}) replaces {val['drop']}: {s['summary']}")
+        elif kind == "invocation_swap":
+            after.features = [f for f in after.features
+                              if not (progression.feature_name(f) == "Invocation" and _norm(_tail_name(f)) == _norm(val["drop"]))]
+            line = _choice_line("invocations", val["learn"])
+            _insert_choice_line(after, line)
+            got.append(f"{line.rstrip('.')} (replaces {val['drop']})")
         elif kind == "expertise":
             after.skill_expertise += [s for s in val if s not in after.skill_expertise]
             got.append("Expertise: " + ", ".join(s.title() for s in val))
@@ -1189,8 +1224,13 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     specs = _specs(after, level)
     specs = {k: v for k, v in specs.items() if k in open_ or k == "hp"}
     given = {k: v for k, v in choices.items() if k not in ("hp", "asi")}
+    kept = [k for k, v in given.items() if isinstance(v, str) and v.strip().lower() == KEEP]
+    for k in kept:
+        if not specs.get(k, {}).get("defer_open"):
+            raise LevelUpError(f"{LABELS.get(k, k)} is not an optional choice: it can't be kept as it is")
+        del given[k]
     parsed = _validate(after, level, specs, given, set())
-    if not parsed and not asi_pts and not hp_mode:
+    if not parsed and not asi_pts and not hp_mode and not kept:
         raise LevelUpError("Nothing to apply: give at least one of the open choices")
 
     lines: list[str] = [f"Level {level} choices settled."]
@@ -1217,7 +1257,9 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     if got:
         lines.append("Chosen: " + "; ".join(x.rstrip(".") for x in got) + ".")
     lines += [d if d.endswith(".") else d + "." for d in derived]
-    for k in list(parsed) + (["asi"] if asi_pts else []) + (["hp"] if hp_mode else []):
+    if kept:
+        lines.append("Kept as they are: " + ", ".join(LABELS.get(k, k) for k in kept) + ".")
+    for k in list(parsed) + kept + (["asi"] if asi_pts else []) + (["hp"] if hp_mode else []):
         open_.pop(k, None)
     entry["open"] = open_
     rest = [e for i, e in enumerate(after.pending_levelup) if i != idx]

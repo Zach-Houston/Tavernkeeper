@@ -369,6 +369,7 @@ class SheetSpell:
     concentration: bool = False
     ritual: bool = False
     racial: bool = False
+    arcanum: bool = False
 
 
 _LEVEL_RE = re.compile(r"\(\s*(?:[^)]*?\b)?(cantrip|level\s*(\d))", re.IGNORECASE)
@@ -389,7 +390,8 @@ def sheet_spells(c: Character) -> list[SheetSpell]:
         out.append(SheetSpell(
             name=name, level=level,
             concentration=bool(srd.get("concentration")) or "concentration" in line.lower(),
-            ritual=bool(srd.get("ritual")), racial="racial" in line.lower()))
+            ritual=bool(srd.get("ritual")), racial="racial" in line.lower(),
+            arcanum="mystic arcanum" in line.lower()))
     return out
 
 

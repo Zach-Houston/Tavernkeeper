@@ -211,6 +211,21 @@ def _cast(c: Character, body: str) -> dict:
         res.remaining -= 1
         return {"kind": "cast", "text": start_concentration(f"Cast {spell.name} (racial, once per long rest)"), "ok": True,
                 "spell": spell.name, "slot_level": spell.level}
+    if spell.arcanum and c.char_class.strip().lower() == "warlock":
+        # Mystic Arcanum (SRD 5.1): one use per long rest, no slot, and it can't be cast at a higher level
+        name = f"Mystic Arcanum ({rules.ordinal(spell.level)} level)"
+        if want is not None and want != spell.level:
+            return _refuse("cast", f"Can't cast {spell.name} at {rules.ordinal(want)} level: a Mystic Arcanum spell is only "
+                           f"cast at its own {rules.ordinal(spell.level)} level")
+        res = rules.find_resource(c, name)
+        if res is None:
+            res = Resource(name=name, max=1, remaining=1, recharge="long")
+            c.resources.append(res)
+        if res.remaining < 1:
+            return _refuse("cast", f"Can't cast {spell.name}: the {name} is already used since the last long rest")
+        res.remaining -= 1
+        return {"kind": "cast", "text": start_concentration(f"Cast {spell.name} ({name}, once per long rest, no slot)"), "ok": True,
+                "spell": spell.name, "slot_level": spell.level}
     if ritual:
         if not spell.ritual:
             return _refuse("cast", f"Can't cast {spell.name} as a ritual: it isn't a ritual spell")
