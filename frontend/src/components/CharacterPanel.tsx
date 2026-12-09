@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CharacterWizard } from "./CharacterWizard";
 import { LevelUpDialog } from "./LevelUpDialog";
 import { ABILITIES, SKILLS, type Ability, type Attack, type Character, type Resource, type SheetActionResult, type SpellSlots } from "../types";
@@ -346,13 +346,18 @@ function CharacterEditor({
   const [saving, setSaving] = useState(false);
   // A sheet that changed behind the editor's back (a script, another tab) replaces the form only while the form
   // has no unsaved edits; otherwise the player's typing stays, and Save writes just those fields over the latest sheet.
-  const live = useRef({ c, base });
-  live.current = { c, base };
+  const dirty = useMemo(() => JSON.stringify(c) !== JSON.stringify(base), [c, base]);
+  const sheetChanged = dirty && JSON.stringify(character) !== JSON.stringify(base);
   useEffect(() => {
-    if (JSON.stringify(live.current.c) !== JSON.stringify(live.current.base)) return;
+    if (dirty) return;
+    if (JSON.stringify(character) === JSON.stringify(base)) return;
     setC(character);
     setBase(character);
-  }, [character]);
+  }, [character, dirty, base]);
+  const reload = () => {
+    setC(character);
+    setBase(character);
+  };
 
   const set = <K extends keyof Character>(k: K, v: Character[K]) => setC((p) => ({ ...p, [k]: v }));
   const num = (v: string) => (v === "" ? 0 : parseInt(v, 10) || 0);
@@ -383,6 +388,11 @@ function CharacterEditor({
         }
       }}
     >
+      {sheetChanged && (
+        <div className="notice-banner" role="status">
+          Sheet changed elsewhere. <button type="button" className="link" onClick={reload}>Reload form</button> (your edits are discarded), or Save to write only your edits over the new sheet.
+        </div>
+      )}
       <div className="grid2">
         <label>Name<input value={c.name} onChange={(e) => set("name", e.target.value)} /></label>
         <label>Race<input value={c.race} onChange={(e) => set("race", e.target.value)} /></label>

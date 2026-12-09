@@ -52,8 +52,12 @@ export default function App() {
     return list;
   }, []);
 
+  // The change stamp read just before a campaign is opened: the poll starts from it instead of refetching.
+  const seedRev = useRef<{ id: number; rev: string } | null>(null);
   const open = useCallback(async (id: number) => {
+    const rev = await api.revision(id).then((r) => r.revision, () => null);
     const c = await api.campaign(id);
+    seedRev.current = rev ? { id, rev } : null;
     setCurrent(c);
     writeLast(id);
     setNavOpen(false);
@@ -86,7 +90,9 @@ export default function App() {
   // save an old copy over the damage, slots or conditions that changed in between.
   const sheetQueue = useRef<Promise<unknown>>(Promise.resolve());
   const [sheetPending, setSheetPending] = useState(0);
+  const writeGen = useRef(0); // bumped when a sheet write or a DM turn starts: a poll fetch that spans one is stale
   const enqueueSheet = <T,>(work: () => Promise<T>): Promise<T> => {
+    writeGen.current += 1;
     setSheetPending((n) => n + 1);
     const run = sheetQueue.current.then(work, work);
     sheetQueue.current = run.catch(() => undefined).finally(() => setSheetPending((n) => n - 1));
@@ -144,9 +150,12 @@ export default function App() {
   const lastRev = useRef<{ id: number; rev: string } | null>(null);
   const idle = useRef(true);
   idle.current = !turnBusy && sheetPending === 0;
+  useEffect(() => {
+    writeGen.current += 1;
+  }, [turnBusy]);
   const currentId = current?.id;
   useEffect(() => {
-    lastRev.current = null;
+    lastRev.current = seedRev.current && seedRev.current.id === currentId ? seedRev.current : null;
     if (currentId == null) return;
     let stopped = false;
     let checking = false;
@@ -156,13 +165,15 @@ export default function App() {
       try {
         const { revision } = await api.revision(currentId);
         const seen = lastRev.current;
-        // The first stamp after opening a campaign also refetches: the copy on screen may predate it.
+        // With no stamp seen yet (open() could not read one) the first check refetches.
         if ((!seen || seen.id !== currentId || seen.rev !== revision) && idle.current) {
+          const gen = writeGen.current;
           const fresh = await api.campaign(currentId);
-          if (stopped || !idle.current) return; // a write started meanwhile: look again next time
+          // a write or turn started (or finished) meanwhile, so this copy may be older than the app's: look again next time
+          if (stopped || !idle.current || gen !== writeGen.current) return;
           lastRev.current = { id: currentId, rev: revision };
           setCurrent((c) => (c?.id === fresh.id && JSON.stringify(c) !== JSON.stringify(fresh) ? fresh : c));
-          refreshList();
+          refreshList().catch(() => undefined);
         }
       } catch {
         /* backend busy or offline: try again at the next tick */

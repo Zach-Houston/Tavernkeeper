@@ -32,6 +32,13 @@ interface Popover {
   y: number;
 }
 
+/** The map notes the engine writes on a message (a move, a foe marked down, "no room on the map"): on DM and roll messages alike. */
+function mapNoteChips(m: Message) {
+  return (m.data.map_notes ?? []).map((n, i) => (
+    <span key={`m${i}`} className={`change change-map ${n.ok ? "" : "failed"}`} title={n.ok ? "Map" : "Refused: nothing changed on the map"}>{n.text}</span>
+  ));
+}
+
 export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, onSheetAction, onBusy }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [streaming, setStreaming] = useState<string | null>(null);
@@ -303,9 +310,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
                   {(m.data.combat_notes ?? []).map((n, i) => (
                     <span key={`c${i}`} className="change change-combat" title="Combat tracker">{n}</span>
                   ))}
-                  {(m.data.map_notes ?? []).map((n, i) => (
-                    <span key={`m${i}`} className={`change change-map ${n.ok ? "" : "failed"}`} title={n.ok ? "Map" : "Refused: nothing changed on the map"}>{n.text}</span>
-                  ))}
+                  {mapNoteChips(m)}
                 </div>
               )}
               {m.role === "player" && (
@@ -315,6 +320,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
                 </div>
               )}
               {m.role === "roll" && <RollCard message={m} />}
+              {m.role === "roll" && !!m.data.map_notes?.length && <div className="changes">{mapNoteChips(m)}</div>}
 
               {(m.role === "dm" ? m.id === lastDmId : m.id === lastId && m.data.kind === "sheet") && !busy && (
                 <div className="requests">

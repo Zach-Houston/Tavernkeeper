@@ -67,6 +67,63 @@ export function tokenLabel(t: MapToken): string {
   return (words[0][0] + (words[1][0] ?? "")).toUpperCase().slice(0, num ? 1 : 2) + num;
 }
 
+/** Labels that are unique within the map: initials first, then more letters of the distinguishing (last) word, then a letter suffix. */
+export function uniqueLabels(tokens: MapToken[], heroId?: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const used = new Set<string>();
+  const parts = (t: MapToken) => {
+    const words = t.name.trim().split(/\s+/).filter(Boolean);
+    const num = /^\d+$/.test(words[words.length - 1] ?? "") ? words.pop()! : "";
+    return { words, num };
+  };
+  const cap = (x: string) => x.charAt(0).toUpperCase() + x.slice(1).toLowerCase();
+  const levels: ((t: MapToken) => string)[] = [
+    tokenLabel,
+    (t) => {
+      const { words, num } = parts(t);
+      return words.length ? cap(words[words.length - 1].slice(0, 2)) + num : tokenLabel(t);
+    },
+    (t) => {
+      const { words, num } = parts(t);
+      return words.length ? words[0][0].toUpperCase() + cap(words[words.length - 1].slice(0, 2)) + num : tokenLabel(t);
+    },
+    (t) => {
+      const { words, num } = parts(t);
+      return words.length ? cap(words[words.length - 1].slice(0, 4)) + num : tokenLabel(t);
+    },
+  ];
+  const hero = tokens.find((t) => t.id === heroId);
+  if (hero) {
+    out.set(hero.id, tokenLabel(hero).slice(0, 1));
+    used.add(out.get(hero.id)!);
+  }
+  let pending = tokens.filter((t) => t.id !== hero?.id);
+  for (const level of levels) {
+    const groups = new Map<string, MapToken[]>();
+    for (const t of pending) {
+      const l = level(t);
+      groups.set(l, [...(groups.get(l) ?? []), t]);
+    }
+    const next: MapToken[] = [];
+    for (const [l, g] of groups) {
+      if (g.length === 1 && !used.has(l)) {
+        out.set(g[0].id, l);
+        used.add(l);
+      } else next.push(...g);
+    }
+    pending = next;
+  }
+  for (const t of pending) {
+    const base = tokenLabel(t);
+    let n = 0;
+    let l = base;
+    while (used.has(l)) l = base + String.fromCharCode(97 + (n++ % 26)) + (n > 26 ? Math.floor(n / 26) : "");
+    out.set(t.id, l);
+    used.add(l);
+  }
+  return out;
+}
+
 type Edge = "N" | "S" | "E" | "W";
 
 function inArea(a: MapArea | undefined, x: number, y: number) {
@@ -97,9 +154,17 @@ function heroOf(layout: Layout): MapToken | undefined {
   return layout.tokens.find((t) => t.id === layout.hero) ?? layout.tokens.find((t) => t.kind === "hero");
 }
 
+/** True when `now` is a different place from `before` (another layout name, or no area in common): nothing carries over. */
+export function placeChanged(before: Layout | null | undefined, now: Layout): boolean {
+  if (!before || isEmptyLayout(before) || isEmptyLayout(now)) return false;
+  if ((before.name || "") !== (now.name || "")) return true;
+  return before.areas.length > 0 && now.areas.length > 0 && !before.areas.some((a) => now.areas.some((b) => b.id === a.id));
+}
+
 /** What changed between the layout at the start of a turn and now, as short chips for the header. */
 export function describeChanges(before: Layout | null, now: Layout): string[] {
   if (!before || isEmptyLayout(before)) return [];
+  if (placeChanged(before, now)) return [`New place: ${now.name || "somewhere new"}`];
   const out: string[] = [];
   for (const t of now.tokens) {
     const old = before.tokens.find((o) => o.id === t.id);
@@ -186,13 +251,15 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
     // Exits that lead off the map are labelled outside the wall, so the sides they sit on need room.
     let padL = 30;
     let padR = 30;
+    let padT = 32;
     for (const e of layout.exits) {
       if (layout.areas.some((a) => a.id === e.to)) continue;
       const edge = exitEdge(e, layout);
-      if (edge === "W") padL = 120;
+      if (edge === "W") padL = 160;
       if (edge === "E") padR = 120;
+      if (edge === "N") padT = 52;
     }
-    return { minX, minY, w, h, padL, padR, padT: 32, padB: 44 };
+    return { minX, minY, w, h, padL, padR, padT, padB: 44 };
   }, [layout, empty]);
 
   const avail = Math.max(200, boxW - 16);
@@ -203,15 +270,29 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
     cell = all >= 20 ? Math.min(all, 40) : Math.max(20, Math.min(heroFit, 40));
   }
 
-  // Scroll a big map to the hero's area when the hero changes area (not on every turn: the player may have scrolled).
+  // Scroll a big map to the hero's area when the hero changes area, and follow the hero when it leaves the visible part.
   const scrollRef = useRef<HTMLDivElement>(null);
+  const lastArea = useRef<string | undefined>(undefined);
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !g || !heroArea) return;
-    el.scrollLeft = Math.max(0, g.padL + (heroArea.x - g.minX) * cell - 20);
-    el.scrollTop = Math.max(0, g.padT + (heroArea.y - g.minY) * cell - 20);
+    if (!el || !g || !hero || !boxW) return;
+    const areaChanged = lastArea.current !== heroArea?.id;
+    lastArea.current = heroArea?.id;
+    const hx = g.padL + (hero.x - g.minX) * cell;
+    const hy = g.padT + (hero.y - g.minY) * cell;
+    const hs = cell * size(hero);
+    const visible = hx >= el.scrollLeft && hx + hs <= el.scrollLeft + el.clientWidth && hy >= el.scrollTop && hy + hs <= el.scrollTop + el.clientHeight;
+    if (areaChanged && heroArea) {
+      el.scrollLeft = Math.max(0, g.padL + (heroArea.x - g.minX) * cell - 20);
+      el.scrollTop = Math.max(0, g.padT + (heroArea.y - g.minY) * cell - 20);
+      if (el.clientWidth && (hx < el.scrollLeft || hx + hs > el.scrollLeft + el.clientWidth)) el.scrollLeft = Math.max(0, hx - el.clientWidth / 2);
+      if (el.clientHeight && (hy < el.scrollTop || hy + hs > el.scrollTop + el.clientHeight)) el.scrollTop = Math.max(0, hy - el.clientHeight / 2);
+    } else if (!visible && el.clientWidth) {
+      el.scrollLeft = Math.max(0, hx - el.clientWidth / 2);
+      el.scrollTop = Math.max(0, hy - el.clientHeight / 2);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [heroArea?.id, open, !!g]);
+  }, [heroArea?.id, hero?.x, hero?.y, cell, boxW, open, !!g]);
 
   const toggle = () => {
     const next = !open;
@@ -247,6 +328,7 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
   const height = g.padT + g.padB + g.h * cell;
   const fs = Math.max(10, cell * 0.3);
 
+  const labels = uniqueLabels(layout.tokens, hero?.id);
   const combatantOf = (t: MapToken) => {
     const n = (t.combatant || t.name).toLowerCase();
     return combat?.active ? combat.combatants.find((c) => c.name.toLowerCase() === n) : undefined;
@@ -291,7 +373,7 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
     }
   };
 
-  const ghosts = before
+  const ghosts = before && !placeChanged(before, layout)
     ? layout.tokens.flatMap((t) => {
         const old = before.tokens.find((o) => o.id === t.id);
         return old && (old.x !== t.x || old.y !== t.y) ? [{ t, old }] : [];
@@ -317,7 +399,7 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
                 width={width}
                 height={height}
                 viewBox={`0 0 ${width} ${height}`}
-                role="img"
+                role="group"
                 aria-label={`Map of ${title}: ${layout.tokens.length} creatures, ${layout.exits.length} exits`}
                 style={{ display: "block", margin: "0 auto" }}
               >
@@ -337,7 +419,7 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
                     {Array.from({ length: a.h - 1 }, (_, i) => (
                       <line key={`h${i}`} x1={X(a.x)} y1={Y(a.y + i + 1)} x2={X(a.x + a.w)} y2={Y(a.y + i + 1)} stroke="#4a3f33" strokeWidth={1} />
                     ))}
-                    <text x={X(a.x) + 6} y={Y(a.y + a.h) - 6} fontSize={fs} fill={DIM} fontStyle="italic" style={{ paintOrder: "stroke", stroke: "#2e2720", strokeWidth: 3 }}>{a.name}</text>
+                    <text x={X(a.x) + 5} y={Y(a.y) + fs + 1} fontSize={fs} fill={DIM} fontStyle="italic" style={{ paintOrder: "stroke", stroke: "#2e2720", strokeWidth: 3 }}>{a.name}</text>
                   </g>
                 ))}
 
@@ -375,9 +457,9 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
                   let ly = my;
                   let anchor: "start" | "middle" | "end" = "middle";
                   if (!onMap) {
-                    if (horiz) ly = my + out * (out > 0 ? 16 : 8);
+                    if (horiz) ly = my + out * (out > 0 ? 16 : 22);
                     else {
-                      lx = mx + out * 6;
+                      lx = mx + out * (out > 0 ? 6 : 34);
                       ly = my + 4;
                       anchor = out > 0 ? "start" : "end";
                     }
@@ -466,7 +548,7 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
                   const down = !!t.down || (t.kind === "monster" && !!c && c.hp <= 0);
                   const fill = isHero ? GOLD : t.kind === "monster" ? RED : t.kind === "object" ? "#8a7f70" : BLUE;
                   const sel = pick?.kind === "token" && pick.id === t.id;
-                  const letters = isHero ? tokenLabel(t).slice(0, 1) : tokenLabel(t);
+                  const letters = labels.get(t.id) ?? tokenLabel(t);
                   const tfs = Math.max(10, cell * 0.3 * (size(t) > 1 ? 1.2 : 1));
                   return (
                     <g key={t.id} className="map-hit" role="button" tabIndex={0} opacity={down ? 0.5 : 1} aria-pressed={sel} aria-label={`${t.name}, ${isHero ? "you" : t.kind}${down ? ", down" : ""}, at ${squareName(t.x, t.y)}`} onClick={() => select({ kind: "token", id: t.id })} onKeyDown={onKey({ kind: "token", id: t.id })}>
@@ -478,7 +560,7 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
                       ) : (
                         <circle cx={cx} cy={cy} r={r} fill={fill} stroke={isHero ? "#fff3da" : INK} strokeWidth={isHero ? 3 : 2} />
                       )}
-                      <text x={cx} y={cy + tfs * 0.35} fontSize={tfs} fontWeight={700} fill={t.kind === "monster" ? "#fff" : INK} textAnchor="middle" pointerEvents="none">{letters}</text>
+                      <text x={cx} y={cy + tfs * 0.35} fontSize={tfs} fontWeight={700} fill={INK} textAnchor="middle" pointerEvents="none">{letters}</text>
                       {down && (
                         <g pointerEvents="none" stroke="#fff" strokeWidth={2.5} strokeLinecap="round">
                           <line x1={cx - r * 0.7} y1={cy - r * 0.7} x2={cx + r * 0.7} y2={cy + r * 0.7} />
@@ -506,7 +588,12 @@ export function MapPanel({ layout: layoutIn, before, combat, character }: Props)
             <span><svg width="16" height="16" aria-hidden><polygon points="8,1 15,8 8,15 1,8" fill={BLUE} /></svg> Neutral</span>
             <span><svg width="16" height="16" aria-hidden><rect x="1" y="4" width="14" height="8" rx="2" fill="#5a4a36" stroke="#9a8566" /></svg> Blocks movement</span>
             <span><svg width="16" height="16" aria-hidden><line x1="1" y1="8" x2="15" y2="8" stroke="#c9b48a" strokeWidth="4" /></svg> Door</span>
-            <span><svg width="16" height="16" aria-hidden><circle cx="8" cy="8" r="5" fill="none" stroke={RED} strokeWidth="2" strokeDasharray="3 2" /></svg> Where it was</span>
+            <span><svg width="16" height="16" aria-hidden><rect x="3" y="3" width="10" height="10" rx="2" fill="#8a7f70" stroke={INK} strokeWidth="1.5" /></svg> Object</span>
+            <span><svg width="16" height="16" aria-hidden><line x1="1" y1="8" x2="15" y2="8" stroke="#2e2720" strokeWidth="8" />{[3, 6, 9, 12].map((x) => <line key={x} x1={x} y1="3" x2={x} y2="13" stroke="#c9b48a" strokeWidth="2" />)}</svg> Stairs</span>
+            <span><svg width="16" height="16" aria-hidden><line x1="1" y1="8" x2="15" y2="8" stroke="#2e2720" strokeWidth="8" /><line x1="1" y1="6.5" x2="15" y2="6.5" stroke="#9fc5d9" strokeWidth="1.5" /><line x1="1" y1="9.5" x2="15" y2="9.5" stroke="#9fc5d9" strokeWidth="1.5" /></svg> Window</span>
+            <span><svg width="16" height="16" aria-hidden><line x1="1" y1="8" x2="15" y2="8" stroke={RED} strokeWidth="4" /></svg> Locked exit</span>
+            <span><svg width="16" height="16" aria-hidden><circle cx="8" cy="8" r="5" fill="none" stroke={GOLD} strokeWidth="2" strokeDasharray="3 2" /></svg> Where you were</span>
+            <span><svg width="16" height="16" aria-hidden><circle cx="8" cy="8" r="5" fill="none" stroke={RED} strokeWidth="2" strokeDasharray="3 2" /></svg> Where a foe was</span>
             <span>✕ down</span>
           </div>
           <details className="map-list">
