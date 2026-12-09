@@ -9,7 +9,7 @@ import logging
 import random
 from typing import AsyncIterator, Awaitable
 
-from . import agency, combat, db, declared, dicefix, embed, levelup, maps, maptags, ollama, prompts, referee, rolls, rules, scene, state
+from . import agency, combat, db, declared, dicefix, distances, embed, levelup, maps, maptags, ollama, prompts, referee, rolls, rules, scene, state
 from .character import Character
 
 log = logging.getLogger(__name__)
@@ -135,7 +135,21 @@ def resolve_pending(campaign: dict, message_id: int, index: int, rng: random.Ran
     if foe is not None and request.ac is None:
         request.ac = foe["ac"]
     sheet_before = campaign["character"]
+    distance_note = ""
+    if foe is not None and request.kind == "attack" and not rules.cannot_act(character):
+        refusal, distance_note, _ = check_hero_attack(campaign, character, request, foe)
+        if refusal is not None:  # out of reach or range on the grid: nothing is rolled
+            refused_msg = db.add_message(campaign["id"], "roll", refusal["summary"], refusal)
+            req["resolved"], req["skipped"] = refused_msg["id"], True
+            for other in requests:  # the rest of the batch aimed at the same foe is just as far away
+                if not other.get("resolved") and other.get("kind") == "attack" and other.get("foe", "").lower() == request.foe.lower():
+                    other["resolved"], other["skipped"] = refused_msg["id"], True
+            db.update_message_data(message_id, msg["data"])
+            return refused_msg
     result = rolls.resolve_player(request, character, rng)
+    if distance_note and result.get("roll"):
+        result["distance_note"] = distance_note
+        result["summary"] += f" ({distance_note})"
 
     new_fight = None
     if foe is not None and result.get("damage"):
@@ -205,13 +219,193 @@ def _apply_map_tags(campaign_id: int, text: str, message_id: int) -> dict | None
     turn. Returns the new layout if it changed. The layout is snapshotted against the message, so Rewind and
     Regenerate roll it back."""
     campaign = db.get_campaign(campaign_id)
-    new, notes = maptags.apply(campaign["layout"], text, _map_context(campaign))
+    new, notes, moved = maptags.apply_moves(campaign["layout"], text, _map_context(campaign))
     if new is not None:
         db.add_snapshot("layouts", campaign_id, message_id, maps.dumps(new))
     msg = db.get_message(message_id)
     if notes and msg is not None:
-        db.update_message_data(message_id, {**msg["data"], "map_notes": notes})
+        extra = {"map_moved": moved} if moved else {}  # feet each creature walked: the speed it has used this reply
+        db.update_message_data(message_id, {**msg["data"], "map_notes": notes, **extra})
     return new
+
+
+def _has_grid(layout: dict | None) -> bool:
+    return bool(layout) and bool(layout.get("areas")) and bool(layout.get("tokens"))
+
+
+def _hero_moved_this_turn(messages: list[dict]) -> int:
+    """Feet the app has already moved the hero since the player's latest message."""
+    return sum(int(m["data"].get("moved_ft") or 0) for m in _turn_since_player(messages) if m["role"] == "roll")
+
+
+def _commit_hero_layout(campaign_id: int, layout: dict, notes: list[dict], feet: int, kind: str = "move") -> dict:
+    """Record the app's own move of the hero as a message (its chips for the player, its text for the DM) and
+    snapshot the layout against it so Rewind and Regenerate roll it back."""
+    text = " ".join((n.get("tell") or n["text"]) for n in notes)
+    data = {"by": "player", "kind": "sheet", "summary": text, "moved_ft": feet,
+            "changes": [{"kind": kind, "text": n["text"], "ok": n["ok"]} for n in notes]}
+    msg = db.add_message(campaign_id, "roll", text, data)
+    if layout is not None:
+        db.add_snapshot("layouts", campaign_id, msg["id"], maps.dumps(layout))
+    return msg
+
+
+def apply_hero_move(campaign_id: int, dest: str, dash: bool = False, quiet: bool = False) -> list[dict]:
+    """The app moves the hero toward `dest` before the DM narrates (the referee reported where, or the player's
+    words said it): along the shortest path, at most their speed (doubled by Dash) less what they already moved
+    this turn, with no limit out of combat. Returns the message recording it ([] when there is no map, nothing
+    moved, or `quiet` and the move could not be made)."""
+    campaign = db.get_campaign(campaign_id)
+    layout = campaign.get("layout")
+    c = Character.model_validate(campaign["character"])
+    hero = maps.hero(layout or {}, c.name) if _has_grid(layout) else None
+    if hero is None or not dest.strip() or rules.cannot_act(c):
+        return []
+    ctx = {**_map_context(campaign), "moved": {hero["id"]: _hero_moved_this_turn(db.list_messages(campaign_id))}}
+    new, notes, feet = maptags.move_hero(layout, ctx, dest.strip(), distances.hero_speed(c), dash,
+                                         limit=combat.is_active(campaign.get("combat")))
+    if not feet and (quiet or all(n["ok"] for n in notes)):
+        return []
+    return [_commit_hero_layout(campaign_id, new, notes, feet)]
+
+
+def _foe_token(layout: dict, foe: dict) -> dict | None:
+    return maps.token(layout, foe["name"])
+
+
+def check_hero_attack(campaign: dict, c: Character, request: rolls.RollRequest, foe: dict) -> tuple[dict | None, str, list[dict]]:
+    """The grid's say on the hero's attack on a tracked foe, before any dice: (a refusal result or None, a note on the
+    distance the app used, the messages recorded for moving the hero next to the foe). Sets `request.mode` from the
+    grid for a ranged attack (disadvantage beyond normal range or with a hostile within 5 ft replaces the referee's)."""
+    layout = campaign.get("layout")
+    hero = maps.hero(layout, c.name) if _has_grid(layout) else None
+    target = _foe_token(layout, foe) if hero is not None else None
+    if hero is None or target is None:
+        return None, "", []
+    profile = distances.hero_profile(c, request.target)
+    hostile = bool(distances.hostile_within_5(layout, hero, ("monster",)))
+    dist = maps.distance_ft(hero, target)
+    verdict = distances.assess(profile, dist, hostile)
+    moved: list[dict] = []
+    who, foe_name, weapon = c.name, foe["name"], profile.get("name") or request.target or "attack"
+    if verdict["status"] == "close":
+        limit = combat.is_active(campaign.get("combat"))
+        speed = distances.hero_speed(c)
+        before = _hero_moved_this_turn(db.list_messages(campaign["id"]))
+        ctx = {**_map_context(campaign), "moved": {hero["id"]: before}}
+        new, notes, after, feet = maptags.approach(layout, ctx, hero["id"], target["name"], hero_speed=speed, limit=limit)
+        if after is not None and after <= profile["melee"]:
+            notes = [{**n, "text": f"{who} moved {feet} ft next to {foe_name}",
+                      "tell": f"{who} moved {feet} ft next to {foe_name} (it was {dist} ft away; reach is {profile['melee']} ft); "
+                              "the app made the move so the attack can be made. Narrate the approach."} for n in notes if n.get("ok")]
+            moved.append(_commit_hero_layout(campaign["id"], new, notes, feet))
+            layout = new
+            hero = maps.hero(layout, c.name)
+            target = _foe_token(layout, foe)
+            dist = maps.distance_ft(hero, target)
+            verdict = distances.assess(profile, dist, hostile)
+        else:
+            left = max(0, speed - before) if limit else None
+            why = (f"{who} has {left} ft of movement left this turn" if left is not None else "there is no way to it")
+            text = (f"{who}'s {weapon} attack on {foe_name} was not made: {foe_name} is {dist} ft away, out of reach "
+                    f"({profile['melee']} ft), and {who} can't close the distance ({why}). Nothing was rolled; narrate "
+                    f"{who} unable to reach {foe_name}.")
+            return _refusal(text, dist), "", moved
+    if verdict["status"] == "refused":
+        text = (f"{who}'s {weapon} attack on {foe_name} was not made: {foe_name} is {verdict['why']}. "
+                f"Nothing was rolled; narrate the shot falling short or {who} holding it.")
+        return _refusal(text, dist), "", moved
+    if verdict["ranged"]:
+        adv = request.mode in ("advantage", "both")
+        dis = verdict["disadvantage"]
+        request.mode = "both" if adv and dis else "advantage" if adv else "disadvantage" if dis else "normal"
+    note = f"{foe_name} is {verdict['why']}" if verdict["ranged"] or moved else ""
+    return None, note, moved
+
+
+def _refusal(text: str, dist: int) -> dict:
+    return {"by": "player", "kind": "attack", "label": "Attack refused", "refused": True, "success": False,
+            "mode": "normal", "distance_ft": dist, "summary": text, "dc": None, "ac": None}
+
+
+def _monster_token(layout: dict, label: str, monster: dict, instance: str, campaign: dict) -> dict | None:
+    """The map token of the monster a roll label means ("Goblin 2 attack"), or None if the label doesn't say."""
+    words = f" {dicefix._norm(label)} "
+    named = [t for t in layout.get("tokens") or [] if t.get("kind") in ("monster", "npc")
+             and f" {dicefix._norm(t.get('name', ''))} " in words]
+    if named:
+        return max(named, key=lambda t: len(t["name"]))
+    names = [c["name"] for c in (campaign.get("combat") or {}).get("combatants", [])
+             if c.get("monster") == monster.get("id") and not c.get("hero")]
+    if instance:
+        names = [n for n in names if n.lower().endswith(instance.lower())]
+    toks = [t for t in (maps.token(layout, n) for n in names) if t is not None and not t.get("down")]
+    return toks[0] if len(toks) == 1 else None
+
+
+def gate_monster_attack(campaign_id: int, req: rolls.RollRequest, campaign: dict, hero: Character,
+                        dm_id: int) -> dict:
+    """The grid's say on a monster's attack roll on the hero (`[[roll 1d20+4 | Goblin 1 attack]]`) before it is
+    rolled. Returns {"req": the request to roll (disadvantage applied), "refused": a result to post instead (or
+    None), "note": text for the roll's summary, "key": (creature, action, instance) of an attack, "layout": the
+    new layout when the app moved the monster next to the hero}. {} when the grid has nothing to say."""
+    layout = db.get_campaign(campaign_id).get("layout")
+    found = dicefix.classify(req.expression, req.label or "", campaign)
+    if not _has_grid(layout) or found is None or found[0] != "attack" or dicefix._aimed_elsewhere(req.label or "", dicefix._hero_names(hero)):
+        return {}
+    _, monster, action, _, _, instance = found
+    htok = maps.hero(layout, hero.name)
+    tok = _monster_token(layout, req.label or "", monster, instance, campaign)
+    profile = distances.monster_profile(action["text"], monster["name"])
+    if htok is None or tok is None or profile is None or tok.get("down"):
+        return {}
+    key = (monster["name"], action["name"], instance)
+    dist = maps.distance_ft(tok, htok)
+    verdict = distances.assess(profile, dist, bool(distances.hostile_within_5(layout, tok, ("hero", "npc"))))
+    out: dict = {"req": req, "refused": None, "note": "", "key": key, "layout": None}
+    who, me = tok["name"], hero.name
+    if verdict["status"] == "close":
+        msg = db.get_message(dm_id)
+        walked = dict(msg["data"].get("map_moved") or {})
+        ctx = {**_map_context(db.get_campaign(campaign_id)), "moved": walked}
+        new, notes, after, feet = maptags.approach(layout, ctx, tok["id"], htok["name"])
+        if after is not None and after <= profile["melee"]:
+            notes = [{**n, "text": f"{who} moved {feet} ft next to {me}"} for n in notes if n.get("ok")]
+            db.add_snapshot("layouts", campaign_id, dm_id, maps.dumps(new))
+            _add_map_notes(dm_id, notes, {tok["id"]: walked.get(tok["id"], 0) + feet})
+            out["layout"], out["note"] = new, f"{who} moved {feet} ft next to {me} first (it was {dist} ft away)"
+            return out
+        text = (f"{req.label}: not rolled. {who} is {dist} ft from {me}, out of its {action['name']} reach "
+                f"({profile['melee']} ft), and it has no movement left to close the distance")
+        out["refused"] = {"by": "dm", "kind": "roll", "label": req.label, "total": 0, "refused": True,
+                          "distance_ft": dist, "summary": text}
+        _add_map_notes(dm_id, [{"text": f"{who} can't reach {me}", "ok": False,
+                                "tell": f"The app did not roll {req.label}: {who} is {dist} ft from {me}, beyond its reach of "
+                                        f"{profile['melee']} ft, and it can't close the distance. It did not hit; narrate "
+                                        f"{who} moving up or holding back, not attacking."}])
+        return out
+    if verdict["status"] == "refused":
+        text = f"{req.label}: not rolled. {me} is {verdict['why']} for {who}'s {action['name']}"
+        out["refused"] = {"by": "dm", "kind": "roll", "label": req.label, "total": 0, "refused": True,
+                          "distance_ft": dist, "summary": text}
+        _add_map_notes(dm_id, [{"text": f"{who} is out of range of {me}", "ok": False,
+                                "tell": f"The app did not roll {req.label}: {me} is {verdict['why']} for "
+                                        f"{who}'s {action['name']}. It did not hit; narrate it not firing."}])
+        return out
+    if verdict["ranged"] and verdict["disadvantage"]:
+        out["req"] = rolls.RollRequest(kind=req.kind, raw=req.raw, expression=distances.with_disadvantage(req.expression),
+                                       label=req.label)
+        out["note"] = "disadvantage: " + "; ".join(verdict["reasons"])
+    return out
+
+
+def _add_map_notes(message_id: int, notes: list[dict], moved: dict[str, int] | None = None) -> None:
+    msg = db.get_message(message_id)
+    if msg is not None and notes:
+        data = {**msg["data"], "map_notes": (msg["data"].get("map_notes") or []) + notes}
+        if moved:
+            data["map_moved"] = {**(msg["data"].get("map_moved") or {}), **moved}
+        db.update_message_data(message_id, data)
 
 
 def _turn_since_player(messages: list[dict]) -> list[dict]:
@@ -397,7 +591,24 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
         fresh = db.get_campaign(campaign_id)  # after this reply's [[spawn]] tags, so new monsters are known
         hero = Character.model_validate(fresh["character"])
         doubled: list[tuple[tuple, str]] = []  # crit damage this reply already rolled with doubled dice
+        unrolled: list[tuple] = []  # monster attacks the grid refused: their damage is not rolled either
         for req in dicefix.attacks_first(dm_rolls, fresh):
+            gate = gate_monster_attack(campaign_id, req, fresh, hero, dm_msg["id"])
+            if gate.get("layout") is not None:
+                yield {"type": "map", "map": maps.to_json(gate["layout"], hero.name)}
+                yield {"type": "message", "message": db.get_message(dm_msg["id"])}
+            if gate.get("refused") is not None:
+                unrolled.append(gate["key"])
+                yield {"type": "message", "message": db.add_message(campaign_id, "roll", gate["refused"]["summary"], gate["refused"])}
+                yield {"type": "message", "message": db.get_message(dm_msg["id"])}
+                continue
+            if (dkey := dicefix.damage_key(req, fresh)) is not None and any(
+                    k[:2] == dkey[:2] and (k[2] == dkey[2] or not k[2] or not dkey[2]) for k in unrolled):
+                text_ = f"{req.label}: not rolled. The attack it follows was not made (out of reach or range)"
+                yield {"type": "message", "message": db.add_message(campaign_id, "roll", text_, {
+                    "by": "dm", "kind": "roll", "label": req.label, "total": 0, "refused": True, "summary": text_})}
+                continue
+            note, req = gate.get("note", ""), gate.get("req", req)
             crit_req = dicefix.crit_request(req, fresh, db.list_messages(campaign_id), hero)
             if crit_req is req and (first := dicefix.repeats_doubled_crit(req, fresh, doubled, db.list_messages(campaign_id), hero)):
                 result = {"by": "dm", "kind": "roll", "label": req.label, "total": 0, "crit_repeat": True,
@@ -406,6 +617,11 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
                 yield {"type": "message", "message": db.add_message(campaign_id, "roll", result["summary"], result)}
                 continue
             result = rolls.resolve_dm(crit_req)
+            if note:
+                result["distance_note"] = note
+                result["summary"] += f" ({note})"
+                if note.startswith("disadvantage"):
+                    result["mode"] = "disadvantage"
             if crit_req is not req:
                 result["crit_damage"] = True  # not "crit": that key means a natural-20 attack roll
                 result["summary"] += " (critical hit: damage dice doubled)"
@@ -471,7 +687,13 @@ async def _referee(campaign_id: int) -> tuple[dict | None, list[dict]]:
     if (last is not None and hero_is_monk and declared.wants_bonus_strike(last["content"])
             and not declared_action.get("martial_arts")):
         declared_action = {**declared_action, "martial_arts": True}  # the player said it in words the referee missed
-    sheet_msgs = apply_declared(campaign_id, declared_action, ruling=ruling) if declared_action else []
+    declared_action = dict(declared_action)
+    move_to, dash = str(declared_action.pop("move_to", "") or ""), bool(declared_action.pop("dash", False))
+    quiet = False
+    if not move_to and last is not None and (wanted := declared.wants_move(last["content"])):
+        move_to, dash, quiet = wanted[0], wanted[1], True  # the player said it in words the referee missed
+    move_msgs = apply_hero_move(campaign_id, move_to, dash, quiet) if move_to else []
+    sheet_msgs = move_msgs + (apply_declared(campaign_id, declared_action, ruling=ruling) if declared_action else [])
     if ruling is None:
         return None, sheet_msgs
     campaign = db.get_campaign(campaign_id)
@@ -500,6 +722,9 @@ async def player_turn(campaign_id: int, text: str | None = None, resolve: dict |
                 yield {"type": "message", "message": sheet_msg}
             if sheet_msgs:
                 yield {"type": "character", "character": db.get_campaign(campaign_id)["character"]}
+            after = db.get_campaign(campaign_id)
+            if after.get("layout") != campaign.get("layout"):  # the app moved the hero
+                yield {"type": "map", "map": maps.to_json(after["layout"], after["character"].get("name", ""))}
             if request is not None:
                 yield {"type": "message", "message": request}
                 fight = db.get_campaign(campaign_id).get("combat")
@@ -507,8 +732,15 @@ async def player_turn(campaign_id: int, text: str | None = None, resolve: dict |
                     yield {"type": "combat", "combat": fight}
                 return  # the player rolls first; the DM narrates from the result
     if resolve:
+        last_id = max((m["id"] for m in db.list_messages(campaign_id)), default=0)
         roll_msg = resolve_pending(campaign, int(resolve["message_id"]), int(resolve["index"]))
+        for extra in db.list_messages(campaign_id):  # the app moved the hero next to the foe first
+            if extra["id"] > last_id and extra["id"] != roll_msg["id"]:
+                yield {"type": "message", "message": extra}
         yield {"type": "message", "message": roll_msg}
+        after = db.get_campaign(campaign_id)
+        if after.get("layout") != campaign.get("layout"):
+            yield {"type": "map", "map": maps.to_json(after["layout"], after["character"].get("name", ""))}
         if roll_msg["data"].get("state_before"):  # a death or concentration save changed the sheet
             yield {"type": "character", "character": db.get_campaign(campaign_id)["character"]}
         if awaiting_more_rolls(int(resolve["message_id"])):

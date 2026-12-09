@@ -7,7 +7,8 @@ roll first, so this runs a short structured call on each player action and rules
 - contest: an opposed roll against a specific creature (grapple, shove, trip, wrestling free)
 - attack:  an attack on someone; they go on the combat tracker so the app knows their AC and HP
 It also reports what the player's hero spends or does (a spell cast, a limited-use feature, a rest, and
-the advantage and disadvantage the situation gives an attack); declared.py applies those to the sheet
+the advantage and disadvantage the situation gives an attack, and where the hero moves: the app moves the token,
+see engine.apply_hero_move); declared.py applies those to the sheet
 before the DM narrates, so the app, not the DM, owns the resources and the numbers.
 The app posts the request (with a Roll button) before any narration, and the DM narrates the
 outcome from the real result.
@@ -50,11 +51,13 @@ SCHEMA = {
         "feature_amount": {"type": "integer"},
         "heals_self": {"type": "boolean"},
         "rest": {"type": "string", "enum": ["", "short", "long"]},
+        "move_to": {"type": "string"},
+        "dash": {"type": "boolean"},
         "reason": {"type": "string"},
     },
     "required": ["kind", "skill", "dc", "opponent", "opponent_skill", "opponent_bonus", "creature",
                  "opponent_ac", "opponent_hp", "weapon", "attack_advantage", "attack_disadvantage", "single_attack", "reckless_attack", "bonus_unarmed_strike", "spell", "spell_level", "feature",
-                 "feature_amount", "heals_self", "rest", "reason"],
+                 "feature_amount", "heals_self", "rest", "move_to", "dash", "reason"],
 }
 
 TASK = """\
@@ -94,12 +97,13 @@ Divinity, Lay on Hands, or a monk's ki option (Flurry of Blows, Patient Defense,
 - heals_self: false only if a healing spell or feature is aimed at someone else, otherwise true.
 - rest: "long" if {name} sleeps or rests for the night (about eight hours), "short" for resting about an \
 hour, otherwise "".
-- attack_advantage and attack_disadvantage (only when {name} attacks): report both separately, from the target and the surroundings only. attack_advantage is true if the target is prone and within 5 feet, blinded, restrained, paralyzed, stunned or unconscious, or can't see {name} (unaware of them, {name} hidden or unseen, invisible, or the target can't see anything). attack_disadvantage is true if the target is prone and farther than 5 feet, or {name} shoots or throws with a hostile creature within 5 feet. Both can be true. Never count {name}'s own conditions (blinded, poisoned, prone, frightened...): the app handles those and combines everything.
+- move_to: where {name} moves to this turn, if they say they walk, run, step or go somewhere: a name from the map (a creature, an exit or a feature, e.g. "Bar counter", "Front door", "Goblin 2") or squares as "x,y"; else "". dash: true only if they Dash or sprint. The app moves the hero along the grid, by their speed; never count the move as a result yourself, and don't report a move for an attack ("I attack the goblin" is not a move: the app closes the distance itself).
+- attack_advantage and attack_disadvantage (only when {name} attacks): report both separately, from the target and the surroundings only. attack_advantage is true if the target is prone and within 5 feet, blinded, restrained, paralyzed, stunned or unconscious, or can't see {name} (unaware of them, {name} hidden or unseen, invisible, or the target can't see anything). attack_disadvantage is true if the target is prone and farther than 5 feet, or {name} shoots or throws with a hostile creature within 5 feet (the app measures the distance and range on the map when there is one). Both can be true. Never count {name}'s own conditions (blinded, poisoned, prone, frightened...): the app handles those and combines everything.
 
 Answer as JSON, e.g. {{"kind": "contest", "skill": "Athletics", "dc": 0, "opponent": "Gate guard", \
 "opponent_skill": "Athletics", "opponent_bonus": 1, "creature": "Guard", "opponent_ac": 0, "opponent_hp": 0, \
 "weapon": "", "attack_advantage": false, "attack_disadvantage": false, "single_attack": false, "reckless_attack": false, "bonus_unarmed_strike": false, "spell": "", "spell_level": 0, "feature": "", "feature_amount": 0, \
-"heals_self": true, "rest": "", "reason": "Grab the guard by the throat"}}."""
+"heals_self": true, "rest": "", "move_to": "", "dash": false, "reason": "Grab the guard by the throat"}}."""
 
 # Actions that are never adjudicated: out-of-character remarks and "look closer" requests.
 _SKIP_RE = re.compile(r"^\s*(\(|ooc\b|\[look\])", re.IGNORECASE)
@@ -149,6 +153,10 @@ def parse_declared(raw: str) -> dict:
         out["martial_arts"] = True
     if str(data.get("rest") or "").strip().lower() in ("short", "long"):
         out["rest"] = str(data["rest"]).strip().lower()
+    if move_to := _clean(data.get("move_to"), 60):
+        out["move_to"] = move_to
+        if data.get("dash") is True:
+            out["dash"] = True
     if out and data.get("heals_self") is False:
         out["heals_self"] = False
     return out

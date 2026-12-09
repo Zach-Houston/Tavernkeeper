@@ -57,6 +57,8 @@ is told why next turn. Layout tags come first, then placements, then moves in th
     [[map move Goblin 2 to 4,3]]  [[map move Goblin 2 to Rowan]]   walks the creature along the shortest path, at most its
                                                     walking speed (stat block, default 30 ft) and stops where that runs out
                                                     (the DM is told where); no path = refused. The hero is never moved by a tag
+                                                    ("->" or an arrow can stand for "to"; the hero is moved by the app:
+                                                    see distances.py and engine.apply_hero_move)
     [[map remove Bar counter]]                      takes a feature, an exit or a creature off the map
 
 Creatures on the combat tracker are on the map automatically (a foe at 0 HP stays as a token marked down; a foe that
@@ -481,7 +483,10 @@ def render_for_dm(layout: dict | None, hero_name: str = "") -> str:
         return ""
     of = f" of {layout['name']}" if layout.get("name") else ""
     lines = [f"## Map{of} (5-ft squares; x east, y south, from the top-left square 0,0). The app owns positions and "
-             "distances: use them as written, never move anyone yourself."]
+             "distances: use them as written, never move anyone yourself. The app moves the hero by their speed, closes the "
+             "distance for a melee attack within the speed, refuses an attack out of reach or beyond a ranged "
+             "attack's long range, and gives disadvantage beyond normal range or with a hostile creature within 5 ft; "
+             "narrate what the app reports."]
     for a in layout["areas"]:
         note = f" - {a['note']}" if a.get("note") else ""
         lines.append(f"Area {a['name']}: x {a['x']}-{a['x'] + a['w'] - 1}, y {a['y']}-{a['y'] + a['h'] - 1} "

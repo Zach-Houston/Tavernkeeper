@@ -185,6 +185,33 @@ def wants_bonus_strike(text: str) -> bool:
     return bool(_BONUS_STRIKE_RE.search(text))
 
 
+_MOVE_RE = re.compile(
+    r"\b(?:walk|run|dash|sprint|rush|hurry|step|head|go|move|creep|sneak|advance|charge|dart)(?:s|es|ing)?\s+"
+    r"(?:(?:over|up|across|back|quickly|carefully)\s+)*(?:to|toward|towards|next\s+to)\s+"
+    r"|\bapproach(?:es|ing)?\s+", re.IGNORECASE)
+_DASH_RE = re.compile(r"\b(?:dash(?:es|ing)?|sprint(?:s|ing)?)\b", re.IGNORECASE)
+_DEST_END_RE = re.compile(r"[,.;:!?()\"]|\s+(?:and|then|so|before|while|but|until|because|with|to|in\s+order)\b", re.IGNORECASE)
+
+
+def wants_move(text: str) -> tuple[str, bool] | None:
+    """(destination, dash) when the player's action plainly walks somewhere ("I walk to the bar counter", "I dash to
+    the door and open it", "I move to 4,3"), else None. The referee reports it too; this catches what it misses.
+    The caller only acts on a destination that is on the map. Out-of-character text never counts."""
+    if _OOC_RE.match(text):
+        return None
+    m = _MOVE_RE.search(text)
+    if not m:
+        return None
+    rest = text[m.end():]
+    if xy := re.match(r"\(?\s*(\d+)\s*,\s*(\d+)\s*\)?", rest):
+        return f"{xy.group(1)},{xy.group(2)}", bool(_DASH_RE.search(text))
+    dest = _DEST_END_RE.split(rest, maxsplit=1)[0].strip()
+    dest = re.sub(r"^(?:the|a|an|that|this|my)\s+", "", dest, flags=re.IGNORECASE).strip()
+    if not dest or len(dest.split()) > 4:
+        return None
+    return dest, bool(_DASH_RE.search(text))
+
+
 def _martial_arts(c: Character, ruling: dict | None, attacking: bool, changes: list[dict], notes: list[str], mods: dict) -> None:
     """Martial Arts (monk 1): when the Attack action is made with an unarmed strike or a monk weapon, one unarmed
     strike as a bonus action (no ki). Flurry of Blows uses the same bonus action, so it replaces it. The app

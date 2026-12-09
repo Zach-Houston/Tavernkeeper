@@ -30,6 +30,7 @@ from . import combat, content, maps
 TAG_RE = re.compile(r"\[\[\s*map\b\s*(.*?)\]\]", re.IGNORECASE | re.DOTALL)
 _XY = re.compile(r"\(?\s*(\d+)\s*,\s*(\d+)\s*\)?")
 _DIMS = re.compile(r"(\d+)\s*(?:x|×|\*|by)\s*(\d+)", re.IGNORECASE)
+_ARROW = re.compile(r"\s*(?:-+>|=+>|→|➔|➜|⇒)\s*")
 _STATE_WORD = re.compile(r"\b(open|closed|shut|locked)\b", re.IGNORECASE)
 
 NEW_VERBS = {"new", "start", "sketch", "create", "begin"}
@@ -115,16 +116,25 @@ class _Run:
         fight = ctx.get("combat")
         self.fighters = list(fight.get("combatants") or []) if combat.is_active(fight) else []
         self.notes: list[dict] = []
-        self.moved: dict[str, int] = {}
+        self.moved: dict[str, int] = {k: int(v) for k, v in (ctx.get("moved") or {}).items()}  # feet already walked
         self.sketched: list[str] = []
+        self.hero_speed = DEFAULT_SPEED
+        self.last_feet = 0  # feet of the last move made
+        self.hero_mode = False  # the app is moving the hero (move_hero / approach), not a [[map move]] tag
+        self.unlimited = False  # a hero out of combat has no distance limit
 
     # --- notes -------------------------------------------------------------------
-    def chip(self, text: str, tell: str = "") -> None:
-        self.notes.append({"text": text, "ok": True, **({"tell": tell} if tell else {})})
+    def chip(self, text: str, tell: str = "", **extra) -> None:
+        self.notes.append({"text": text, "ok": True, **({"tell": tell} if tell else {}), **extra})
 
     def refuse(self, verb: str, body: str, reason: str) -> None:
-        tag = f"[[map {verb} {body}]]".replace(" ]]", "]]")
         short = reason if len(reason) <= 90 else reason[:87] + "..."
+        if self.hero_mode:
+            self.notes.append({"text": f"Move refused: {short}", "ok": False,
+                               "tell": f"The app did not move {self.hero_name or 'the hero'}: {reason} "
+                                       "Don't narrate the move as having happened."})
+            return
+        tag = f"[[map {verb} {body}]]".replace(" ]]", "]]")
         self.notes.append({"text": f"Map refused: {short}", "ok": False,
                            "tell": f"The app refused {tag}: {reason} Nothing changed; don't narrate it as having happened."})
 
@@ -449,6 +459,8 @@ class _Run:
         return _speed(c.get("monster")) if c else DEFAULT_SPEED
 
     def move(self, body: str) -> None:
+        self.last_feet = 0
+        body = _ARROW.sub(" to ", body)  # "Goblin 2 -> Rowan" and "Goblin 2 → Rowan" say "to"
         m = _XY.search(body)
         if m:
             ref, dest = re.sub(r"\s+(?:to|at|toward|towards)$", "", _clean_name(body[:m.start()]), flags=re.IGNORECASE), None
@@ -459,7 +471,7 @@ class _Run:
                 return self.refuse("move", body, "say who and where to, e.g. [[map move Goblin 2 to 4,3]] or [[map move Goblin 2 to Rowan]].")
             ref, dest, goal_xy = _clean_name(parts[0]), _clean_name(parts[1]), None
         tok = self.token(ref)
-        if ref.lower() == self.hero_name.lower() or (tok or {}).get("kind") == "hero":
+        if not self.hero_mode and (ref.lower() == self.hero_name.lower() or (tok or {}).get("kind") == "hero"):
             return self.refuse("move", body, f"{self.hero_name or 'the hero'} moves only when the player says so; "
                                "never move the hero with a map tag, and don't narrate the hero moving unless the player said so.")
         if tok is None:
@@ -467,8 +479,10 @@ class _Run:
         if tok.get("down"):
             return self.refuse("move", body, f"{tok['name']} is down and can't move.")
         size = tok["size"]
-        speed = self.speed_of(tok)
+        speed = self.hero_speed if self.hero_mode else self.speed_of(tok)
         left = speed - self.moved.get(tok["id"], 0)
+        if self.unlimited and speed >= maps.FEET:
+            left = 10_000
         if speed < maps.FEET:
             return self.refuse("move", body, f"{tok['name']} has no walking speed, so it can't move along the ground.")
         if left < maps.FEET:
@@ -518,7 +532,17 @@ class _Run:
             tok.update(x=before["x"], y=before["y"])
             return self.refuse("move", body, f"{tok['name']} can't end there.")
         self.moved[tok["id"]] = self.moved.get(tok["id"], 0) + feet
-        if partial:
+        self.last_feet = feet
+        if self.hero_mode:
+            where = f"{tok['x']},{tok['y']}"
+            if partial:
+                self.chip(f"{tok['name']} moved {feet} ft to {where} (stopped short)",
+                          f"The app moved {tok['name']} {feet} ft and {tok['name']} stopped at {where}: only {left} ft of movement "
+                          f"was left (speed {speed} ft), so {tok['name']} did not reach {what}. Narrate falling short and ending there.")
+            else:
+                self.chip(f"{tok['name']} moved {feet} ft to {where}",
+                          f"{tok['name']} moved {feet} ft to {where} ({what}); the app made the move. Narrate it.")
+        elif partial:
             self.chip(f"{tok['name']} moved {feet} ft (stopped short)",
                       f"{tok['name']} moved {feet} ft and stopped at {tok['x']},{tok['y']}: its speed is {speed} ft, so it did not "
                       f"reach {what}. Narrate it falling short and ending there.")
@@ -608,11 +632,48 @@ def _apply_state_and_layout(run: _Run, tags: list[tuple[str, str]]) -> None:
             run.refuse(verb, body, "unknown map tag (use new, area, door/exit, feature, open/close/lock, place, move or remove).")
 
 
+def move_hero(layout: dict | None, ctx: dict, dest: str, speed: int, dash: bool = False,
+              limit: bool = True) -> tuple[dict | None, list[dict], int]:
+    """The app moves the hero toward `dest` (a token, exit, feature, area or "x,y") along the shortest path, at
+    most `speed` ft (doubled by Dash) less what the hero already walked this turn (`ctx["moved"]`); `limit` False
+    (out of combat) lifts the distance limit. Returns (the new layout or None, notes, feet walked)."""
+    run = _Run(layout, ctx)
+    hero = maps.hero(run.layout, run.hero_name)
+    if hero is None:
+        return None, [], 0
+    run.hero_mode, run.hero_speed, run.unlimited = True, speed * (2 if dash else 1), not limit
+    run.move(f"{hero['name']} to {dest}")
+    return (run.layout if run.last_feet else None), run.notes, run.last_feet
+
+
+def approach(layout: dict | None, ctx: dict, mover: str, target: str, hero_speed: int | None = None,
+             limit: bool = True) -> tuple[dict, list[dict], int | None, int]:
+    """Try to walk `mover` (a token id) next to `target` (a token name). Returns (the layout it would have,
+    notes, the feet between them afterwards or None, the feet walked); the caller keeps it only if that is
+    enough. `ctx["moved"]` is what the mover already walked. `hero_speed` is given when the mover is the hero
+    (`limit` False then lifts the distance limit, out of combat)."""
+    run = _Run(layout, ctx)
+    tok, goal = maps.token(run.layout, mover), maps.token(run.layout, target)
+    if tok is None or goal is None:
+        return run.layout, [], None, 0
+    if hero_speed is not None:
+        run.hero_mode, run.hero_speed, run.unlimited = True, hero_speed, not limit
+    run.move(f"{tok['name']} to {goal['name']}")
+    return run.layout, run.notes, maps.distance_ft(maps.token(run.layout, mover), goal), run.last_feet
+
+
 def apply(layout: dict | None, text: str, ctx: dict | None = None) -> tuple[dict | None, list[dict]]:
-    """Apply every `[[map ...]]` tag in `text` and bring tracked creatures onto the map.
+    """Apply every `[[map ...]]` tag in `text` and bring tracked creatures onto the map (see apply_moves)."""
+    new, notes, _ = apply_moves(layout, text, ctx)
+    return new, notes
+
+
+def apply_moves(layout: dict | None, text: str, ctx: dict | None = None) -> tuple[dict | None, list[dict], dict[str, int]]:
+    """`apply`, and also the feet each token walked (token id -> feet), so a creature that used its speed on a
+    [[map move]] has none left to close the distance for an attack in the same reply.
 
     `ctx`: {"hero": hero name, "combat": tracker state or None, "present": the scene's present list,
-    "location": the scene's location}. Returns (the new layout, or None if nothing changed, notes); a note is
+    "location": the scene's location}. Returns (the new layout, or None if nothing changed, notes, moved); a note is
     {"text": chip text, "ok": bool, "tell": what to tell the DM next turn (optional)}.
     """
     before = maps.load(layout)
@@ -630,4 +691,4 @@ def apply(layout: dict | None, text: str, ctx: dict | None = None) -> tuple[dict
     for verb, body in tags:
         if verb in MOVE_VERBS:
             run.move(body)
-    return (None if run.layout == before else run.layout), run.notes
+    return (None if run.layout == before else run.layout), run.notes, run.moved
