@@ -94,10 +94,10 @@ def index_path() -> Path:
 
 
 @contextmanager
-def _connect() -> Iterator[sqlite3.Connection]:
+def _connect(timeout: float = 30) -> Iterator[sqlite3.Connection]:
     path = index_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=30)
+    conn = sqlite3.connect(path, timeout=timeout)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
@@ -185,6 +185,7 @@ TEMP_EXTS = (".crdownload", ".part", ".partial", ".tmp", ".download", ".opdownlo
 UNREADABLE_PATH = "Path too long or unreadable."
 STRAY_KIND = "other"
 STRAY_REASON = "Not in the campaigns, settings or guidebooks folder, so it isn't read. Move it into one of them."
+JUNK_DIRS = {"$recycle.bin", "system volume information", "recycler", "lost+found", "__macosx"}
 _WIN_HIDDEN_SYSTEM = 0x2 | 0x4   # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
 _LONG_PREFIX = "\\\\?\\"
 
@@ -206,6 +207,12 @@ def _is_junk(name: str) -> bool:
             or low.endswith(TEMP_EXTS) or low.endswith("~"))
 
 
+def _is_junk_dir(entry) -> bool:
+    """Recycle bin, volume metadata and other hidden or system folders: never book folders."""
+    low = entry.name.lower()
+    return low in JUNK_DIRS or entry.name.startswith("$") or _hidden_attr(Path(entry.path))
+
+
 def _hidden_attr(path: Path) -> bool:
     try:
         return bool(getattr(os.stat(path), "st_file_attributes", 0) & _WIN_HIDDEN_SYSTEM)
@@ -224,6 +231,23 @@ def scan_files(root: Path) -> list[tuple[str, str, Path]]:
     return [(rel, kind, p) for rel, kind, p, _err in _scan(root)]
 
 
+def _kind_folders(root_l: Path) -> list[tuple[str, str]]:
+    """(folder name as it is on disk, kind) for each of the three folders, matched case-insensitively
+    (on Windows `Campaigns` is the same folder as `campaigns`)."""
+    out: list[tuple[str, str]] = []
+    try:
+        with os.scandir(root_l) as it:
+            for e in sorted(it, key=lambda e: e.name):
+                try:
+                    if e.name.lower() in KIND_BY_FOLDER and e.is_dir():
+                        out.append((e.name, KIND_BY_FOLDER[e.name.lower()]))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return out
+
+
 def _scan(root: Path) -> list[tuple[str, str, Path, str | None]]:
     """Like scan_files, plus a reason for entries that couldn't be looked at (or None)."""
     found: list[tuple[str, str, Path, str | None]] = []
@@ -232,12 +256,7 @@ def _scan(root: Path) -> list[tuple[str, str, Path, str | None]]:
         real_root = Path(os.path.realpath(root))
     except OSError:
         return found
-    for folder, kind in KIND_BY_FOLDER.items():
-        try:
-            if not (root_l / folder).is_dir():
-                continue
-        except OSError:
-            continue
+    for folder, kind in _kind_folders(root_l):
 
         def on_error(err: OSError, _kind=kind) -> None:
             fn = getattr(err, "filename", None)
@@ -303,7 +322,8 @@ def _scan_strays(root_l: Path, real_root: Path, found: list) -> None:
     try:
         with os.scandir(root_l) as it:
             folders += sorted((Path(e.path) for e in it
-                               if e.is_dir() and not _is_junk(e.name) and e.name not in KIND_BY_FOLDER),
+                               if e.is_dir() and not _is_junk(e.name) and not _is_junk_dir(e)
+                               and e.name.lower() not in KIND_BY_FOLDER),
                               key=lambda p: p.name)
     except OSError:
         pass
@@ -321,14 +341,13 @@ def folder_counts(root: Path | str | None = None) -> dict[str, int]:
         return {}
     root = Path(root_s)
     counts = {}
+    present = {name.lower() for name, _k in _kind_folders(_long(root))}
     for f in KIND_BY_FOLDER:
-        try:
-            counts[f] = 0 if (root / f).is_dir() else -1
-        except OSError:
-            counts[f] = -1
+        counts[f] = 0 if f in present else -1
     for rel, _kind, _p, _err in _scan(root):
-        if counts.get(rel.split("/")[0], -1) >= 0:
-            counts[rel.split("/")[0]] += 1
+        top = rel.split("/")[0].lower()
+        if counts.get(top, -1) >= 0:
+            counts[top] += 1
     return counts
 
 
@@ -581,6 +600,17 @@ def _sync_books(conn: sqlite3.Connection, root: Path) -> list[sqlite3.Row]:
     return conn.execute("SELECT * FROM books ORDER BY rel_path").fetchall()
 
 
+def _scan_reasons(root: Path) -> dict[str, str]:
+    """Why each file that can't be indexed at all (stray, archive, unreachable) is unreadable, by relative path."""
+    out: dict[str, str] = {}
+    for rel, kind, path, err in _scan(root):
+        if err is None and path.suffix.lower() != ".pdf":
+            err = _reason_for_non_pdf(path)
+        if err:
+            out[rel] = err
+    return out
+
+
 def _mark_unreadable(conn: sqlite3.Connection, book_id: int, reason: str, pages: int = 0) -> None:
     _drop_content(conn, book_id)
     conn.execute("UPDATE books SET status='unreadable', reason=?, pages=?, pages_done=0, updated_at=? WHERE id=?",
@@ -655,10 +685,26 @@ def _safe_page_text(doc, index: int) -> str:
         return ""
 
 
-def _blank_share(doc, pages: int) -> float:
-    """Share of pages with no usable text layer (a quick pass: no OCR)."""
-    blank = sum(1 for i in range(pages) if len(_clean(_safe_page_text(doc, i))) < BLANK_PAGE_CHARS)
-    return blank / max(pages, 1)
+BLANK_SAMPLE_PAGES = 60      # pages looked at to decide whether a book is scanned
+
+
+class _StopIndexing(Exception):
+    """The run was asked to stop while a book was being looked at."""
+
+
+def _blank_share(doc, pages: int, stop: Callable[[], bool] | None = None) -> float:
+    """Share of pages with no usable text layer (a quick pass: no OCR) among up to BLANK_SAMPLE_PAGES
+    evenly spaced pages, so the answer is the same on every run. Checks `stop` between pages."""
+    picks = range(pages) if pages <= BLANK_SAMPLE_PAGES else sorted(
+        {i * pages // BLANK_SAMPLE_PAGES for i in range(BLANK_SAMPLE_PAGES)})
+    blank = looked = 0
+    for i in picks:
+        if stop and stop():
+            raise _StopIndexing
+        looked += 1
+        if len(_clean(_safe_page_text(doc, i))) < BLANK_PAGE_CHARS:
+            blank += 1
+    return blank / max(looked, 1)
 
 
 def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
@@ -667,6 +713,9 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
     'unreadable', or 'stopped' when `stop` fired between page batches)."""
     book_id = book["id"]
     path = _long(root / book["rel_path"])
+    if book["kind"] == STRAY_KIND:        # a file outside the three folders is never read
+        _mark_unreadable(conn, book_id, STRAY_REASON)
+        return "unreadable"
     if path.suffix.lower() != ".pdf":
         _mark_unreadable(conn, book_id, _reason_for_non_pdf(path))
         return "unreadable"
@@ -693,7 +742,7 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
 
         def use_ocr_now() -> bool:
             if not ocr_wanted:
-                ocr_wanted.append(ocr_available() and _blank_share(doc, pages) >= OCR_BOOK_RATIO)
+                ocr_wanted.append(ocr_available() and _blank_share(doc, pages, stop) >= OCR_BOOK_RATIO)
             return ocr_wanted[0]
         ocr_failed = 0
         while done < pages:
@@ -727,8 +776,12 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
                 break    # nothing but blank pages so far: scanned, no point reading on
         if pages and blank / max(done, 1) >= SCANNED_RATIO:
             if not use_ocr_now():
-                why = ("Scanned pages with no text layer, and OCR isn't installed. "
-                       "Install rapidocr-onnxruntime or run it through OCR, then re-index.")
+                if ocr_available():
+                    why = (f"The first {done} pages have no text layer, but the book isn't mostly scanned, so OCR "
+                           "wasn't used. Run it through OCR, then re-index.")
+                else:
+                    why = ("Scanned pages with no text layer, and OCR isn't installed. "
+                           "Install rapidocr-onnxruntime or run it through OCR, then re-index.")
             elif ocr_failed and ocr_done == 0:
                 why = (f"Scanned, and OCR failed on {ocr_failed} page{'s' if ocr_failed != 1 else ''} "
                        "(the OCR engine is unavailable or broke). Check rapidocr-onnxruntime, then re-index.")
@@ -740,6 +793,8 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
         return "indexed"
     except sqlite3.Error:
         raise
+    except _StopIndexing:
+        return "stopped"
     except Exception as e:  # anything odd inside a book is that book's problem, not the run's
         _mark_unreadable(conn, book_id, f"Couldn't read this PDF ({e.__class__.__name__}).")
         return "unreadable"
@@ -773,6 +828,9 @@ def index_library(root: Path | str | None = None, *, reindex: bool = False, only
     root = Path(root_s)
     if not root.is_dir():
         raise ValueError("The library folder doesn't exist.")
+    global _ocr_failed
+    with _ocr_lock:
+        _ocr_failed = ""          # a new run tries the OCR engine again
     stopper = lambda: _stop.is_set() or bool(stop and stop())  # noqa: E731
     counts = {"indexed": 0, "unreadable": 0, "skipped": 0, "stopped": 0}
     with _connect() as conn:
@@ -780,9 +838,14 @@ def index_library(root: Path | str | None = None, *, reindex: bool = False, only
         books = _sync_books(conn, root)
         _progress["phase"] = "reading"
         if reindex:
+            fixed = _scan_reasons(root)
             for b in books:
                 if only is None or b["rel_path"] == only:
                     _drop_content(conn, b["id"])
+                    if b["rel_path"] in fixed:        # not readable by nature: keep the scan's reason
+                        conn.execute("UPDATE books SET status='unreadable', reason=?, pages=0, pages_done=0 "
+                                     "WHERE id=?", (fixed[b["rel_path"]], b["id"]))
+                        continue
                     conn.execute("UPDATE books SET status='pending', reason=NULL, pages=0, pages_done=0, "
                                  "blank_pages=0, ocr_pages=0, chapter_count=0, has_outline=0, options_done=0, "
                                  "level_min=NULL, level_max=NULL WHERE id=?", (b["id"],))

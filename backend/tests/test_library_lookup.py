@@ -66,7 +66,8 @@ def test_library_lookup_outline_is_titles_and_pages_without_text(lib):
     out = lk.chapter_outline(BOOK)
     assert [(c["chapter"], c["start_page"], c["end_page"]) for c in out] == [(1, 1, 3), (2, 4, 7), (3, 8, 9)]
     assert out[1]["title"].startswith("Chapter Two")
-    assert all(set(c) == {"chapter", "title", "start_page", "end_page"} for c in out)
+    assert all(set(c) == {"chapter", "title", "start_page", "end_page", "matter"} for c in out)
+    assert [c["matter"] for c in out] == [None, None, None]
     assert lk.chapter_outline("campaigns/missing.pdf") == []
 
 
