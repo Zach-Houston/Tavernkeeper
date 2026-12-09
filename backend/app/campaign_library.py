@@ -50,6 +50,12 @@ def _save(campaign_id: int, record: dict, through_message_id: int) -> None:
     db.add_snapshot("adventures", campaign_id, through_message_id, json.dumps(record))
 
 
+def following(adv: dict | None) -> bool:
+    """True while a library adventure is in play. A record with no book is "the road" (see adventure_chain):
+    the chain's history is kept, but no adventure is followed."""
+    return bool(adv and adv.get("book"))
+
+
 # --- what the DM reads --------------------------------------------------------------------------------
 
 STABLE_RULES = """\
@@ -66,7 +72,7 @@ campaign notes and the notebook."""
 
 def stable_section(campaign: dict) -> tuple[str, str] | None:
     adv = campaign.get("adventure")
-    if not adv:
+    if not following(adv):
         return None
     # The book's title is book text: it goes into the stable prompt only while library lookup is allowed.
     heading = f'## Library adventure: "{adv.get("title", "")}"' if lk.library_allowed() else "## Library adventure"
@@ -145,14 +151,15 @@ def _chapter_levels(info: dict, chapter: int) -> tuple:
 def turn_block(campaign: dict, history: list[dict], settings: dict | None = None) -> dict | None:
     """The per-turn library block: the adventure's passages (if any) plus setting-book lore for the places in
     play (`setting_lore`, a "lore" key of titles and pages; works for campaigns with no adventure too)."""
-    return setting_lore.add_to(_adventure_block(campaign, history, settings), campaign, history, settings)
+    block = chain.extend_block(_adventure_block(campaign, history, settings), campaign, history, settings)
+    return setting_lore.add_to(block, campaign, history, settings)
 
 
 def _adventure_block(campaign: dict, history: list[dict], settings: dict | None = None) -> dict | None:
     """The adventure block for this turn: {"text", "used": [{chapter, title, page}], "state"} or None when the
     campaign follows no adventure. state: 'ok', 'off' (library lookup is not allowed) or 'missing' (book gone)."""
     adv = campaign.get("adventure")
-    if not adv:
+    if not following(adv):
         return None
     head = f'## Library adventure: "{adv["title"]}" (current for this turn)\n'
     allowed = lk.library_allowed(settings)
@@ -186,6 +193,7 @@ def _turn_block(campaign: dict, history: list[dict], adv: dict, head: str, setti
                                     max_tokens=TURN_TOKENS, settings=settings)
     lines = [head + f'Now in [{cur["chapter"]}] "{cur["title"]}" (chapter {content.index(cur) + 1} of {len(content)})'
              + (f" ({lv})" if lv else ""),
+             chain.level_note(info, cur["chapter"], chain.hero_level(campaign)),
              "Chapters (write the number in brackets in [[chapter N]]; it can differ from the number in a chapter's "
              "own title): " + _outline_line(outline) + ". Move on with [[chapter N]] when the story gets there."]
     start = int(adv.get("start_chapter") or 0)
@@ -206,7 +214,7 @@ def _turn_block(campaign: dict, history: list[dict], adv: dict, head: str, setti
 def record_used(campaign: dict, block: dict | None, through_message_id: int) -> None:
     """Remember which sections the DM was given for this turn (titles and pages only), for the Campaign tab."""
     adv = campaign.get("adventure")
-    if not adv or block is None or (adv.get("used") == block["used"] and adv.get("state") == block["state"]
+    if not following(adv) or block is None or (adv.get("used") == block["used"] and adv.get("state") == block["state"]
                                     and not adv.get("note")):
         return
     # the invalid-chapter note was shown for a turn already: it is cleared once this turn is built
@@ -222,7 +230,7 @@ def apply_chapter_tags(campaign_id: int, text: str, message_id: int) -> list[dic
     tags = [" ".join(m.group(1).split()) for m in CHAPTER_TAG_RE.finditer(text or "")]
     campaign = db.get_campaign(campaign_id)
     adv = campaign.get("adventure") if campaign else None
-    if not tags or not adv:
+    if not tags or not following(adv):
         return []
     outline = lk.chapter_outline(adv["book"])
     notes: list[dict] = []
@@ -379,8 +387,8 @@ def adventure_status(campaign_id: int) -> dict:
         raise HTTPException(404, "Campaign not found")
     adv = campaign.get("adventure")
     lore = (turn_block(campaign, db.list_messages(campaign_id)) or {}).get("lore") or []
-    if not adv:
-        return {"active": False, **({"lore": lore} if lore else {})}
+    if not following(adv):
+        return {"active": False, **chain.status_extra(adv), **({"lore": lore} if lore else {})}
     outline = lk.chapter_outline(adv["book"])
     info = lk.level_info(adv["book"]) or {}
     lo, hi = _chapter_levels(info, adv["chapter"])
@@ -389,4 +397,8 @@ def adventure_status(campaign_id: int) -> dict:
             "chapters": len(_content(outline)), "available": bool(outline),
             "level_min": lo, "level_max": hi,
             "used": adv.get("used") or [], "note": adv.get("note") or "", "lookup_allowed": bool(allowed),
-            "reason": allowed.reason, "finished_adventures": adv.get("finished_adventures") or [], "lore": lore}
+            "reason": allowed.reason, "finished_adventures": adv.get("finished_adventures") or [], "lore": lore,
+            **chain.status_extra(adv)}
+
+
+from . import adventure_chain as chain  # noqa: E402  (circular by design: the chain calls back into this module)

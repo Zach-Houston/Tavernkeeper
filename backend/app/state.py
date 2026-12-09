@@ -44,8 +44,12 @@ def parse_tags(text: str) -> list[tuple[str, str]]:
 CHAPTER_TAG_RE = re.compile(r"\[\[\s*chapter\b\s*(.*?)\]\]", re.IGNORECASE | re.DOTALL)
 
 
+# [[adventure end]] marks the library adventure finished (see adventure_chain.py)
+ADVENTURE_END_TAG_RE = re.compile(r"\[\[\s*adventure\s+end\s*\]\]", re.IGNORECASE)
+
+
 def strip_tags(text: str) -> str:
-    return CHAPTER_TAG_RE.sub("", maptags.TAG_RE.sub("", STATE_TAG_RE.sub("", text)))
+    return ADVENTURE_END_TAG_RE.sub("", CHAPTER_TAG_RE.sub("", maptags.TAG_RE.sub("", STATE_TAG_RE.sub("", text))))
 
 
 # --- inventory helpers -----------------------------------------------------------

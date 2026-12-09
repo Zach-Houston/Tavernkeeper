@@ -9,7 +9,7 @@ import logging
 import random
 from typing import AsyncIterator, Awaitable
 
-from . import agency, campaign_library, combat, db, declared, dicefix, distances, embed, guidebook, levelup, maps, maptags, ollama, prompts, referee, rolls, rules, scene, state
+from . import adventure_chain, agency, campaign_library, combat, db, declared, dicefix, distances, embed, guidebook, levelup, maps, maptags, ollama, prompts, referee, rolls, rules, scene, state
 from .character import Character
 
 log = logging.getLogger(__name__)
@@ -620,6 +620,11 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
                 dm_msg = db.get_message(dm_msg["id"])
         except Exception:  # a bad [[chapter]] tag must never cost the reply its map tags or break the turn
             log.exception("Applying [[chapter]] tags failed")
+        try:
+            if adventure_chain.after_reply(campaign_id, text, dm_msg["id"]):
+                dm_msg = db.get_message(dm_msg["id"])
+        except Exception:  # a bad [[adventure end]] must never break the turn
+            log.exception("Applying [[adventure end]] failed")
         layout = None
         if fight is not None or maptags.has_tags(text):
             layout = _apply_map_tags(campaign_id, text, dm_msg["id"])
