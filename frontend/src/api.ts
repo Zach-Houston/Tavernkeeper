@@ -2,6 +2,7 @@ import type {
   CreationData,
   Campaign,
   CampaignSummary,
+  Layout,
   Character,
   ContextReport,
   GenerateEvent,
@@ -47,7 +48,7 @@ export const api = {
   updateCampaign: (
     id: number,
     patch: Partial<
-      Omit<Campaign, "id" | "character" | "chronicle_through" | "notebook_through" | "codex_through" | "audit" | "audit_through" | "atlas_through" | "combat">
+      Omit<Campaign, "id" | "character" | "chronicle_through" | "notebook_through" | "codex_through" | "audit" | "audit_through" | "atlas_through" | "combat" | "layout">
     > & {
       character?: Character;
     },
@@ -59,6 +60,8 @@ export const api = {
   deleteCampaign: (id: number) => request<void>(`/campaigns/${id}`, { method: "DELETE" }),
   messages: (id: number) => request<Message[]>(`/campaigns/${id}/messages`),
   context: (id: number) => request<ContextReport>(`/campaigns/${id}/context`),
+  revision: (id: number) => request<{ revision: string }>(`/campaigns/${id}/revision`),
+  map: (id: number) => request<Layout>(`/campaigns/${id}/map`),
   settled: (id: number) => request<Campaign>(`/campaigns/${id}/settled`),
   creationData: () => request<CreationData>("/srd/creation"),
   buildCharacter: (choices: unknown) =>

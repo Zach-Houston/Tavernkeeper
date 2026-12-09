@@ -137,6 +137,51 @@ export default function App() {
       return out;
     });
 
+  // A change made outside the app (a script through the API, another tab, a hand edit of the database) is
+  // noticed by polling a cheap change stamp every few seconds while the tab is visible, and on window focus.
+  // The campaign is refetched only when the stamp moved, and not while a DM turn or a sheet write is in
+  // flight (that would show a copy older than what the app is about to save); the next poll catches up.
+  const lastRev = useRef<{ id: number; rev: string } | null>(null);
+  const idle = useRef(true);
+  idle.current = !turnBusy && sheetPending === 0;
+  const currentId = current?.id;
+  useEffect(() => {
+    lastRev.current = null;
+    if (currentId == null) return;
+    let stopped = false;
+    let checking = false;
+    const check = async () => {
+      if (stopped || checking || document.visibilityState === "hidden") return;
+      checking = true;
+      try {
+        const { revision } = await api.revision(currentId);
+        const seen = lastRev.current;
+        // The first stamp after opening a campaign also refetches: the copy on screen may predate it.
+        if ((!seen || seen.id !== currentId || seen.rev !== revision) && idle.current) {
+          const fresh = await api.campaign(currentId);
+          if (stopped || !idle.current) return; // a write started meanwhile: look again next time
+          lastRev.current = { id: currentId, rev: revision };
+          setCurrent((c) => (c?.id === fresh.id && JSON.stringify(c) !== JSON.stringify(fresh) ? fresh : c));
+          refreshList();
+        }
+      } catch {
+        /* backend busy or offline: try again at the next tick */
+      } finally {
+        checking = false;
+      }
+    };
+    void check();
+    const t = setInterval(check, 4000);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      stopped = true;
+      clearInterval(t);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [currentId, refreshList]);
+
   const ready = !!status?.ollama && !!status?.model_available;
 
   return (
