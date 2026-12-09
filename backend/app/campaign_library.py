@@ -59,12 +59,17 @@ def resolve(adv: dict | None) -> dict | None:
     out = dict(adv)
     for key, page_key, title_key in (("chapter", "chapter_page", "chapter_title"), ("start_chapter", "start_page", None)):
         num, page = adv.get(key), adv.get(page_key)
+        if page is None and out.get(page_key) is not None:      # already remapped along with the chapter
+            continue
         cur = next((c for c in outline if c["chapter"] == num), None)
         title = adv.get(title_key) if title_key else None
         if page is not None:
             if cur is not None and cur["start_page"] == page:
                 continue
             new = next((c for c in outline if c["start_page"] <= page <= c["end_page"]), None)
+            if new is None:      # a page no chapter covers: the nearest chapter at or below it (else the first)
+                new = max((c for c in outline if c["start_page"] <= page), key=lambda c: c["start_page"],
+                          default=outline[0])
         elif cur is not None and (title is None or cur["title"] == title):
             new = cur                                     # up to date: remember its page for next time
         else:
@@ -75,6 +80,14 @@ def resolve(adv: dict | None) -> dict | None:
         out[page_key] = new["start_page"] if page is None else page
         if title_key:
             out[title_key] = new["title"]
+            if page is None and num is not None and new["chapter"] != num:
+                # a record from before pages were kept: its start chapter moves with the chapter it was found by
+                # (the story began there, or the same number of chapters before it), kept inside the outline
+                start = adv.get("start_chapter")
+                if isinstance(start, int):
+                    nums = [c["chapter"] for c in outline]
+                    out["start_chapter"] = min(max(nums[0], start + new["chapter"] - num), nums[-1])                         if start != num else new["chapter"]
+                    out["start_page"] = next(c["start_page"] for c in outline if c["chapter"] == out["start_chapter"])
     return out
 
 

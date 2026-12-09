@@ -18,6 +18,7 @@ optional: without the package a scanned book is reported as unreadable, as befor
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import sqlite3
@@ -28,6 +29,8 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from . import db
+
+log = logging.getLogger(__name__)
 
 KIND_BY_FOLDER = {"campaigns": "adventure", "settings": "setting", "guidebooks": "guidebook"}
 BATCH_PAGES = 20
@@ -374,12 +377,21 @@ _SINGLE_PATTERNS = [
 def find_levels(text: str, strict: bool = False) -> tuple[int, int] | None:
     """The first level (or level range) a text says its characters should be, or None. `strict` (for a
     whole chapter, where a stray "Level 5" line is more likely a table) leaves out the bare "Level N" line."""
+    if strict:      # a whole chapter: the statement nearest its start wins (a sidebar further down is not its range)
+        best = None
+        for pats, ranged in ((_RANGE_PATTERNS, True), (_SINGLE_PATTERNS[:-1], False)):
+            for pat in pats:
+                for m in pat.finditer(text):
+                    lo, hi = (int(m.group(1)), int(m.group(2))) if ranged else (int(m.group(1)),) * 2
+                    if 1 <= lo <= hi <= 20 and (best is None or m.start() < best[0]):
+                        best = (m.start(), lo, hi)
+        return (best[1], best[2]) if best else None
     for pat in _RANGE_PATTERNS:
         for m in pat.finditer(text):
             lo, hi = int(m.group(1)), int(m.group(2))
             if 1 <= lo <= hi <= 20:
                 return lo, hi
-    for pat in (_SINGLE_PATTERNS[:-1] if strict else _SINGLE_PATTERNS):
+    for pat in _SINGLE_PATTERNS:
         for m in pat.finditer(text):
             lv = int(m.group(1))
             if 1 <= lv <= 20:
@@ -390,8 +402,8 @@ def find_levels(text: str, strict: bool = False) -> tuple[int, int] | None:
 _WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
           "seventeen eighteen nineteen twenty").split()
 _NUM = (r"(?:\d{1,3}|[IVXLC]{1,6}|(?i:" + "|".join(_WORDS) + r"))")
-_HEADING = re.compile(r"^\W{0,3}(?i:(chapter|part|episode|act|appendix))\s+(" + _NUM
-                      + r"|(?i:[a-z]))\b\s*[:.\-–—]?\s*([^\n]{0,70})$")
+_HEADING = re.compile(r"^\W{0,3}(?:(?i:(chapter|part|episode|act))\s+(" + _NUM + r")|(?i:(appendix))\s+(" + _NUM
+                      + r"|[A-Z]))\b\s*[:.\-–—]?\s*([^\n]{0,70})$")
 HEAD_LINES = 5                  # how far down a page a chapter heading may sit (a running header comes first)
 MIN_CHAPTER_PAGES = 2
 
@@ -419,17 +431,18 @@ def _heading_at(lines: list[str], i: int):
     m = _HEADING.match(lines[i].strip())
     if not m:
         return None
-    rest = m.group(3).strip()
+    rest = m.group(5).strip()
     if rest.endswith(".") and len(rest.split()) > 6:
         return None                                  # a sentence that happens to start with "Part 2 ..."
     if not rest and i + 1 < len(lines):              # "CHAPTER THREE" with the title on the next line
         nxt = lines[i + 1].strip()
         if nxt and len(nxt) <= 60 and not nxt.endswith(".") and not _HEADING.match(nxt):
             rest = nxt
-    kw = m.group(1).lower()
-    token = m.group(2).capitalize() if m.group(2).lower() in _WORDS else m.group(2)
+    kw = (m.group(1) or m.group(3)).lower()
+    raw = m.group(2) or m.group(4)
+    token = raw.capitalize() if raw.lower() in _WORDS else raw
     title = f"{kw.capitalize()} {token}" + (f": {rest}" if rest else "")
-    return kw, _num_value(m.group(2)), title
+    return kw, _num_value(raw), title
 
 
 def detect_headings(first_lines: list[tuple[int, str]]) -> list[tuple[str, int]]:
@@ -596,6 +609,7 @@ PLAUSIBLE_COUNT = (3, 40)
 PLAUSIBLE_MEDIAN = 3          # pages
 _KEYWORD_TITLE = re.compile(r"^\W{0,3}(?i:(?:chapter|part|episode|act|session|book|adventure|scene)\s+"
                             r"(?:\d{1,3}|[IVXLC]{1,6}|(?i:" + "|".join(_WORDS) + r"))\b)")
+_PART_TITLE = re.compile(r"^\W{0,3}(?i:(?:part|book|act)\s+(?:\d{1,3}|[IVXLC]{1,6}|(?i:" + "|".join(_WORDS) + r"))\b)")
 _NUMBERED_TITLE = re.compile(r"^\d{1,2}[.:)]?\s+[A-Za-z]")
 _NUMERIC_TITLE = re.compile(r"^(?:(?i:p|pg|page|pp)\.?\s*)?[\dIVXLC]{1,5}$")
 
@@ -643,9 +657,9 @@ def _unwrap(nodes: list[dict], pages: int, depth: int = 0) -> list[dict]:
     if depth >= 3 or not nodes:
         return nodes
     for i, n in enumerate(nodes):
-        others = sum(_span(m) for m in nodes if m is not n)
-        body = max(pages - others, 1)
-        if n["children"] and _span(n) >= WRAPPER_SHARE * body:
+        # a wrapper covers most of the WHOLE book, so its siblings are only front and back matter. Parts that
+        # share the book between them (Part One, Part Two, ...) are not wrappers: their children are the chapters.
+        if n["children"] and _span(n) >= WRAPPER_SHARE * pages:
             return nodes[:i] + _unwrap(n["children"], pages, depth + 1) + nodes[i + 1:]
     return nodes
 
@@ -688,6 +702,10 @@ def _rejected(chap: list[tuple[str, int]], pages: int) -> bool:
     return n >= 8 and sum(1 for s in _spans(chap, pages) if s <= 1) >= 0.6 * n
 
 
+def _all_parts(chap: list[tuple[str, int]]) -> bool:
+    return len(chap) >= 2 and all(_PART_TITLE.match(t) for t, _ in chap)
+
+
 def _named_score(chap: list[tuple[str, int]]) -> int:
     """How many entries look like chapters by their titles ('Chapter 3', 'Part II', '4. The Mill'); 0 when too few."""
     n = len(chap)
@@ -716,6 +734,9 @@ def choose_outline_chapters(entries: list[tuple[int, str, int]], pages: int) -> 
         if c and c not in cands:
             cands.append(c)
     ok = [c for c in cands if not _rejected(c, pages) and len(c) <= MAX_CHAPTERS]
+    # "Part One / Part Two / Part Three" above the chapters group them: they are not the chapters themselves
+    # while a deeper level with more entries exists (all the Parts' children are then the chapters)
+    ok = [c for c in ok if not (_all_parts(c) and any(len(d) > len(c) for d in ok))]
     named = [(_named_score(c), -i, c) for i, c in enumerate(ok) if _named_score(c)]
     if named:
         return max(named, key=lambda t: t[:2])[2], True
@@ -1051,12 +1072,25 @@ def _rebuild_from_pages(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
         doc = _open_pdf(_long(root / book["rel_path"]))
     except Unreadable:
         return
+    conn.execute("SAVEPOINT rebuild_book")
     try:
         _finish_book(conn, book, doc, book["pages"], options)
+        try:
+            conn.execute("RELEASE rebuild_book")      # (the book's own commit may have closed it already)
+        except sqlite3.OperationalError:
+            pass
     except sqlite3.Error:
         raise
-    except Exception:
-        pass
+    except Exception as e:
+        # the book keeps the chapters it had (the delete inside _finish_book is undone), the failure is logged
+        # without any book text, and the book is marked as tried so the next run doesn't repeat it
+        log.warning("Rebuilding chapters failed (%s)", e.__class__.__name__)
+        conn.execute("ROLLBACK TO rebuild_book")
+        conn.execute("RELEASE rebuild_book")
+        conn.execute("UPDATE books SET chapters_ver=?, reason=?, options_done=? WHERE id=?",
+                     (CHAPTERS_VERSION, f"Chapters couldn't be rebuilt ({e.__class__.__name__}); reindex this book to retry.",
+                      1 if options else book["options_done"], book["id"]))
+        conn.commit()
     finally:
         doc.close()
 

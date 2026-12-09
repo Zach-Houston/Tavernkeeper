@@ -331,3 +331,69 @@ def test_library_chapters_resolve_ignores_a_campaign_with_no_adventure_or_no_boo
     assert cl.resolve(None) is None
     gone = {"book": "campaigns/nope.pdf", "chapter": 4, "chapter_title": "X", "chapter_page": 9, "start_chapter": 1}
     assert cl.resolve(gone) == gone
+
+
+# --- review fixes ---------------------------------------------------------------------------------------
+
+def test_library_chapters_parts_that_share_the_book_are_not_a_wrapper_and_all_their_children_are_chapters(root):
+    pages = plain_pages(30)
+    rel = add(root, "parts.pdf", make_nested_pdf(pages, [
+        (0, "Part One", 0), (1, "The Mill", 0), (1, "The Fort", 5),
+        (0, "Part Two", 10), (1, "The Mine", 10), (1, "The Keep", 15),
+        (0, "Part Three", 20), (1, "The Pass", 20), (1, "The Tower", 25)]))
+    library.index_library(root)
+    assert titles(rel) == ["The Mill", "The Fort", "The Mine", "The Keep", "The Pass", "The Tower"]
+
+
+def test_library_chapters_a_failed_rebuild_keeps_the_chapters_and_is_not_retried(root, monkeypatch):
+    rel = add(root, "boom.pdf", make_nested_pdf(plain_pages(24), [
+        (0, "Chapter 1: A", 0), (0, "Chapter 2: B", 8), (0, "Chapter 3: C", 16)]))
+    library.index_library(root)
+    with library._connect() as conn:
+        conn.execute("UPDATE books SET chapters_ver=0")
+    before = chapters(rel)
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise RuntimeError("odd book")
+    monkeypatch.setattr(library, "_chapter_levels", boom)        # runs after the chapters were deleted
+    library.index_library(root)
+    assert calls and chapters(rel) == before                     # the delete was rolled back
+    b = book(rel)
+    assert b["status"] == "indexed" and b["chapters_ver"] == library.CHAPTERS_VERSION
+    assert "RuntimeError" in b["reason"] and "odd book" not in b["reason"]
+    n = len(calls)
+    library.index_library(root)
+    assert len(calls) == n                                       # not retried every run
+
+
+def test_library_chapters_the_level_nearest_the_chapter_start_wins_over_a_later_sidebar():
+    text = "x " * 400 + "Hearts of oak: characters of 4th level are ideal.\n" + "y " * 300 + "A sidebar for levels 9-11."
+    assert library.find_levels(text, strict=True) == (4, 4)
+    assert library.find_levels("A sidebar for levels 9-11. " + "z " * 50 + "characters of 4th level", strict=True) == (9, 11)
+
+
+def test_library_chapters_a_single_letter_part_is_not_a_heading_but_an_appendix_letter_is():
+    assert library._heading_at(["Part a of the plan is to wait"], 0) is None
+    assert library._heading_at(["Part B"], 0) is None
+    assert library._heading_at(["Appendix A: Monsters"], 0)[2] == "Appendix A: Monsters"
+    assert library._heading_at(["Part 2: The Fort"], 0)[2] == "Part 2: The Fort"
+
+
+def test_library_chapters_resolve_remaps_the_start_chapter_of_a_legacy_record_and_a_page_between_chapters(root):
+    pages = plain_pages(30)
+    rel = "campaigns/leg.pdf"
+    (root / "campaigns" / "leg.pdf").write_bytes(make_nested_pdf(pages, [
+        (0, "Chapter 1: A", 0), (0, "Chapter 2: B", 6), (0, "Chapter 3: C", 12), (0, "Chapter 4: D", 18)]))
+    library.index_library(root)
+    legacy = {"book": rel, "title": "Leg", "chapter": 1, "chapter_title": "Chapter 3: C", "start_chapter": 1,
+              "used": [], "finished_adventures": []}
+    fixed = cl.resolve(legacy)
+    assert (fixed["chapter"], fixed["start_chapter"]) == (3, 3)           # the story began where it is
+    later = {**legacy, "chapter": 2, "chapter_title": "Chapter 4: D", "start_chapter": 1}
+    assert cl.resolve(later)["start_chapter"] == 3                         # shifted by the same two chapters
+    off = {"book": rel, "title": "Leg", "chapter": 9, "chapter_title": "X", "chapter_page": 100,
+           "start_chapter": 9, "start_page": 100}
+    r = cl.resolve(off)
+    assert (r["chapter"], r["start_chapter"]) == (4, 4)                   # past the last page: the nearest chapter below
