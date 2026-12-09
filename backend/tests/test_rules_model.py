@@ -41,7 +41,7 @@ def test_scenario_registry_is_consistent():
     held = [s for s in SCENARIOS if scenario_set(s) == "heldout"]
     assert len(held) >= 15
     assert all(s.name.startswith("heldout.") for s in held)
-    assert len(SCENARIOS) - len(held) == 27 + 8  # 27 rules + 8 level-up scenarios
+    assert len(SCENARIOS) - len(held) == 27 + 8 + 12  # 27 rules + 8 level-up + 12 map scenarios
 
 
 # ---- offline checks of the level-up checkers: a correct DM passes whatever its wording, a wrong one fails ----
