@@ -1226,7 +1226,9 @@ def resolve(c: Character, choices: dict | None = None, rng: random.Random | None
     given = {k: v for k, v in choices.items() if k not in ("hp", "asi")}
     kept = [k for k, v in given.items() if isinstance(v, str) and v.strip().lower() == KEEP]
     for k in kept:
-        if not specs.get(k, {}).get("defer_open"):
+        if k not in specs:
+            raise LevelUpError(f"{LABELS.get(k, k)} isn't open for level {level}: it was already settled")
+        if not specs[k].get("defer_open"):
             raise LevelUpError(f"{LABELS.get(k, k)} is not an optional choice: it can't be kept as it is")
         del given[k]
     parsed = _validate(after, level, specs, given, set())

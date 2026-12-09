@@ -67,3 +67,14 @@ def test_revision_is_per_campaign(client):
     before = rev(client, b["id"])
     client.post(f"/api/campaigns/{a['id']}/roll", json={"expression": "1d6"})
     assert rev(client, b["id"]) == before
+
+
+def test_revision_reads_ids_not_content_and_still_sees_an_in_place_snapshot_edit(client):
+    from app import db
+    c = new_campaign(client)
+    cid = c["id"]
+    db.add_snapshot("notebooks", cid, 0, "one")
+    before = rev(client, cid)
+    assert rev(client, cid) == before
+    db.set_snapshot_text("notebooks", cid, "two")  # an edit in place (same length): still moves the stamp
+    assert rev(client, cid) != before

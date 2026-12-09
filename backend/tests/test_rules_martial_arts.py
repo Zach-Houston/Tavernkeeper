@@ -84,6 +84,14 @@ def test_rules_a_monk_with_a_longbow_gets_no_bonus_strike(table):
     assert line["data"]["changes"][0]["refused"] and "monk weapon" in line["data"]["summary"]
 
 
+def test_rules_an_attack_ruling_with_no_weapon_name_gets_no_bonus_strike():
+    # the referee normally defaults the weapon to "Unarmed strike"; odd input with none must not count as unarmed
+    changes, notes, mods = [], [], {}
+    declared._martial_arts(unarmed_monk(1), {"weapon": ""}, True, changes, notes, mods)
+    assert changes[0]["refused"] and "martial_arts" not in mods
+    assert not rules.is_monk_weapon(unarmed_monk(1), "") and rules.is_monk_weapon(unarmed_monk(1), "Unarmed strike")
+
+
 def test_rules_a_non_monk_is_refused(table):
     cid, replies, sent, mp = table
     set_hero(cid, fighter())

@@ -159,6 +159,8 @@ def is_unarmed_weapon(name: str) -> bool:
 
 def is_monk_weapon(c: Character, weapon: str) -> bool:
     """True when `weapon` (as the referee names it) is an unarmed strike or a monk weapon (not a spell attack)."""
+    if not weapon.strip():
+        return False  # no weapon named is no weapon to match (is_unarmed_weapon("") is true for the sheet's own use)
     if is_unarmed_weapon(weapon):
         return True
     key = weapon.strip().lower()

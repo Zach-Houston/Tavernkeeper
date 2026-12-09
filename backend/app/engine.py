@@ -234,7 +234,9 @@ def _has_grid(layout: dict | None) -> bool:
 
 
 def _hero_moved_this_turn(messages: list[dict]) -> int:
-    """Feet the app has already moved the hero since the player's latest message."""
+    """Feet the app has already moved the hero since the player's latest message. Known simplification: the
+    combat tracker has no round or turn counter (the DM narrates the order), so the budget is per player message,
+    not per round: a hero who sends two messages in one round gets a full speed each time."""
     return sum(int(m["data"].get("moved_ft") or 0) for m in _turn_since_player(messages) if m["role"] == "roll")
 
 
@@ -317,7 +319,7 @@ def check_hero_attack(campaign: dict, c: Character, request: rolls.RollRequest, 
         return _refusal(text, dist), "", moved
     if verdict["ranged"]:
         adv = request.mode in ("advantage", "both")
-        dis = verdict["disadvantage"]
+        dis = bool(verdict["disadvantage"]) or request.mode in ("disadvantage", "both")  # the referee's own stays
         request.mode = "both" if adv and dis else "advantage" if adv else "disadvantage" if dis else "normal"
     note = f"{foe_name} is {verdict['why']}" if verdict["ranged"] or moved else ""
     return None, note, moved

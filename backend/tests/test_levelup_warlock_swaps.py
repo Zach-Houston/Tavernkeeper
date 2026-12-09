@@ -178,6 +178,14 @@ def test_dm_granted_level_swaps_can_be_kept_as_they_are(lock4):
         levelup.resolve(c, {"asi": "keep"})
 
 
+def test_keeping_a_choice_that_is_no_longer_open_says_so(lock4):
+    c, _ = state.apply_tags("[[level up]]", lock4)
+    new, _ = levelup.resolve(c, {"swap": "keep"})
+    assert new.pending_levelup  # the invocation swap is still open
+    with pytest.raises(levelup.LevelUpError, match="isn't open"):
+        levelup.resolve(new, {"swap": "keep"})
+
+
 # --- the API -------------------------------------------------------------------------------------------
 
 def test_api_get_offers_the_swap_and_post_applies_or_refuses_it(client, fake_dm):
