@@ -25,7 +25,7 @@ def legal(plan: dict, asi: dict | list | str | None = None, hp: str = "average",
     """The first legal option for every choice of a plan (ASI: +2 to the first ability with room unless given)."""
     out: dict = {"hp": hp}
     for kind, spec in plan["choices"].items():
-        if kind in skip or kind in ("swap", "invocation_swap"):
+        if kind in skip or kind in ("swap", "invocation_swap", "cantrip_swap"):
             continue
         if kind == "asi":
             if asi == "spread":  # +1 to the two lowest scores, so a long climb never hits the cap

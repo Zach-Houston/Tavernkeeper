@@ -520,3 +520,75 @@ def test_map_rewind_undoes_the_apps_move_of_the_hero(table):
     move_msg = next(m for m in db.list_messages(cid) if m["data"].get("moved_ft"))
     engine.rewind(cid, move_msg["id"])
     assert where(cid) == (2, 5)
+
+
+# --- a reach weapon closes only to its reach -----------------------------------------------------
+
+def glaive_hero():
+    c = fighter(hp=60, max_hp=60)
+    c.attacks = [Attack(name="Glaive", to_hit=5, damage="1d10+3", damage_type="slashing", notes="heavy, reach, two-handed")]
+    return c
+
+
+def test_map_reach_weapon_at_fifteen_feet_moves_five_to_ten(game):
+    cid, _, _ = game
+    stage(cid, hall(("Goblin 1", 5, 5)), [("Goblin 1", "goblin")], char=glaive_hero())  # 15 ft
+    roll = hit(cid, weapon="Glaive")
+    assert roll["data"]["roll"] and ft(cid) == 10 and where(cid) == (3, 5)
+    assert "moved 5 ft within reach of Goblin 1" in sheet_texts(cid)[0]
+
+
+def test_map_reach_weapon_far_away_stops_at_ten_feet_not_adjacent(game):
+    cid, _, _ = game
+    stage(cid, hall(("Goblin 1", 9, 5)), [("Goblin 1", "goblin")], char=glaive_hero())  # 35 ft
+    roll = hit(cid, weapon="Glaive")
+    assert roll["data"]["roll"] and ft(cid) == 10
+
+
+def test_map_monster_with_reach_ten_stops_at_ten_feet(game):
+    cid, replies, _ = game
+    real = distances.monster_profile
+    PATCH["m"].setattr(distances, "monster_profile", lambda text, name="": {**real(text, name), "melee": 10})
+    stage(cid, hall(("Goblin 1", 8, 5)), [("Goblin 1", "goblin")])  # 30 ft
+    rolled = monster_turn(cid, replies, f"It lunges. {SCIMITAR}", faces=(10,))
+    assert ft(cid) == 10 and rolled[-1]["data"]["roll"]
+    assert "moved 20 ft within reach of Rowan Hale" in rolled[-1]["data"]["distance_note"]
+
+
+# --- an attack on a foe that is already down -----------------------------------------------------
+
+def down_goblin(cid, name="Goblin 2"):
+    fight = db.get_campaign(cid)["combat"]
+    for f in fight["combatants"]:
+        if f["name"] == name:
+            f["hp"] = 0
+    db.add_snapshot("encounters", cid, 0, json.dumps(fight))
+
+
+def test_map_attack_on_a_downed_foe_is_refused_before_any_roll(game):
+    cid, _, _ = game
+    stage(cid, hall(("Goblin 1", 3, 5), ("Goblin 2", 3, 6)), [("Goblin 1", "goblin"), ("Goblin 2", "goblin")])
+    down_goblin(cid)
+    roll = hit(cid, foe="Goblin 2", faces=())  # no dice are scripted: rolling would fail
+    assert roll["data"]["refused"] and "roll" not in roll["data"]
+    assert "Goblin 2 is already down" in roll["content"]
+    assert db.get_campaign(cid)["combat"]["combatants"][1]["hp"] == 0
+    assert hit(cid, foe="Goblin 1")["data"]["roll"]  # the living one is attacked as usual
+
+
+def test_map_attack_on_a_token_marked_down_is_refused(game):
+    cid, _, _ = game
+    layout = hall(("Goblin 1", 3, 5))
+    layout["tokens"][1]["down"] = True
+    stage(cid, layout, [("Goblin 1", "goblin")])
+    roll = hit(cid, faces=())
+    assert roll["data"]["refused"] and "Goblin 1 is already down" in roll["content"]
+
+
+def test_attack_on_a_downed_foe_is_refused_without_a_map_too(game):
+    cid, _, _ = game
+    stage(cid, hall(), [("Goblin 1", "goblin")])
+    db.add_snapshot("layouts", cid, 0, "null")
+    down_goblin(cid, "Goblin 1")
+    roll = hit(cid, faces=())
+    assert roll["data"]["refused"] and "already down" in roll["content"]

@@ -137,7 +137,9 @@ def resolve_pending(campaign: dict, message_id: int, index: int, rng: random.Ran
     sheet_before = campaign["character"]
     distance_note = ""
     if foe is not None and request.kind == "attack" and not rules.cannot_act(character):
-        refusal, distance_note, _ = check_hero_attack(campaign, character, request, foe)
+        refusal = _down_refusal(campaign, character, foe)
+        if refusal is None:
+            refusal, distance_note, _ = check_hero_attack(campaign, character, request, foe)
         if refusal is not None:  # out of reach or range on the grid: nothing is rolled
             refused_msg = db.add_message(campaign["id"], "roll", refusal["summary"], refusal)
             req["resolved"], req["skipped"] = refused_msg["id"], True
@@ -295,10 +297,12 @@ def check_hero_attack(campaign: dict, c: Character, request: rolls.RollRequest, 
         speed = distances.hero_speed(c)
         before = _hero_moved_this_turn(db.list_messages(campaign["id"]))
         ctx = {**_map_context(campaign), "moved": {hero["id"]: before}}
-        new, notes, after, feet = maptags.approach(layout, ctx, hero["id"], target["name"], hero_speed=speed, limit=limit)
+        new, notes, after, feet = maptags.approach(layout, ctx, hero["id"], target["name"], hero_speed=speed, limit=limit,
+                                                      reach=profile["melee"])
         if after is not None and after <= profile["melee"]:
-            notes = [{**n, "text": f"{who} moved {feet} ft next to {foe_name}",
-                      "tell": f"{who} moved {feet} ft next to {foe_name} (it was {dist} ft away; reach is {profile['melee']} ft); "
+            near = "next to" if profile["melee"] <= maps.FEET else "within reach of"
+            notes = [{**n, "text": f"{who} moved {feet} ft {near} {foe_name}",
+                      "tell": f"{who} moved {feet} ft {near} {foe_name} (it was {dist} ft away; reach is {profile['melee']} ft); "
                               "the app made the move so the attack can be made. Narrate the approach."} for n in notes if n.get("ok")]
             moved.append(_commit_hero_layout(campaign["id"], new, notes, feet))
             layout = new
@@ -323,6 +327,28 @@ def check_hero_attack(campaign: dict, c: Character, request: rolls.RollRequest, 
         request.mode = "both" if adv and dis else "advantage" if adv else "disadvantage" if dis else "normal"
     note = f"{foe_name} is {verdict['why']}" if verdict["ranged"] or moved else ""
     return None, note, moved
+
+
+def _is_down(campaign: dict, foe: dict) -> bool:
+    """A tracked foe at 0 HP, or whose map token is marked down."""
+    if int(foe.get("hp", 1)) <= 0:
+        return True
+    layout = campaign.get("layout")
+    tok = maps.token(layout, foe["name"]) if _has_grid(layout) else None
+    return bool(tok and tok.get("down"))
+
+
+def _down_refusal(campaign: dict, c: Character, foe: dict) -> dict | None:
+    """A refusal when the foe the attack names is already down (nothing is rolled), else None. A name that fits
+    several foes ("Goblin" with a Goblin 1 and a Goblin 2) never gets this far: the tracker can't tell which."""
+    if not _is_down(campaign, foe):
+        return None
+    text = (f"{c.name}'s attack on {foe['name']} was not made: {foe['name']} is already down. Nothing was rolled; "
+            f"narrate {c.name} seeing {foe['name']} already down, or choose another target.")
+    out = _refusal(text, 0)
+    out.pop("distance_ft")
+    out["already_down"] = True
+    return out
 
 
 def _refusal(text: str, dist: int) -> dict:
@@ -370,12 +396,13 @@ def gate_monster_attack(campaign_id: int, req: rolls.RollRequest, campaign: dict
         msg = db.get_message(dm_id)
         walked = dict(msg["data"].get("map_moved") or {})
         ctx = {**_map_context(db.get_campaign(campaign_id)), "moved": walked}
-        new, notes, after, feet = maptags.approach(layout, ctx, tok["id"], htok["name"])
+        new, notes, after, feet = maptags.approach(layout, ctx, tok["id"], htok["name"], reach=profile["melee"])
         if after is not None and after <= profile["melee"]:
-            notes = [{**n, "text": f"{who} moved {feet} ft next to {me}"} for n in notes if n.get("ok")]
+            near = "next to" if profile["melee"] <= maps.FEET else "within reach of"
+            notes = [{**n, "text": f"{who} moved {feet} ft {near} {me}"} for n in notes if n.get("ok")]
             db.add_snapshot("layouts", campaign_id, dm_id, maps.dumps(new))
             _add_map_notes(dm_id, notes, {tok["id"]: walked.get(tok["id"], 0) + feet})
-            out["layout"], out["note"] = new, f"{who} moved {feet} ft next to {me} first (it was {dist} ft away)"
+            out["layout"], out["note"] = new, f"{who} moved {feet} ft {near} {me} first (it was {dist} ft away)"
             return out
         text = (f"{req.label}: not rolled. {who} is {dist} ft from {me}, out of its {action['name']} reach "
                 f"({profile['melee']} ft), and it has no movement left to close the distance")
