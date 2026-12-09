@@ -335,6 +335,38 @@ def test_map_path_cannot_end_on_a_creature_or_pass_a_hostile():
     assert maps.path_feet(corridor, (0, 0), (9, 9), mover="me") is None   # off the map
 
 
+def test_map_large_mover_needs_its_whole_footprint():
+    def room(exits, extra=()):
+        ex = [{"id": f"d{i}", "name": f"D{i}", "kind": "opening", "x": 4, "y": y, "from": "a", "to": "b",
+               "to_name": "", "state": "open"} for i, y in enumerate(exits)]
+        return {"areas": [{"id": "a", "name": "A", "x": 0, "y": 0, "w": 5, "h": 6},
+                          {"id": "b", "name": "B", "x": 5, "y": 0, "w": 5, "h": 6}],
+                "exits": ex, "features": [{"name": "Pillar", "x": 1, "y": 1, "w": 1, "h": 1, "blocks": True}],
+                "tokens": [{"id": "ogre", "name": "Ogre", "kind": "monster", "x": 2, "y": 3, "size": 2}, *extra]}
+    one_wide, two_wide = room([3]), room([3, 4])
+    assert maps.validate(one_wide) == [] and maps.validate(two_wide) == []
+    # a wall: the 2x2 footprint must fit inside the area
+    assert maps.walkable(one_wide, 3, 4, 2) and not maps.walkable(one_wide, 4, 0, 2)
+    assert maps.path_feet(one_wide, (2, 3), (3, 4), mover="ogre") == 5
+    assert maps.path_feet(one_wide, (2, 3), (4, 0), mover="ogre") is None      # would overlap the east wall
+    assert maps.path_feet(one_wide, (2, 3), (1, 0), mover="ogre") is None      # its footprint covers the pillar
+    assert maps.path_feet(one_wide, (3, 3), (3, 0), mover="ogre") == 15
+    # a 1-square door: a Large creature cannot squeeze through (a Medium one walks it)
+    assert maps.path_feet(one_wide, (2, 3), (6, 3), mover="ogre") is None
+    one_wide["tokens"].append({"id": "me", "name": "Me", "kind": "hero", "x": 3, "y": 3, "size": 1})
+    assert maps.path_feet(one_wide, (3, 3), (6, 3), mover="me") == 15
+    # a door two squares wide lets it through
+    assert maps.path_feet(two_wide, (2, 3), (6, 3), mover="ogre") == 20
+    # other creatures: not on the goal footprint, and a hostile one blocks every square of the footprint
+    guard = {"id": "g", "name": "G", "kind": "npc", "x": 7, "y": 4, "size": 1}
+    blocked = room([3, 4], [guard])
+    assert maps.path_feet(blocked, (2, 3), (6, 3), mover="ogre") is None       # goal footprint holds the guard
+    assert maps.path_feet(blocked, (2, 3), (6, 1), mover="ogre") == 25
+    assert maps.path_feet(blocked, (2, 3), (6, 1), mover="ogre", hostile=["g"]) == 25
+    wall_guard = {"id": "g", "name": "G", "kind": "npc", "x": 5, "y": 4, "size": 1}
+    assert maps.path_feet(room([3, 4], [wall_guard]), (2, 3), (6, 3), mover="ogre", hostile=["g"]) is None
+
+
 # --- rendering ---------------------------------------------------------------------
 
 def test_map_render_for_dm_lists_areas_exits_and_distances():

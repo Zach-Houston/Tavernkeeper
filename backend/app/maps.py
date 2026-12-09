@@ -24,7 +24,10 @@ features, and never share a square with another token. Ids and names are unique.
 Movement: squares move orthogonally or diagonally at 5 ft each (SRD 5.1 default grid rule). Inside
 an area anything not blocked is walkable; between two areas only through an open exit whose `to` is
 the neighbouring area (the squares must touch across the exit). Closed or locked exits, windows and
-blocking features are impassable. Paths are for one-square movers.
+blocking features are impassable. A path is for the mover's whole footprint: every square a Large
+(2x2) or bigger creature would cover, at each step and at the goal, must be walkable and the step must
+be allowed for each of those squares, so it cannot fit through a 1-square door or gap (it needs its full
+footprint and cannot squeeze). Path squares are the mover's origin (top-left) square.
 
 Everything here is pure: functions take and return plain dicts and never touch the database.
 """
@@ -316,9 +319,17 @@ def _blocked(layout: dict, x: int, y: int) -> bool:
                for f in layout.get("features") or [])
 
 
-def walkable(layout: dict, x: int, y: int) -> bool:
+def walkable(layout: dict, x: int, y: int, size: int = 1) -> bool:
     """A square someone can stand on or walk through: inside an area, not covered by a blocking
-    feature, and not a closed or locked exit or a window."""
+    feature, and not a closed or locked exit or a window. With `size` > 1 every square of the
+    size x size footprint whose top-left is (x, y) must be walkable."""
+    if size > 1:
+        if not all(walkable(layout, cx, cy) for cx, cy in _cells(x, y, size, size)):
+            return False
+        # a footprint straddling two areas must be joined across the exit, not across a wall
+        return all(_step_ok(layout, (x + i, y + j), (x + i + di, y + j + dj))
+                   for i in range(size) for j in range(size) for di, dj in ((1, 0), (0, 1))
+                   if i + di < size and j + dj < size)
     if area_at(layout, x, y) is None or _blocked(layout, x, y):
         return False
     e = exit_at(layout, x, y)
@@ -342,15 +353,23 @@ def _step_ok(layout: dict, a: tuple[int, int], b: tuple[int, int]) -> bool:
 
 def shortest_path(layout: dict, start: tuple[int, int], goal: tuple[int, int], mover: str | None = None,
                   hostile: tuple[str, ...] | list[str] = ()) -> list[tuple[int, int]] | None:
-    """Squares from start to goal inclusive (BFS, diagonals allowed), or None. The mover (a token
+    """Origin squares from start to goal inclusive (BFS, diagonals allowed), or None. The mover (a token
     id) can walk through other creatures' squares but not end on one; creatures whose id is in
-    `hostile` are impassable. The start square is always allowed."""
+    `hostile` are impassable. The start square is always allowed. A mover of size 2+ (its token's
+    size) must have its whole footprint walkable at every step and at the goal, and each of its
+    squares must make a legal step (a Large creature does not fit through a 1-square door)."""
     start, goal = (start[0], start[1]), (goal[0], goal[1])
+    me = token(layout, mover) if mover else None
+    size = (me.get("size") or 1) if me else 1
     occupied: dict[tuple[int, int], str] = {}
     for t in layout.get("tokens") or []:
-        if t.get("id") != mover:
+        if t is not me and t.get("id") != mover:
             occupied.update({sq: t.get("id") for sq in squares(t)})
-    if not walkable(layout, *goal) or goal in occupied:
+
+    def feet(origin: tuple[int, int]) -> list[tuple[int, int]]:
+        return list(_cells(origin[0], origin[1], size, size))
+
+    if not walkable(layout, goal[0], goal[1], size) or any(sq in occupied for sq in feet(goal)):
         return None
     if start == goal:
         return [start]
@@ -363,9 +382,11 @@ def shortest_path(layout: dict, start: tuple[int, int], goal: tuple[int, int], m
         cur = queue.popleft()
         for dx, dy in _DIRS:
             nxt = (cur[0] + dx, cur[1] + dy)
-            if nxt in seen or not walkable(layout, *nxt) or not _step_ok(layout, cur, nxt):
+            if nxt in seen or not walkable(layout, nxt[0], nxt[1], size):
                 continue
-            if nxt in occupied and occupied[nxt] in hostile:
+            if not all(_step_ok(layout, (c[0], c[1]), (c[0] + dx, c[1] + dy)) for c in feet(cur)):
+                continue
+            if any(occupied.get(sq) in hostile for sq in feet(nxt) if sq in occupied):
                 continue
             seen.add(nxt)
             prev[nxt] = cur

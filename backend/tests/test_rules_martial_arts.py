@@ -113,3 +113,26 @@ def test_rules_the_player_saying_it_in_words_is_enough(table):
     ("an unarmed strike as a bonus action", True), ("I attack the goblin", False), ("I punch the goblin", False)])
 def test_rules_wording_of_the_bonus_strike(text, expected):
     assert declared.wants_bonus_strike(text) is expected
+
+
+@pytest.mark.parametrize("text", [
+    "I slash with my shortsword and strike with my off-hand dagger",
+    "(can I make a bonus unarmed strike?)", "OOC: can I make a bonus unarmed strike?", "ooc can i punch with my off hand"])
+def test_rules_two_weapon_wording_and_out_of_character_text_are_not_a_bonus_strike(text):
+    assert declared.wants_bonus_strike(text) is False
+
+
+def test_rules_a_non_monk_saying_it_in_words_gets_no_refusal(table):
+    cid, replies, sent, mp = table
+    set_hero(cid, fighter())
+    referee_says(mp, kind="attack", weapon="Shortsword", opponent="Goblin", creature="Goblin", reason="Attack")
+    run(engine.player_turn(cid, "I slash with my shortsword and strike with my off-hand dagger."))
+    assert not any("Martial Arts" in str(m["data"]) for m in sheet_lines(cid))
+
+
+def test_rules_an_out_of_character_question_from_a_monk_is_not_a_bonus_strike(table):
+    cid, replies, sent, mp = table
+    set_hero(cid, unarmed_monk(1))
+    replies.append("Yes, after an Attack action. What do you do?")
+    run(engine.player_turn(cid, "(can I make a bonus unarmed strike?)"))
+    assert not any("Martial Arts" in str(m["data"]) for m in sheet_lines(cid))

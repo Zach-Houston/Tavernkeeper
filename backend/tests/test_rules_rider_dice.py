@@ -91,3 +91,23 @@ def test_rules_a_hit_based_rider_keeps_its_dice_and_doubles_on_a_crit(flame, gam
                   "[[roll 1d20+4 | Flame Skeleton scorching sword attack vs AC 18]] [[roll 1d8+2 | Flame Skeleton scorching sword damage]] "
                   "[[roll 2d6 | Flame Skeleton scorching sword fire damage]]", FLAME_CAMP)
     assert damage_exprs(rolled) == ["2d8+2", "4d6"]
+
+
+def test_rules_a_primary_roll_with_wrong_dice_and_a_save_in_its_label_is_corrected_not_taken_for_the_rider():
+    text, notes = fix("[[roll 1d6+3 | Giant Spider bite, DC 11 Con save]]")
+    assert "[[roll 2d8" not in text and notes
+    assert "[[roll 1d8+3 |" in text
+    text, _ = fix("[[roll 1d6+3 | Giant Spider bite damage vs DC 11 Con save]]")
+    assert "[[roll 1d8+3 |" in text and "2d8" not in text
+    assert dicefix.classify("1d6+3", "Giant Spider bite, DC 11 Con save", SPIDER) is None or         dicefix.classify("1d6+3", "Giant Spider bite, DC 11 Con save", SPIDER)[4] != "2d8"
+
+
+def test_rules_a_rider_aimed_at_another_creature_or_naming_a_spell_is_not_the_monsters_damage():
+    camp = {**SPIDER, "combat": {**SPIDER["combat"], "combatants": SPIDER["combat"]["combatants"] + [
+        {"name": "Goblin 2", "base": "Goblin", "monster": "goblin", "hp": 7, "max_hp": 7, "ac": 15, "init": 8}]}}
+    assert dicefix.classify("2d8", "Giant Spider poison on Goblin 2", camp) is None
+    assert dicefix.classify("2d8", "Giant Spider poison damage vs Goblin 2", camp) is None
+    assert dicefix.classify("2d8", "Giant Spider poison from Fireball", camp) is None
+    text, notes = fix("[[roll 2d8 | Giant Spider poison on Goblin 2]]", camp)
+    assert text == "[[roll 2d8 | Giant Spider poison on Goblin 2]]" and not notes
+    assert dicefix.classify("2d8", "Giant Spider bite poison", camp)[0] == "damage"

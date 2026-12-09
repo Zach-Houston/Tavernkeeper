@@ -83,6 +83,19 @@ def riders(action: dict) -> list[tuple[str, str, bool]]:
     return out
 
 
+_STRONG_RIDER_RE = re.compile(r"\b(?:extra|rider|additional|bonus damage|failed|failure|fails?)\b", re.IGNORECASE)
+_DAMAGE_WORD_RE = re.compile(r"\b(?:damage|dmg)\b", re.IGNORECASE)
+
+
+def _looks_primary(got: tuple, label: str, action: dict, am: re.Match) -> bool:
+    """True when a roll with the wrong dice still reads as the action's primary damage: it carries the attack's
+    own damage modifier, or the label says "damage" (not "extra"/"failed save") without the rider's type."""
+    primary = _canon(am.group(2))
+    if primary and primary[1] and got[1] == primary[1]:
+        return True
+    return bool(_DAMAGE_WORD_RE.search(label)) and not _STRONG_RIDER_RE.search(label)
+
+
 def rider_roll(expr: str, label: str, campaign: dict) -> tuple[dict, dict, int, str, bool, str] | None:
     """(monster, action, attack bonus, rider dice, save based, instance) when the roll `expr` labelled `label` is a
     rider of a stat block action: its dice are the rider's (doubled or not), or the label names the rider's damage
@@ -101,7 +114,8 @@ def rider_roll(expr: str, label: str, campaign: dict) -> tuple[dict, dict, int, 
             continue  # the primary damage
         for dice_text, dtype, saved in riders(action):
             by_dice = got in (_canon(dice_text), _canon(dice.double_dice(dice_text)))
-            by_words = f" {dtype} " in words or (_RIDER_LABEL_RE.search(label) and len(riders(action)) == 1)
+            by_words = f" {dtype} " in words or (bool(_RIDER_LABEL_RE.search(label)) and len(riders(action)) == 1
+                                                 and not _looks_primary(got, label, action, am))
             if by_dice or by_words:
                 return monster, action, int(am.group(1)), dice_text, saved, _instance(label, monster, campaign)
     return None
@@ -170,6 +184,22 @@ def _instance(label: str, monster: dict, campaign: dict) -> str:
     return best
 
 
+def _rider_aimed_elsewhere(label: str, monster: dict) -> bool:
+    """A rider roll that names a spell or targets another creature is not the monster's damage to the hero."""
+    return _names_a_spell(label, monster) or _targets_a_creature(label)
+
+
+def _primary_with_save_word(expr: str, label: str, campaign: dict) -> bool:
+    """A damage roll for a named attack that merely mentions its save ("Giant Spider bite, DC 11 Con save"): it has
+    the attack's own damage modifier, so it is the primary damage written with the wrong dice, not a saving throw."""
+    if re.search(r"\b(?:check|initiative|death)\b", label, re.IGNORECASE):
+        return False
+    found = stat_block_attack(label, campaign)
+    got = _canon(expr)
+    primary = _canon(found[3]) if found else None
+    return bool(got and primary and got[0] and primary[1] and got[1] == primary[1] and got[0][0][2] != 20)
+
+
 def classify(expr: str, label: str, campaign: dict) -> tuple[str, dict, dict, int, str, str] | None:
     """(role, monster, action, attack bonus, stat-block damage dice, instance) for a monster roll, or None when it
     isn't one. role is "attack" or "damage". The creature comes from the label; the action from the label or, when
@@ -178,9 +208,11 @@ def classify(expr: str, label: str, campaign: dict) -> tuple[str, dict, dict, in
     "attack". A roll that names a spell, targets another creature or is about hit points is never taken for one
     unless its dice are the creature's. instance is "2" for "Goblin 2", a tracker name, or "" for just the type."""
     if (rider := rider_roll(expr, label, campaign)) is not None:
+        if _rider_aimed_elsewhere(label, rider[0]):
+            return None
         monster, action, bonus, dmg, _, inst = rider
         return "damage", monster, action, bonus, dmg, inst
-    if _NOT_AN_ATTACK_RE.search(label):
+    if _NOT_AN_ATTACK_RE.search(label) and not _primary_with_save_word(expr, label, campaign):
         return None
     monster = _find_monster(label, campaign)
     if monster is None:

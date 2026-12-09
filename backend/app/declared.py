@@ -168,13 +168,20 @@ def _reckless(c: Character, ruling: dict | None, attacking: bool, changes: list[
 _BONUS_STRIKE_RE = re.compile(
     r"(?:bonus[- ]action\s+(?:unarmed\s+)?(?:strike|punch|kick)|bonus\s+(?:unarmed\s+)?(?:strike|punch|kick)"
     r"|unarmed\s+(?:strike|punch|kick)\s+(?:as|with|using)\s+(?:a|my)\s+bonus"
-    r"|(?:punch|strike|kick)\s+(?:with\s+)?(?:my\s+)?(?:off[- ]?hand|free\s+hand)|off[- ]?hand\s+(?:unarmed\s+)?(?:strike|punch|jab)"
+    r"|(?:punch|kick|jab|unarmed\s+strike)\s+(?:with\s+)?(?:my\s+)?(?:off[- ]?hand|free\s+hand)"
+    r"|off[- ]?hand\s+(?:unarmed\s+)?(?:strike|punch|jab|kick)\b(?!\s+(?:with|using)\b)"
     r"|martial\s+arts\s+(?:strike|attack|bonus))", re.IGNORECASE)
+
+
+_OOC_RE = re.compile(r"^\s*(\(|ooc\b|\[look\])", re.IGNORECASE)  # the same out-of-character test the referee uses
 
 
 def wants_bonus_strike(text: str) -> bool:
     """True when the player's action clearly includes a bonus-action unarmed strike ("and a bonus unarmed strike",
-    "punch with my off hand"). The referee reports it too; this catches what it misses."""
+    "punch with my off hand"). The referee reports it too; this catches what it misses. Out-of-character text
+    (starting with "(" or "OOC") never counts; the caller applies it only to a monk."""
+    if _OOC_RE.match(text):
+        return False
     return bool(_BONUS_STRIKE_RE.search(text))
 
 
