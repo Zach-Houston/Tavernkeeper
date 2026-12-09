@@ -245,7 +245,7 @@ def revision(campaign_id: int) -> str | None:
             if table == "prompt_snapshots":
                 continue  # the DM's own prompt cache: nothing the player sees
             snap = conn.execute(
-                f"SELECT id, through_message_id, content FROM {table} WHERE campaign_id = ? ORDER BY id DESC LIMIT 1",
+                f"SELECT id, through_message_id, created_at, LENGTH(content) FROM {table} WHERE campaign_id = ? ORDER BY id DESC LIMIT 1",
                 (campaign_id,),
             ).fetchone()
             h.update(json.dumps([table, *(tuple(snap) if snap else ())]).encode())
@@ -420,7 +420,8 @@ def set_snapshot_text(table: str, campaign_id: int, content: str) -> None:
         add_snapshot(table, campaign_id, 0, content)
         return
     with connect() as conn:
-        conn.execute(f"UPDATE {_table(table)} SET content = ? WHERE id = ?", (content, snap["id"]))
+        conn.execute(f"UPDATE {_table(table)} SET content = ?, created_at = ? WHERE id = ?",
+                     (content, datetime.now(timezone.utc).isoformat(), snap["id"]))  # created_at moves too: the revision stamp reads ids, not content
 
 
 def delete_snapshots_from(campaign_id: int, message_id: int) -> None:

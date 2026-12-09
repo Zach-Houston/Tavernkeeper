@@ -352,10 +352,13 @@ def test_map_advantage_and_grid_disadvantage_cancel(game):
     assert roll["data"]["mode"] == "normal" and roll["data"]["roll"]["expression"].startswith("1d20")
 
 
-def test_map_the_grid_replaces_the_referees_disadvantage_for_a_ranged_attack(game):
+def test_map_the_referees_disadvantage_survives_the_grid_for_a_ranged_attack(game):
     cid, _, _ = game
     stage(cid, hall(("Goblin 1", 12, 5)), [("Goblin 1", "goblin")], char=ranged_hero("Shortbow", "two-handed, range 80/320 ft."))
-    assert hit(cid, weapon="Shortbow", suffix=" dis", faces=(15, 4))["data"]["mode"] == "normal"  # nobody is near, 50 ft is in range
+    # in range, nobody near: the grid adds nothing, the referee's (a prone foe farther than 5 ft) stays
+    assert hit(cid, weapon="Shortbow", suffix=" dis", faces=(15, 4))["data"]["mode"] == "disadvantage"
+    # the referee's "both" still cancels (it used to turn into plain advantage)
+    assert hit(cid, weapon="Shortbow", suffix=" adv dis", faces=(15, 4))["data"]["mode"] == "normal"
     stage(cid, hall(("Goblin 1", 3, 5)), [("Goblin 1", "goblin")])
     assert hit(cid, suffix=" dis", faces=(15, 3, 4))["data"]["mode"] == "disadvantage"  # melee keeps the referee's (a prone foe)
 
