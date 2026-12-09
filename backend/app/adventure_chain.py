@@ -499,7 +499,33 @@ def level_note(info: dict, chapter: int, level: int) -> str:
     return base + " That is in range: use the encounters as written."
 
 
-def _bridge_text(record: dict, bridge: dict, allowed: bool, level: int) -> str:
+RECAP_CHARS = 420
+
+
+def old_story_recap(campaign: dict, history: list[dict]) -> str:
+    """A short, names-bearing recap of the story that has just ended, from the campaign's own record (the scene's
+    place and people, the notebook's people and open threads, the end of the last narration): no book text.
+    '' when the campaign has none of these yet."""
+    here = scene.parse(campaign.get("atlas") or "")["scene"]
+    nb = notebook_mod.parse(campaign.get("notebook") or "")
+    parts: list[str] = []
+    if here.get("location"):
+        parts.append(f"the last place was {here['location']}")
+    if here.get("present"):
+        parts.append("present: " + "; ".join(here["present"][:4]))
+    if nb.get("minds"):
+        parts.append("people: " + ", ".join(list(nb["minds"])[:5]))
+    threads = [f"{k}: {v}"[:100] for k, v in list((nb.get("threads") or {}).items())[:2]]
+    if threads:
+        parts.append("threads: " + " | ".join(threads))
+    last = next((m["content"] for m in reversed(history) if m["role"] == "dm" and not (m.get("data") or {}).get("referee")), "")
+    last = " ".join(strip_tags(last).split())
+    if last:
+        parts.append("the story ended: " + ("..." if len(last) > RECAP_CHARS else "") + last[-RECAP_CHARS:])
+    return "; ".join(parts)
+
+
+def _bridge_text(record: dict, bridge: dict, allowed: bool, level: int, recap: str = "") -> str:
     kind = bridge.get("kind")
     who = f'"{bridge["title"]}"' if allowed and bridge.get("title") else "the adventure the player chose"
     where = f'chapter [{bridge["chapter"]}] "{bridge["chapter_title"]}"' if allowed and bridge.get("chapter_title") else "its opening"
@@ -528,8 +554,14 @@ def _bridge_text(record: dict, bridge: dict, allowed: bool, level: int) -> str:
     elif kind == "road":
         world = " Stay in this campaign's world."
     scale = f" The hero is level {level}: scale the encounters to them."
-    return (head + body + world + never + scale + " Do not write [[chapter N]] for this move; the app has already "
-            "set it. Then carry on playing.")
+    old = f" Recap of the story that just ended (the campaign's own record): {recap}." if recap else ""
+    close = (" Open the bridge by closing the story that just ended: refer by name to the adventure that ended "
+             "(when its title is listed above) and to at least one person or place from it, in your own words.")
+    if kind in ("adventure", "return"):
+        close += (" Then arrive in the new adventure at once, naming its first place or person from the opening "
+                  "passage below (or, if that names none, calling the new adventure by its title).")
+    return (head + body + world + never + scale + old + close + " Do not write [[chapter N]] for this move; the app "
+            "has already set it. Then carry on playing.")
 
 
 def extend_block(block: dict | None, campaign: dict, history: list[dict], settings: dict | None = None) -> dict | None:
@@ -542,7 +574,7 @@ def extend_block(block: dict | None, campaign: dict, history: list[dict], settin
     parts: list[str] = []
     bridge = rec.get("bridge")
     if bridge:
-        parts.append(_bridge_text(rec, bridge, allowed, hero_level(campaign)))
+        parts.append(_bridge_text(rec, bridge, allowed, hero_level(campaign), old_story_recap(campaign, history)))
         if allowed and bridge.get("book"):
             for p in lk.chapter_start(bridge["book"], bridge["chapter"], max_passages=BRIDGE_PASSAGES, max_words=140,
                                       max_tokens=600, settings=settings):

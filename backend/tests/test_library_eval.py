@@ -284,7 +284,7 @@ def test_library_eval_scenarios_are_generated_from_the_index_and_named_by_id(dat
     scenarios = ls.generate()
     names = [s.name for s in scenarios]
     assert len(set(names)) == len(names)
-    assert all(re.fullmatch(r"(?:adv|set|opt)-\d{2,3}\.(?:opening|follow|chapter-move|whats-next|lore|guidebook)", n) for n in names)
+    assert all(re.fullmatch(r"(?:adv|set|opt)-\d{2,3}\.(?:opening|follow|chapter-move|whats-next|lore|guidebook)(?:-\d)?", n) for n in names)
     assert {s.template for s in scenarios} == set(ls.TEMPLATES)
     by = {s.template: s for s in scenarios}
     assert len(by["opening"].params["names"]) >= ls.MIN_NAMES
@@ -295,7 +295,7 @@ def test_library_eval_scenarios_are_generated_from_the_index_and_named_by_id(dat
     assert [s.name for s in ls.generate()] == names                      # the same index, the same scenarios
     assert {s.template for s in ls.generate(only="opening")} == {"opening"}
     one = ls.generate({"opening": 1, "follow": 0, "chapter-move": 0, "whats-next": 0, "lore": 0, "guidebook": 0})
-    assert [s.template for s in one] == ["opening"] and one[0].name in names
+    assert {s.template for s in one} == {"opening"} and {s.name for s in one} <= set(names)
 
 
 def test_library_eval_guidebook_scenarios_cover_several_kinds(data, tmp_path):

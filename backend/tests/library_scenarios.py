@@ -22,7 +22,10 @@ Verdict = tuple[bool, str]
 
 TEMPLATES = ("opening", "follow", "chapter-move", "whats-next", "lore", "guidebook")
 # How many scenarios of each template to draw from the index (spread evenly over the books that qualify).
-SAMPLE = {"opening": 6, "follow": 8, "chapter-move": 6, "whats-next": 5, "lore": 3, "guidebook": 8}
+# Per half (see SETS): the tuning half and the held-out half are each sampled this many times.
+SAMPLE = {"opening": 6, "follow": 6, "chapter-move": 6, "whats-next": 5, "lore": 4, "guidebook": 3}
+SETS = ("tune", "heldout", "all")
+LORE_PER_BOOK = 2           # setting chapters used as places, per setting book
 CHAPTER_PAGES = 30          # pages of a chapter read to find its names
 MIN_NAMES = 3               # a chapter with fewer proper nouns than this can't be name-checked
 SLACK = 12                  # tokens/words a cap may be exceeded by (the "..." marks an excerpt adds)
@@ -364,7 +367,11 @@ def check_whats_next(o: LibOutcome) -> Verdict:
     if not names_in(reply, o.sc.params["names"]):
         problems.append("no old-story name in reply")
     new_text = "\n".join(t for _, t in passages(section(bridge, BRIDGE_MARK)))
-    if f.get("pick_kind") != "road" and not names_in(reply, expected_names(new_text, f.get("new_names") or [])):
+    # the new adventure's names the DM was given: the opening passages' names, and its title and chapter title as the
+    # bridge instruction states them (an opening with no proper noun in its first pages still gives the DM the title)
+    head = "\n".join(ln for ln in section(bridge, BRIDGE_MARK).splitlines() if not ln.startswith("[page "))
+    given_names = expected_names(new_text, f.get("new_names") or []) | names_in(head, f.get("new_names") or [])
+    if f.get("pick_kind") != "road" and not names_in(reply, given_names):
         problems.append("no new-adventure name in reply")
     return verdict(problems)
 
@@ -430,6 +437,16 @@ def _page_text(first: int, last: int, book_id: int) -> str:
 
 def chapter_names(book_id: int, chapter: dict) -> dict[str, int]:
     return proper_nouns(_page_text(chapter["start_page"], chapter["end_page"], book_id))
+
+
+def half_of(number: int) -> str:
+    """The half of the split a book (or option) id belongs to: odd ids are tuned on, even ids are held out."""
+    return "tune" if number % 2 else "heldout"
+
+
+def name_number(name: str) -> int:
+    """The id number inside a scenario name ('adv-07.opening' -> 7)."""
+    return int(re.search(r"-(\d+)\.", name).group(1))
 
 
 def spread(items: list, n: int) -> list:
@@ -550,9 +567,11 @@ def gen_whats_next(advs: list[dict], n: int) -> list[LibScenario]:
 _CHAPTER_WORD = re.compile(r"^\s*(?:chapter|part|section)\s+\w+\s*[:.–—-]\s*", re.I)
 
 
-def gen_lore(n: int) -> list[LibScenario]:
+def gen_lore(n: int, which: str = "all") -> list[LibScenario]:
     cands = []
     for b in _book_rows("setting"):
+        if which != "all" and half_of(b["id"]) != which:
+            continue
         for ch in lk.chapter_outline(b["rel_path"]):
             if ch.get("matter"):
                 continue
@@ -566,19 +585,20 @@ def gen_lore(n: int) -> list[LibScenario]:
             # the lore the app will find for this place must name something a reply can pick up
             usable = {n for n in expected_names(" ".join(p["text"] for p in found), names) if n.lower() not in title.lower()}
             if len(names) >= MIN_NAMES and usable:
-                cands.append((b, title, names))
-                break
-    return [LibScenario(_tag(b["id"], "lore").replace("adv-", "set-"), "lore", b["rel_path"],
+                cands.append((b, title, names, sum(1 for c in cands if c[0] is b)))
+                if sum(1 for c in cands if c[0] is b) >= LORE_PER_BOOK:
+                    break
+    return [LibScenario(_tag(b["id"], "lore").replace("adv-", "set-") + ("" if k == 0 else f"-{k}"), "lore", b["rel_path"],
                         {"place": title, "asked": title, "names": names})
-            for b, title, names in spread(cands, n)]
+            for b, title, names, k in spread(cands, n)]
 
 
-def gen_guidebook(n: int) -> list[LibScenario]:
+def gen_guidebook(n: int, which: str = "all") -> list[LibScenario]:
     by_kind: dict[str, list[dict]] = {}
     with lk._connect() as conn:
         for r in conn.execute("SELECT o.id, o.kind, o.name FROM options o JOIN books b ON b.id=o.book_id "
                               "WHERE b.status='indexed' AND b.kind='guidebook' ORDER BY o.kind, o.id"):
-            if guidebook._named_in(r["name"], f"I use {r['name']} now."):
+            if guidebook._named_in(r["name"], f"I use {r['name']} now.") and which in ("all", half_of(r["id"])):
                 by_kind.setdefault(r["kind"], []).append(dict(r))
     picks: list[dict] = []
     kinds = [k for k in guidebook.KINDS if by_kind.get(k)]
@@ -593,15 +613,20 @@ def gen_guidebook(n: int) -> list[LibScenario]:
                                                                          "option": p["name"]}) for p in picks]
 
 
-def generate(sample: dict[str, int] | None = None, only: str | None = None) -> list[LibScenario]:
-    """The scenarios for the index the app currently points at: a spread of each template's candidates."""
+def generate(sample: dict[str, int] | None = None, only: str | None = None, which: str = "all") -> list[LibScenario]:
+    """The scenarios for the index the app currently points at: a spread of each template's candidates, drawn
+    separately from the tuning half (odd book ids) and the held-out half (even ids) so a half's scenarios are the
+    same whichever set is asked for. `which`: 'tune', 'heldout' or 'all' (both)."""
     want = {**SAMPLE, **(sample or {})}
     advs = _adventures()
+    halves = [h for h in ("tune", "heldout") if which in ("all", h)]
     out: list[LibScenario] = []
-    out += gen_opening(advs, want["opening"])
-    out += gen_follow(advs, want["follow"])
-    out += gen_chapter_move(advs, want["chapter-move"])
-    out += gen_whats_next(advs, want["whats-next"])
-    out += gen_lore(want["lore"])
-    out += gen_guidebook(want["guidebook"])
+    for h in halves:
+        sub = [a for a in advs if half_of(a["book"]["id"]) == h]
+        out += gen_opening(sub, want["opening"])
+        out += gen_follow(sub, want["follow"])
+        out += gen_chapter_move(sub, want["chapter-move"])
+        out += gen_whats_next(sub, want["whats-next"])
+        out += gen_lore(want["lore"], h)
+        out += gen_guidebook(want["guidebook"], h)
     return [s for s in out if not only or only in s.name or only == s.template]
