@@ -6,15 +6,21 @@ subclasses, the class and, for spells, the spell level, in the `options` table o
 best effort and conservative: the PDF outline (any depth) is used first, then the stored page text, and
 anything uncertain is skipped. An option whose name is an SRD name is never repeated.
 
-    - races: the entries of a section titled like races / species / lineages / origins (or, without such
-      entries, a heading followed by "Ability Score Increase");
+    - races: the entries of a section titled like races / species / lineages / peoples (at any outline depth,
+      or a heading-detected chapter), and, in any book, a heading followed by a block of race trait lines
+      ("Ability Score Increase", "Size", "Speed", "Languages", ...: three or more of them close together);
     - subclasses: the entries of a section titled like subclasses / archetypes / paths / colleges /
       domains / circles / oaths / patrons / traditions, or of a section named after one of the twelve
       SRD classes whose title reads like a subclass ("Path of ...", "College of ..."); the class comes
       from the section title and unknown classes are skipped;
     - spells: a heading followed by a spell level line ("1st-level evocation", "Evocation cantrip",
       "Level 1 Evocation"), inside spell sections (or anywhere when the book has none);
-    - feats: the entries of a section titled like feats (or a heading followed by "Prerequisite").
+    - feats: the entries of a section titled like feats (the bookmarks below it, or its headings), and, in any
+      book, a heading directly followed by a "Prerequisite:" line (not a warlock invocation or the like).
+
+Headings found in the page text are lines that read like a heading: a few Title Case (or ALL CAPS) words
+without end punctuation, not a running head, not a label such as "Size" or "Benefits", rejoined when a
+heading is split over two lines; names in capitals are written in Title Case.
 
 The app models none of these rules: every option is `dm_adjudicates`, shown with the initials of its book.
 What the app does with one: the player's explicit picks are recorded on the sheet (see `Character.library_options`),
@@ -26,6 +32,7 @@ the short excerpt: it is the user's own book on the user's own machine, and it i
 
 from __future__ import annotations
 
+import bisect
 import functools
 import json
 import logging
@@ -75,6 +82,27 @@ _STOP = {
 }
 _ABILITY_LINE = re.compile(r"^\s*ability score increase", re.I)
 _PREREQ_LINE = re.compile(r"^\s*prerequisites?\b", re.I)
+_PREREQ_FULL = re.compile(r"^\W*prerequisites?\s*[:.–—-]\s*\S", re.I)     # "Prerequisite: ...": a feat's, not a table's
+_NOT_FEAT_PREREQ = re.compile(r"\b(warlock|pact|invocations?|maneuvers?|metamagic|fighting style|infusions?|"
+                              r"eldritch|multiclass(?:ing)?)\b", re.I)
+_LEVEL_ONLY = re.compile(r"^\W*prerequisites?\s*[:.–—-]\s*(?:\w+\s+)?(?:\d+(?:st|nd|rd|th)[- ]level|level\s+\d+)\W*$", re.I)
+# the lines that open a race's trait block (a bold label, then its text)
+_TRAIT_KEYS = [(k, re.compile(rx, re.I)) for k, rx in (
+    ("asi", r"^\W*ability scores?\s+(?:increase|improvement|adjustment)s?\b"),
+    ("age", r"^\W*age\s*[.:–—-]|^\W*age\s*$"),
+    ("alignment", r"^\W*alignment\s*[.:–—-]|^\W*alignment\s*$"),
+    ("size", r"^\W*size\b"), ("speed", r"^\W*speed\b"), ("languages", r"^\W*languages?\b"),
+    ("dark", r"^\W*darkvision\b"), ("type", r"^\W*creature type\b"))]
+_LABELS = {
+    "ability score increase", "age", "alignment", "size", "speed", "languages", "language", "darkvision", "prerequisite",
+    "prerequisites", "benefit", "benefits", "special", "racial traits", "traits", "subrace", "subraces", "description",
+    "physical description", "society", "relations", "names", "lore", "history", "culture", "variants", "variant", "notes",
+    "example", "examples", "background", "backgrounds", "personality", "adventurers", "abilities", "creature type",
+    "feat", "feats", "race", "races", "species", "table", "tables", "sidebar", "playing", "optional", "choices",
+    "choice", "contents", "foreword", "preface", "credits", "chapter", "part", "section", "level", "levels", "cantrips",
+}
+_PUNCT_END = (".", ",", ";", ":", "!", "?", ")", "]", "”", '"', "…")
+_SMALL_WORDS = {"of", "the", "and", "a", "an", "for", "to", "in", "on", "at", "or", "with", "from", "by"}
 _SUBCLASS_HINT = re.compile(r"\b(sub-?class|archetype)\b", re.I)
 
 
@@ -150,7 +178,11 @@ def _class_of(nodes: list[dict], node: dict) -> str:
 
 def _clean_name(title: str) -> str:
     t = re.sub(r"^\s*(?:\d+|[ivxl]+)[.)]\s+", "", title)
-    t = re.sub(r"\s+", " ", t).strip(" .:;-–—")
+    t = re.sub(r"\s+", " ", t).strip(" .:;-–—|*•»«_~·")
+    if len(t) > 3 and (t.isupper() or any(w.isupper() and len(w) > 2 for w in t.split())):
+        # an ALL CAPS heading (or small-caps words in one) is written in Title Case
+        t = " ".join(w.lower() if i and w.lower() in _SMALL_WORDS else w.capitalize() if w.isupper() else w
+                     for i, w in enumerate(t.split()))
     return t
 
 
@@ -178,20 +210,57 @@ def _spell_level(line: str) -> int | None:
 
 # --- the extraction ------------------------------------------------------------------------------------
 
+def _tidy(line: str) -> str:
+    """Undo two text-extraction habits of display headings: letter spacing ("H e a l e r", a new word at each capital)
+    and a drop cap split from its word ("T he")."""
+    parts = line.split()
+    if len(parts) >= 4 and sum(len(p) == 1 for p in parts) * 10 >= len(parts) * 7:
+        return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", "".join(parts))
+    return re.sub(r"^([B-HJ-Z])\s([a-z]{2,8})\b", r"\1\2", line)
+
+
 class _Book:
     """The stored text of one book by page, as non-empty lines."""
 
     def __init__(self, conn: sqlite3.Connection, book_id: int, pages: int):
         self.pages = pages
-        self.lines = {p: [ln.strip() for ln in t.split("\n") if ln.strip()]
+        self.lines = {p: [_tidy(ln.strip()) for ln in t.split("\n") if ln.strip()]
                       for p, t in library._page_texts(conn, book_id, 1, pages)}
+        seen: dict[str, set[int]] = {}
+        for p, ls in self.lines.items():          # a running head: the same top or bottom line on several pages
+            for ln in ls[:2] + ls[-2:]:
+                seen.setdefault(re.sub(r"[^a-z]", "", ln.lower()), set()).add(p)
+        self.running = {k for k, v in seen.items() if k and len(v) >= 3}
+        self.stream = [(p, i, ln) for p in sorted(self.lines) for i, ln in enumerate(self.lines[p])]
+        self._keys = [(p, i) for p, i, _ in self.stream]
 
-    def excerpt(self, page: int, after: int, words: int = EXCERPT_WORDS, stop: int | None = None) -> str:
-        """The first `words` words after line `after` of the page (carrying on into the next page unless
-        `stop`, the index of the line the entry ends before, says where it ends)."""
-        lines = self.lines.get(page, [])
-        text = " ".join(lines[after + 1:stop] if stop is not None else lines[after + 1:] + self.lines.get(page + 1, [])[:6])
-        return " ".join(text.split()[:words])
+    def is_running(self, page: int, index: int) -> bool:
+        """Is this line a running head or foot (a repeated line at the top or bottom of its page)?"""
+        ls = self.lines.get(page, [])
+        return (index < 2 or index >= len(ls) - 2) and re.sub(r"[^a-z]", "", ls[index].lower()) in self.running
+
+    def excerpt(self, page: int, after: int, start: tuple[int, int] | None = None) -> tuple:
+        """A reference to an entry's text: it starts after line `after` of the page; `start` is where the entry's
+        heading begins (default: `after`). The words themselves are cut by `resolve`, once every entry is known,
+        so that an excerpt ends where the next entry, outline entry or chapter begins."""
+        s = start or (page, after)
+        return (page, after, s[0], s[1])
+
+    def resolve(self, ref: tuple, bounds: set[tuple[int, int]], words: int = EXCERPT_WORDS) -> str:
+        """The first `words` words of the entry's own text: after its heading, skipping running heads and page
+        numbers, across a page break, and stopping at the next boundary (a heading position in `bounds`)."""
+        page, after, sp, si = ref
+        keys = self._keys
+        out: list[str] = []
+        n = bisect.bisect_right(keys, (page, after))
+        while n < len(keys) and len(out) < words and keys[n][0] <= page + 2:
+            p, i = keys[n]
+            if (p, i) in bounds and (p, i) != (sp, si) and not (si < 0 and (p, i) == (sp, 0)):
+                break
+            if not self.is_running(p, i):
+                out += self.lines[p][i].split()
+            n += 1
+        return " ".join(out[:words])
 
     def locate(self, page: int, title: str) -> int:
         want = _norm(_clean_name(title))
@@ -207,13 +276,15 @@ class _Found:
         self.rows: dict[tuple, tuple] = {}
         self.per_kind: dict[str, int] = {}
 
-    def add(self, kind: str, name: str, cls: str, level: int | None, page: int, excerpt: str) -> None:
+    def add(self, kind: str, name: str, cls: str, level: int | None, page: int, excerpt: tuple) -> None:
         name = _clean_name(name)
         if not _plausible(name, kind) or _norm(name) in _srd_names()[kind]:
             return
         key = (kind, _norm(name), cls)
         if key in self.rows or self.per_kind.get(kind, 0) >= MAX_PER_KIND:
             return
+        if kind == "subclass" and any(k[0] == kind and k[1] == key[1] for k in self.rows):
+            return          # the same subclass found twice (by its bookmark and by its heading) is one
         self.per_kind[kind] = self.per_kind.get(kind, 0) + 1
         self.rows[key] = (self.book_id, kind, name, cls, level, page, excerpt)
 
@@ -229,51 +300,210 @@ def _scan_spells(book: _Book, found: _Found, first: int, last: int) -> None:
             lv = _spell_level(lines[k])
             if lv is None or _spell_level(lines[k - 1]) is not None:
                 continue
-            nxt = next((j - 1 for j in range(k + 1, len(lines)) if _spell_level(lines[j]) is not None), None)  # the next spell's heading
-            found.add("spell", lines[k - 1], "", lv, page, book.excerpt(page, k, stop=nxt if nxt is not None else len(lines)))
+            found.add("spell", lines[k - 1], "", lv, page, book.excerpt(page, k, (page, k - 1)))
 
 
-def _scan_heads(book: _Book, found: _Found, kind: str, first: int, last: int, cls: str = "") -> None:
-    """Headings found in the page text: a short line before 'Ability Score Increase' (race), before
-    'Prerequisite' (feat), or a line that reads like a subclass name (subclass: the class is the last
-    class-name line seen, else `cls`)."""
+def _scan_sub_heads(book: _Book, found: _Found, first: int, last: int, cls: str = "") -> None:
+    """Subclass headings found in the page text: a line that reads like a subclass name; the class is the last
+    class-name line seen, else `cls`."""
     here = cls
     for page in range(max(1, first), min(book.pages, last) + 1):
         lines = book.lines.get(page, [])
         for k, ln in enumerate(lines):
-            if kind == "subclass":
-                word = ln.lower().rstrip("s")
-                if len(ln) <= 30 and word in progression.CLASS_IDS:
-                    here = word
-                elif here and len(ln) <= 50 and _SUB_NAME.search(ln) and _plausible(ln, kind):
-                    found.add(kind, ln, here, None, page, book.excerpt(page, k))
-                continue
-            wanted = _ABILITY_LINE if kind == "race" else _PREREQ_LINE
-            if not wanted.match(ln):
-                continue
-            for back in range(k - 1, max(-1, k - 9), -1):
-                cand = re.sub(r"\s+traits?$", "", lines[back], flags=re.I)
-                if cand.lower() in _STOP or not _plausible(cand, kind):
-                    continue
-                found.add(kind, cand, "", None, page, book.excerpt(page, back))
+            word = ln.lower().rstrip("s")
+            if len(ln) <= 30 and word in progression.CLASS_IDS:
+                here = word
+            elif here and len(ln) <= 50 and _SUB_NAME.search(ln) and _plausible(ln, "subclass"):
+                found.add("subclass", ln, here, None, page, book.excerpt(page, k))
+
+
+# --- headings in the page text ---------------------------------------------------------------------------------
+
+def _headlike(line: str, max_words: int = 6) -> bool:
+    """Does this line read like a heading: a few Title Case (or ALL CAPS) words, no end punctuation, no
+    trailing number, not a label ("Size", "Benefits")?"""
+    t = re.sub(r"^[^A-Za-z0-9]+|[\s|*•~_]+$", "", line.strip())        # (OCR bullets and stray marks at either end)
+    words = t.split()
+    if not 1 <= len(words) <= max_words or not 3 <= len(t) <= 50 or t.endswith(_PUNCT_END) or re.search(r"\d\s*$", t):
+        return False
+    if sum(c.isalpha() for c in t) < 0.75 * len(t.replace(" ", "")) or ". " in t or ".." in t:
+        return False
+    if (len(words[0]) == 1 and words[0] not in ("A", "I")) or (len(words) == 1 and words[0].isupper() and len(t) <= 4):
+        return False          # a stray letter or an acronym
+    for i, w in enumerate(words):
+        core = w.strip("'’\"-()")
+        if not core:
+            return False
+        if i and core.lower() in _SMALL_WORDS:
+            continue
+        if not core[0].isupper() or any(ch.isdigit() for ch in core):
+            return False
+    low = re.sub(r"\s+traits?$", "", t.lower())
+    return low not in _LABELS and low not in _STOP and t.lower() not in _LABELS and t.lower() not in _STOP
+
+
+def _prose(line: str) -> bool:
+    """A line of running text (five or more words, mostly lower case)."""
+    words = line.split()
+    return len(words) >= 5 and sum(w[:1].islower() for w in words) * 2 >= len(words)
+
+
+def _head_ending_at(book: _Book, j: int) -> tuple[str, int] | None:
+    """(text, index of its first line) of the heading whose last line is `book.stream[j]`, with a heading split
+    over two lines ("Path of the" / "Ancient Guardian", or "Ancient" / "of the Wood") joined; None if it is
+    not a heading or is a running head."""
+    page, idx, line = book.stream[j]
+    if book.is_running(page, idx):
+        return None
+    text, start = line, j
+    own = _headlike(line)
+    lead = line.split()[0].lower() if line.split() else ""
+    if not own and not (lead in _SMALL_WORDS and len(line.split()) <= 5 and not line.endswith(_PUNCT_END)):
+        return None
+    for _ in range(2):
+        if start == 0 or book.stream[start - 1][0] != page:
+            break
+        prev = book.stream[start - 1][2]
+        first_small = text.split()[0].lower() in _SMALL_WORDS
+        if (_headlike(prev) and (prev.split()[-1].lower() in _SMALL_WORDS or first_small)
+                and not book.is_running(page, book.stream[start - 1][1])):
+            text, start = prev + " " + text, start - 1
+        else:
+            break
+    if start == j and not own:
+        return None
+    return (text, start) if _headlike(text, 7) else None
+
+
+def _trait_key(line: str) -> str | None:
+    return next((k for k, rx in _TRAIT_KEYS if rx.match(line)), None)
+
+
+def _scan_race_traits(book: _Book, found: _Found, race_pages: list[tuple[int, int]]) -> None:
+    """A race's heading is the nearest heading above a block of its trait lines (Ability Score Increase, Age,
+    Alignment, Size, Speed, Languages, Darkvision): at least three of them close together, or, inside a race
+    section (`race_pages`), the ability line alone with a heading just above it. A repeated trait starts a
+    new block (a subrace after its race)."""
+    st = book.stream
+    keys = [_trait_key(ln) for _, _, ln in st]
+    at = [n for n, k in enumerate(keys) if k]
+    blocks: list[list[int]] = []
+    for n in at:
+        if (blocks and n - blocks[-1][-1] <= 14 and keys[n] not in {keys[m] for m in blocks[-1]}
+                and not (keys[n] in ("asi", "age", "alignment", "type")        # a block opener after its later lines
+                         and {keys[m] for m in blocks[-1]} & {"size", "speed", "dark", "languages"})):
+            blocks[-1].append(n)
+        else:
+            blocks.append([n])
+    for blk in blocks:
+        have = {keys[n] for n in blk}
+        solo_asi = have == {"asi"} and any(a <= st[blk[0]][0] <= b for a, b in race_pages)
+        if not (len(have) >= 3 and have & {"asi", "size", "speed"}) and not solo_asi:
+            continue
+        top = blk[0]
+        for n in range(top - 1, max(-1, top - (9 if solo_asi else 31)), -1):
+            if keys[n]:
                 break
+            h = _head_ending_at(book, n)
+            if h is None:
+                continue
+            page, idx = st[n][0], st[n][1]          # (the heading's last line)
+            found.add("race", re.sub(r"\s+traits?$", "", h[0], flags=re.I), "", None, st[h[1]][0],
+                      book.excerpt(page, idx, (st[h[1]][0], st[h[1]][1])))
+            break
+
+
+def _scan_feat_prereqs(book: _Book, found: _Found, feat_pages: list[tuple[int, int]]) -> None:
+    """A feat's heading is the line directly above its "Prerequisite: ..." line (not a warlock invocation, a
+    maneuver or the multiclassing table's; and, outside a feat section, not an option whose only prerequisite
+    is a character level, which is how class options such as invocations are gated)."""
+    st = book.stream
+    for n, (page, idx, ln) in enumerate(st):
+        if n == 0 or not _PREREQ_FULL.match(ln) or _NOT_FEAT_PREREQ.search(ln):
+            continue
+        if _LEVEL_ONLY.match(ln) and not any(a <= page <= b for a, b in feat_pages):
+            continue
+        h = _head_ending_at(book, n - 1)
+        if h is not None:
+            hp, hi = st[h[1]][0], st[h[1]][1]
+            found.add("feat", h[0], "", None, hp, book.excerpt(page, idx, (hp, hi)))
+
+
+def _scan_feat_heads(book: _Book, found: _Found, first: int, last: int) -> None:
+    """Feats of a feat section that has no bookmarks of its own: a heading followed by a Prerequisite line or by a
+    line of running text, and not itself part of a run of heading-like lines (a table or a list of names)."""
+    st = book.stream
+    for j, (page, idx, ln) in enumerate(st):
+        if not first <= page <= last or j + 1 >= len(st):
+            continue
+        h = _head_ending_at(book, j)
+        if h is None:
+            continue
+        before = st[h[1] - 1][2] if h[1] > 0 else ""
+        nxt = st[j + 1][2]
+        follows = (_PREREQ_FULL.match(nxt) and not _NOT_FEAT_PREREQ.search(nxt)) or _prose(nxt)
+        if follows and not _headlike(before):
+            found.add("feat", h[0], "", None, st[h[1]][0], book.excerpt(page, idx, (st[h[1]][0], st[h[1]][1])))
+
+
+_NAME_CLASS = {"domain": "cleric", "oath": "paladin", "patron": "warlock", "conclave": "ranger", "college": "bard",
+               "circle": "druid", "way": "monk"}
+
+
+def _name_class(name: str) -> str:
+    """The class a subclass name says it belongs to by its keyword ("... Domain" is a cleric's), or ''
+    when the word is used by several classes ("Path of", "Archetype", "Tradition")."""
+    words = re.findall(r"[a-z]+", name.lower())
+    for w in (words[0], words[-1]) if words else ():
+        if w in _NAME_CLASS and (w == words[-1] or (len(words) > 1 and words[1] in ("of", "to"))):
+            return _NAME_CLASS[w]
+    return ""
+
+
+def _scan_sub_names(book: _Book, found: _Found) -> None:
+    """Subclass names anywhere in the text: a heading that reads like a subclass ("Path of ...") followed by running
+    text, under the last class heading seen ("Barbarian", "Barbarian Paths")."""
+    st = book.stream
+    here = ""
+    for j, (page, idx, ln) in enumerate(st):
+        if len(ln) <= 30 and ln.lower().rstrip("s") in progression.CLASS_IDS:
+            here = ln.lower().rstrip("s")
+            continue
+        if len(ln.split()) <= 4 and _SUB_SEC.search(ln) and _headlike(ln):      # "Barbarian Paths", "Cleric Domains"
+            named = _classes_in(ln)
+            if len(named) == 1:
+                here = next(iter(named))
+                continue
+        if not here or j + 1 >= len(st):
+            continue
+        h = _head_ending_at(book, j)
+        if h is not None and _SUB_NAME.search(h[0]) and _prose(st[j + 1][2]):
+            found.add("subclass", h[0], _name_class(h[0]) or here, None, st[h[1]][0],
+                      book.excerpt(page, idx, (st[h[1]][0], st[h[1]][1])))
 
 
 def _from_children(book: _Book, found: _Found, kind: str, nodes: list[dict], node: dict, cls: str = "",
                    need_name: bool = False) -> int:
-    """Add the direct children of a section as options; returns how many were taken."""
+    """Add the direct children of a section as options (the grandchildren when no child will do: a grouping
+    level such as "Core Races"); returns how many were taken."""
     taken = 0
-    for c in _children(nodes, node):
-        name = _clean_name(c["title"])
-        if "trait" in name.lower() or not _plausible(name, kind):
-            continue
-        at = book.locate(c["start"], c["title"])
-        hint = _SUBCLASS_HINT.search(" ".join(book.lines.get(c["start"], [])[:12])) is not None
-        if need_name and not (_SUB_NAME.search(name) or hint):
-            continue
-        before = len(found.rows)
-        found.add(kind, name, cls, None, c["start"], book.excerpt(c["start"], at))
-        taken += len(found.rows) - before
+    kids = _children(nodes, node)
+    for level in (kids, [g for k in kids for g in _children(nodes, k)]):
+        candidates = 0
+        for c in level:
+            name = _clean_name(c["title"])
+            if "trait" in name.lower() or not _plausible(name, kind):
+                continue
+            at = book.locate(c["start"], c["title"])
+            hint = _SUBCLASS_HINT.search(" ".join(book.lines.get(c["start"], [])[:12])) is not None
+            if need_name and not (_SUB_NAME.search(name) or hint):
+                continue
+            candidates += 1
+            before = len(found.rows)
+            found.add(kind, name, cls, None, c["start"], book.excerpt(c["start"], at))
+            taken += len(found.rows) - before
+        if candidates:
+            break
     return taken
 
 
@@ -289,17 +519,20 @@ def extract_options(conn: sqlite3.Connection, book_id: int, doc, pages: int,
     book = _Book(conn, book_id, pages)
     found = _Found(book_id)
     spell_sections = 0
+    race_pages: list[tuple[int, int]] = []
+    feat_pages: list[tuple[int, int]] = []
     for node in nodes:
         title = node["title"]
         if "trait" in title.lower():
             continue
         first, last = node["start"], node["end"]
         if _RACE_SEC.search(title):
-            if not _from_children(book, found, "race", nodes, node):
-                _scan_heads(book, found, "race", first, last)
+            race_pages.append((first, last))
+            _from_children(book, found, "race", nodes, node)      # (a race with no bookmark is found by its traits, below)
         if _FEAT_SEC.search(title):
+            feat_pages.append((first, last))
             if not _from_children(book, found, "feat", nodes, node):
-                _scan_heads(book, found, "feat", first, last)
+                _scan_feat_heads(book, found, first, last)
         if _SPELL_SEC.search(title):
             spell_sections += 1
             _scan_spells(book, found, first, last)
@@ -312,12 +545,22 @@ def extract_options(conn: sqlite3.Connection, book_id: int, doc, pages: int,
             if not cls:
                 continue
             if not _from_children(book, found, "subclass", nodes, node, cls, need_name=not by_title):
-                _scan_heads(book, found, "subclass", first, last, cls)
-    if not spell_sections:        # no spell section to go by: the heading-plus-level-line shape is strict enough
+                _scan_sub_heads(book, found, first, last, cls)
+    _scan_race_traits(book, found, race_pages)      # whatever the outline held, the text may name more
+    _scan_feat_prereqs(book, found, feat_pages)
+    _scan_sub_names(book, found)
+    if not spell_sections:       # no spell section to go by: the heading-plus-level-line shape is strict enough
         _scan_spells(book, found, 1, pages)
+    # an excerpt is the entry's own text: it starts after its heading and ends where the next option, outline
+    # entry or chapter begins
+    bounds = {(r[6][2], r[6][3]) for r in found.rows.values()}
+    for n in nodes:
+        at = book.locate(n["start"], n["title"])
+        bounds.add((n["start"], max(at, 0)))
+    rows = [(*r[:6], book.resolve(r[6], bounds)) for r in found.rows.values()]
     conn.executemany("INSERT OR IGNORE INTO options (book_id, kind, name, class_name, level, page, excerpt) "
-                     "VALUES (?,?,?,?,?,?,?)", list(found.rows.values()))
-    return len(found.rows)
+                     "VALUES (?,?,?,?,?,?,?)", rows)
+    return len(rows)
 
 
 # --- reading the index without ever hanging a turn -------------------------------------------------------------
