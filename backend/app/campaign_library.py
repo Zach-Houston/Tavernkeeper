@@ -39,11 +39,43 @@ _WORD = re.compile(r"[A-Za-z][A-Za-z'-]{3,}")
 
 # --- the stored record ------------------------------------------------------------------------------
 
-def new_record(book: dict, chapter: int, chapter_title: str) -> dict:
+def new_record(book: dict, chapter: int, chapter_title: str, page: int | None = None) -> dict:
     """`start_chapter` is where the story began (the chapters before it are told to the DM as already dealt with).
     `finished_adventures` is for chaining adventures (filled when an adventure is completed)."""
     return {"book": book["path"], "title": book["title"], "chapter": chapter, "chapter_title": chapter_title,
-            "start_chapter": chapter, "finished_adventures": [], "used": [], "note": ""}
+            "start_chapter": chapter, "chapter_page": page, "start_page": page,
+            "finished_adventures": [], "used": [], "note": ""}
+
+
+def resolve(adv: dict | None) -> dict | None:
+    """The record with its chapter numbers brought up to date when the book was re-chaptered since they were
+    stored: the chapter (and the one the story began in) is the one that now contains the page it started on.
+    A record from before pages were kept is matched by its title instead. Nothing changes otherwise."""
+    if not adv:
+        return adv
+    outline = lk.chapter_outline(adv["book"])
+    if not outline:
+        return adv
+    out = dict(adv)
+    for key, page_key, title_key in (("chapter", "chapter_page", "chapter_title"), ("start_chapter", "start_page", None)):
+        num, page = adv.get(key), adv.get(page_key)
+        cur = next((c for c in outline if c["chapter"] == num), None)
+        title = adv.get(title_key) if title_key else None
+        if page is not None:
+            if cur is not None and cur["start_page"] == page:
+                continue
+            new = next((c for c in outline if c["start_page"] <= page <= c["end_page"]), None)
+        elif cur is not None and (title is None or cur["title"] == title):
+            new = cur                                     # up to date: remember its page for next time
+        else:
+            new = next((c for c in outline if c["title"] == title), None) if title else None
+        if new is None:
+            continue
+        out[key] = new["chapter"]
+        out[page_key] = new["start_page"] if page is None else page
+        if title_key:
+            out[title_key] = new["title"]
+    return out
 
 
 def _save(campaign_id: int, record: dict, through_message_id: int) -> None:
@@ -148,6 +180,10 @@ def turn_block(campaign: dict, history: list[dict], settings: dict | None = None
     adv = campaign.get("adventure")
     if not adv:
         return None
+    try:
+        adv = resolve(adv)
+    except sqlite3.Error:
+        pass
     head = f'## Library adventure: "{adv["title"]}" (current for this turn)\n'
     allowed = lk.library_allowed(settings)
     if not allowed:
@@ -200,6 +236,11 @@ def _turn_block(campaign: dict, history: list[dict], adv: dict, head: str, setti
 def record_used(campaign: dict, block: dict | None, through_message_id: int) -> None:
     """Remember which sections the DM was given for this turn (titles and pages only), for the Campaign tab."""
     adv = campaign.get("adventure")
+    if adv:
+        try:
+            adv = resolve(adv)
+        except sqlite3.Error:
+            pass
     if not adv or block is None or (adv.get("used") == block["used"] and adv.get("state") == block["state"]
                                     and not adv.get("note")):
         return
@@ -215,7 +256,7 @@ def apply_chapter_tags(campaign_id: int, text: str, message_id: int) -> list[dic
     the message); the new chapter is a snapshot against that message, so Rewind and Regenerate undo it."""
     tags = [" ".join(m.group(1).split()) for m in CHAPTER_TAG_RE.finditer(text or "")]
     campaign = db.get_campaign(campaign_id)
-    adv = campaign.get("adventure") if campaign else None
+    adv = resolve(campaign.get("adventure")) if campaign else None
     if not tags or not adv:
         return []
     outline = lk.chapter_outline(adv["book"])
@@ -239,8 +280,8 @@ def apply_chapter_tags(campaign_id: int, text: str, message_id: int) -> list[dic
                                   f"The story stays in chapter {record['chapter']}."})
             record = {**record, "note": notes[-1]["text"]}
         elif target["chapter"] != record["chapter"]:
-            record = {**record, "chapter": target["chapter"], "chapter_title": target["title"], "used": [],
-                      "note": ""}
+            record = {**record, "chapter": target["chapter"], "chapter_title": target["title"],
+                      "chapter_page": target["start_page"], "used": [], "note": ""}
             notes.append({"text": f"The adventure moves to chapter {target['chapter']}: {target['title']}.",
                           "ok": True})
     if record is not adv:
@@ -308,7 +349,7 @@ async def generate(path: str, chapter: int | None, level: int, name: str | None)
                              bestiary=generator._bestiary())
     user = (f'Adventure: "{book["title"]}". Chapter {chapter}: "{target["title"]}".\n'
             + "\n\n".join(f"[page {p['page']}] {p['text']}" for p in passages))
-    extra = {"template_id": "library", "adventure": new_record(book, chapter, target["title"])}
+    extra = {"template_id": "library", "adventure": new_record(book, chapter, target["title"], target["start_page"])}
     if chapter > (lk.first_content(outline) or 1):
         extra["journal"] = _catch_up(chapter)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -371,7 +412,7 @@ def adventure_status(campaign_id: int) -> dict:
     campaign = db.get_campaign(campaign_id)
     if campaign is None:
         raise HTTPException(404, "Campaign not found")
-    adv = campaign.get("adventure")
+    adv = resolve(campaign.get("adventure"))
     if not adv:
         return {"active": False}
     outline = lk.chapter_outline(adv["book"])
