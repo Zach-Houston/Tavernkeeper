@@ -431,6 +431,16 @@ textarea { resize: vertical; }
 .pick { text-align: left; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; background: var(--surface-2); }
 .pick span { font-size: 12px; color: var(--text-dim); }
 .pick.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.pick .top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.pick .top .badge { margin-left: 0; color: var(--text); }
+/* guidebook options: source tag, "DM adjudicates" badge with a tooltip, source filter row */
+.badge.src { color: var(--accent); border: 1px solid var(--border); background: transparent; }
+.badge.dm { position: relative; margin-left: 0; color: var(--warn, #e0a860); border: 1px solid currentColor; background: transparent; cursor: help; text-transform: none; letter-spacing: 0; font-weight: 500; }
+.badge.dm[data-tip]:hover::after, .badge.dm[data-tip]:focus::after { content: attr(data-tip); position: absolute; left: 0; bottom: calc(100% + 6px); width: 220px; padding: 6px 8px; border-radius: 6px; background: var(--surface-3); color: var(--text); border: 1px solid var(--border); font-size: 11px; line-height: 1.35; z-index: 5; white-space: normal; }
+.src-filter { margin: 2px 0; }
+.src-filter .lu-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.src-filter .lu-chips button.active { color: var(--accent); border-bottom: 1px solid var(--accent); }
+.libopts .sheetrow { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 0; }
 .trait-list { margin: 0; padding-left: 18px; font-size: 13px; display: flex; flex-direction: column; gap: 3px; }
 .method-tabs { display: flex; gap: 4px; }
 .method-tabs button.active { border-color: var(--accent); color: var(--accent); }

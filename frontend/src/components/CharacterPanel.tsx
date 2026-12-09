@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CharacterWizard } from "./CharacterWizard";
 import { LevelUpDialog } from "./LevelUpDialog";
+import { DmBadge, SourceTag } from "./GuidebookOptions";
 import { ABILITIES, SKILLS, type Ability, type Attack, type Character, type Resource, type SheetActionResult, type SpellSlots } from "../types";
 import {
   DeathSaves, HitDiceRow, LongRestDialog, ResourcesBlock, ShortRestDialog, StateTag, Stepper, slotsOf, resourcesOf,
@@ -306,6 +307,17 @@ export function CharacterPanel({ campaignId, onLevelUp, character, onSave, onShe
           <h4>Spells</h4>
           <ul className="plain">{c.spells.map((f, i) => <li key={i}>{f}</li>)}</ul>
         </>
+      )}
+      {(c.library_options ?? []).length > 0 && (
+        <div className="libopts">
+          <h4>Guidebook options</h4>
+          {c.library_options!.map((o, i) => (
+            <div className="sheetrow" key={i}>
+              <span>{o.name} <SourceTag source={o.source} title={`${o.book}${o.page ? `, p. ${o.page}` : ""}`} /> <span className="muted small">{o.kind}</span></span>
+              {o.dm_adjudicates && <DmBadge />}
+            </div>
+          ))}
+        </div>
       )}
       <h4>Inventory · {+(c.gold ?? 0).toFixed(2)} gp</h4>
       <ul className="plain">{c.inventory.map((f, i) => <li key={i}>{f}</li>)}</ul>

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import builder, campaign_library, consistency, content, db, embed, engine, generator, levelup, library, maps, memory, notebook, ollama, prompts, rolls, rules
+from . import builder, campaign_library, consistency, content, db, embed, engine, generator, guidebook, levelup, library, maps, memory, notebook, ollama, prompts, rolls, rules
 from .character import Character
 from .dice import DiceError
 
@@ -31,6 +31,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="AI-DnD", lifespan=lifespan)
 app.include_router(campaign_library.router)  # library adventures: before the catch-all page route
+app.include_router(guidebook.router)  # guidebook options for the wizard and level-up
 
 
 def _campaign_or_404(campaign_id: int) -> dict:
@@ -335,7 +336,7 @@ def context(campaign_id: int) -> dict:
     history = db.list_messages(campaign_id)
     block = campaign_library.turn_block(campaign, history)
     report = prompts.context_report(campaign, history, int(db.get_settings()["num_ctx"]),
-                                    engine.load_prompt_snapshot(campaign_id), adventure=block["text"] if block else "")
+                                    engine.load_prompt_snapshot(campaign_id), adventure=engine.library_turn_text(campaign, history, block))
     last = next((m for m in reversed(history) if m["role"] == "dm" and m["data"].get("stats")), None)
     report["last_reply"] = last["data"]["stats"] if last else None
     return report

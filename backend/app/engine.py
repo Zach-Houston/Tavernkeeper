@@ -9,7 +9,7 @@ import logging
 import random
 from typing import AsyncIterator, Awaitable
 
-from . import agency, campaign_library, combat, db, declared, dicefix, distances, embed, levelup, maps, maptags, ollama, prompts, referee, rolls, rules, scene, state
+from . import agency, campaign_library, combat, db, declared, dicefix, distances, embed, guidebook, levelup, maps, maptags, ollama, prompts, referee, rolls, rules, scene, state
 from .character import Character
 
 log = logging.getLogger(__name__)
@@ -531,13 +531,19 @@ async def prepare_request_async(campaign: dict, history: list[dict], num_ctx: in
     return prepare_request(campaign, history, num_ctx, semantic)
 
 
+def library_turn_text(campaign: dict, history: list[dict], block: dict | None) -> str:
+    """The library parts of this turn's newest message: the adventure block, then a passage for any guidebook
+    option of the hero's the player's message names. Never stored, never in the stable prompt."""
+    return "\n\n".join(t for t in (block["text"] if block else "", guidebook.turn_text(campaign, history)) if t)
+
+
 def prepare_request(campaign: dict, history: list[dict], num_ctx: int,
                     semantic: dict[str, float] | None = None) -> list[dict]:
     """Build the DM request and store what keeps the next one identical up to its new tail:
     a refreshed state snapshot, and the state update attached to the newest message."""
     block = campaign_library.turn_block(campaign, history)  # library passages for this turn (never stored in the prompt)
     req = prompts.build_request(campaign, history, num_ctx, load_prompt_snapshot(campaign["id"]), semantic,
-                                adventure=block["text"] if block else "")
+                                adventure=library_turn_text(campaign, history, block))
     campaign_library.record_used(campaign, block, max((m["id"] for m in history), default=0))
     if req["new_snapshot"]:
         db.add_snapshot("prompt_snapshots", campaign["id"], req["snapshot"]["base"], json.dumps(req["snapshot"]))

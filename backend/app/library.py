@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS books (
     ocr_pages    INTEGER NOT NULL DEFAULT 0,   -- pages whose text came from OCR
     chapter_count INTEGER NOT NULL DEFAULT 0,
     has_outline  INTEGER NOT NULL DEFAULT 0,
+    options_done INTEGER NOT NULL DEFAULT 0,   -- a guidebook's options (see guidebook.py) have been extracted
     level_min    INTEGER,
     level_max    INTEGER,
     updated_at   REAL NOT NULL DEFAULT 0
@@ -67,6 +68,17 @@ CREATE TABLE IF NOT EXISTS chapters (
     level_min  INTEGER,
     level_max  INTEGER,
     PRIMARY KEY (book_id, idx)
+);
+CREATE TABLE IF NOT EXISTS options (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id    INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,      -- race | subclass | spell | feat
+    name       TEXT NOT NULL,
+    class_name TEXT NOT NULL DEFAULT '',
+    level      INTEGER,            -- a spell's level
+    page       INTEGER NOT NULL,
+    excerpt    TEXT NOT NULL DEFAULT '',   -- at most 30 words, for the picker
+    UNIQUE (book_id, kind, name, class_name)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(text);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -92,6 +104,8 @@ def _connect() -> Iterator[sqlite3.Connection]:
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(books)")}
     if "ocr_pages" not in cols:      # an index made before OCR existed
         conn.execute("ALTER TABLE books ADD COLUMN ocr_pages INTEGER NOT NULL DEFAULT 0")
+    if "options_done" not in cols:   # an index made before guidebook options existed: they are filled in on the next run
+        conn.execute("ALTER TABLE books ADD COLUMN options_done INTEGER NOT NULL DEFAULT 0")
     try:
         yield conn
         conn.commit()
@@ -110,6 +124,7 @@ def _drop_content(conn: sqlite3.Connection, book_id: int) -> None:
     conn.execute("DELETE FROM pages_fts WHERE rowid >= ? AND rowid < ?",
                  (_rowid(book_id, 0), _rowid(book_id + 1, 0)))
     conn.execute("DELETE FROM chapters WHERE book_id = ?", (book_id,))
+    conn.execute("DELETE FROM options WHERE book_id = ?", (book_id,))
 
 
 # --- the path setting ------------------------------------------------------------
@@ -126,6 +141,7 @@ def _wipe(conn: sqlite3.Connection) -> None:
     """Drop every book, chapter and page, and compact the file so the text is really gone."""
     conn.execute("DELETE FROM pages_fts")
     conn.execute("DELETE FROM chapters")
+    conn.execute("DELETE FROM options")
     conn.execute("DELETE FROM books")
     conn.execute("DELETE FROM meta")
     conn.commit()
@@ -554,8 +570,8 @@ def _sync_books(conn: sqlite3.Connection, root: Path) -> list[sqlite3.Row]:
         elif (row["size"], row["mtime_ns"]) != (st_size, st_mtime) or row["kind"] != kind:
             _drop_content(conn, row["id"])
             conn.execute("UPDATE books SET kind=?, size=?, mtime_ns=?, status=?, reason=?, pages=0, "
-                         "pages_done=0, blank_pages=0, ocr_pages=0, chapter_count=0, has_outline=0, level_min=NULL, "
-                         "level_max=NULL WHERE id=?",
+                         "pages_done=0, blank_pages=0, ocr_pages=0, chapter_count=0, has_outline=0, options_done=0, "
+                         "level_min=NULL, level_max=NULL WHERE id=?",
                          (kind, st_size, st_mtime, "unreadable" if err else "pending", err, row["id"]))
     for row in conn.execute("SELECT id, rel_path FROM books").fetchall():
         if row["rel_path"] not in seen:
@@ -613,8 +629,16 @@ def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int) -
         book_lv = find_levels(front)
         if book_lv is None and lows:
             book_lv = (min(lows), max(highs))
+    if book["kind"] == "guidebook":      # races, subclasses, spells and feats for the wizard and level-up
+        try:
+            from . import guidebook
+            guidebook.extract_options(conn, book_id, doc, pages, None if has_outline else chapters)
+        except sqlite3.Error:
+            raise
+        except Exception:                # an odd book never costs its pages: it just offers no options
+            conn.execute("DELETE FROM options WHERE book_id = ?", (book_id,))
     conn.execute("UPDATE books SET status='indexed', reason=NULL, chapter_count=?, has_outline=?, level_min=?, "
-                 "level_max=?, updated_at=? WHERE id=?",
+                 "level_max=?, options_done=1, updated_at=? WHERE id=?",
                  (len(chapters), int(has_outline), book_lv[0] if book_lv else None,
                   book_lv[1] if book_lv else None, time.time(), book_id))
     conn.commit()
@@ -723,6 +747,22 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
         doc.close()
 
 
+def _extract_options_again(conn: sqlite3.Connection, root: Path, book: sqlite3.Row) -> None:
+    """Fill in the options of an already indexed guidebook from its stored pages (chapters are redone too)."""
+    try:
+        doc = _open_pdf(_long(root / book["rel_path"]))
+    except Unreadable:
+        return
+    try:
+        _finish_book(conn, book, doc, book["pages"])
+    except sqlite3.Error:
+        raise
+    except Exception:
+        pass
+    finally:
+        doc.close()
+
+
 def index_library(root: Path | str | None = None, *, reindex: bool = False, only: str | None = None,
                   stop: Callable[[], bool] | None = None) -> dict:
     """Index every book under the library folder that isn't already done. Resumable and never raises
@@ -744,11 +784,13 @@ def index_library(root: Path | str | None = None, *, reindex: bool = False, only
                 if only is None or b["rel_path"] == only:
                     _drop_content(conn, b["id"])
                     conn.execute("UPDATE books SET status='pending', reason=NULL, pages=0, pages_done=0, "
-                                 "blank_pages=0, ocr_pages=0, chapter_count=0, has_outline=0, level_min=NULL, level_max=NULL "
-                                 "WHERE id=?", (b["id"],))
+                                 "blank_pages=0, ocr_pages=0, chapter_count=0, has_outline=0, options_done=0, "
+                                 "level_min=NULL, level_max=NULL WHERE id=?", (b["id"],))
             conn.commit()
             books = conn.execute("SELECT * FROM books ORDER BY rel_path").fetchall()
         for b in books:
+            if b["status"] == "indexed" and b["kind"] == "guidebook" and not b["options_done"]                     and (only is None or b["rel_path"] == only) and not stopper():
+                _extract_options_again(conn, root, b)        # indexed before options existed
             if b["status"] in ("indexed", "unreadable"):
                 counts["skipped"] += 1
                 continue
@@ -812,6 +854,7 @@ def status() -> dict:
                     "path": r["rel_path"], "title": r["title"], "kind": r["kind"], "status": r["status"],
                     "reason": r["reason"], "pages": r["pages"], "pages_done": r["pages_done"],
                     "ocr_pages": r["ocr_pages"], "ocr": r["ocr_pages"] > 0 and r["status"] == "indexed",
+                    "options": conn.execute("SELECT COUNT(*) FROM options WHERE book_id=?", (r["id"],)).fetchone()[0],
                     "chapters": r["chapter_count"], "has_outline": bool(r["has_outline"]),
                     "level_min": r["level_min"], "level_max": r["level_max"],
                 })

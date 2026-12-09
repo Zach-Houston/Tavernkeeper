@@ -85,6 +85,53 @@ export interface Character {
   armor?: string;
   shield?: boolean;
   pending_levelup?: PendingLevelUp[];
+  /** Options taken from a guidebook in the player's library: kept with their source, the DM rules on them. */
+  library_options?: LibraryOption[];
+}
+
+export type GuidebookKind = "race" | "subclass" | "spell" | "feat";
+
+/** A guidebook option as kept on the character sheet. */
+export interface LibraryOption {
+  kind: GuidebookKind;
+  name: string;
+  class: string;
+  level: number | null;
+  book_id: number | null;
+  book: string;
+  source: string;
+  page: number | null;
+  dm_adjudicates: boolean;
+}
+
+/** A guidebook option as the options list returns it; `summary` is a short local excerpt (30 words at most). */
+export interface GuidebookOption {
+  id: number;
+  kind: GuidebookKind;
+  name: string;
+  class: string;
+  level: number | null;
+  page: number;
+  book_id: number;
+  book: string;
+  source: string;
+  dm_adjudicates: boolean;
+  summary: string;
+}
+
+export interface GuidebookSource {
+  book_id: number;
+  title: string;
+  initials: string;
+  counts: Record<GuidebookKind, number>;
+}
+
+export interface GuidebookOptions {
+  /** false with no library, no guidebook options, or while lookup is off: then no filter row is shown */
+  enabled: boolean;
+  reason: string;
+  sources: GuidebookSource[];
+  options: GuidebookOption[];
 }
 
 /** A level gained by the DM's [[level up]] or [[xp]] tag whose choices the player hasn't made yet. */
@@ -100,6 +147,9 @@ export interface LevelUpOption {
   label: string;
   summary?: string;
   level?: number;
+  /** a guidebook option: the book's initials, and the flag that the app doesn't apply its rules */
+  source?: string;
+  dm_adjudicates?: boolean;
 }
 
 export interface LevelUpSpec {
@@ -473,6 +523,8 @@ export interface LibraryBook {
   ocr_pages: number;
   ocr: boolean;
   chapters: number;
+  /** options found in a guidebook (races, subclasses, spells, feats) */
+  options?: number;
   has_outline: boolean;
   level_min: number | null;
   level_max: number | null;

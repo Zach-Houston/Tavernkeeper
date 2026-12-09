@@ -4,6 +4,7 @@ import type {
   AdventureStatus,
   Campaign,
   CampaignSummary,
+  GuidebookOptions,
   Layout,
   LibraryStatus,
   Character,
@@ -45,6 +46,8 @@ export const api = {
     request<LibraryStatus>("/library", { method: "PUT", body: JSON.stringify({ path }) }),
   indexLibrary: (opts: { reindex?: boolean; book?: string } = {}) =>
     request<{ started: boolean; already_running: boolean }>("/library/index", { method: "POST", body: JSON.stringify(opts) }),
+  guidebookOptions: (kind?: string, params: Record<string, string | number> = {}) =>
+    request<GuidebookOptions>(`/library/options?${new URLSearchParams({ ...(kind ? { kind } : {}), ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) })}`),
   stopLibrary: () => request<{ stopping: boolean }>("/library/stop", { method: "POST" }),
   templates: () => request<Template[]>("/templates"),
   campaigns: () => request<CampaignSummary[]>("/campaigns"),
