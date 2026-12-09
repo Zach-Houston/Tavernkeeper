@@ -97,7 +97,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
       // the open "What's next?" cards (a campaign with no library never has any); their hooks are written once
       api.nextOffers(campaign.id).then(async (o) => {
         setOffers(o);
-        if (o.open && !o.hooked && !hookingRef.current) {
+        if (o.open && !o.hooked && !o.hook_error && !hookingRef.current) {
           hookingRef.current = true;
           try {
             setOffers(await api.makeNextOffers(campaign.id, false));
@@ -258,6 +258,18 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
     run(`/campaigns/${campaign.id}/adventure/choose`, { card: card.id, confirm_jump: confirmJump });
   };
 
+  const retryHooks = async () => {
+    if (hookingRef.current) return;
+    hookingRef.current = true;
+    try {
+      setOffers(await api.makeNextOffers(campaign.id, false, { retry: true }));
+    } catch (e) {
+      setError(String((e as Error).message));
+    } finally {
+      hookingRef.current = false;
+    }
+  };
+
   const dismissOffers = async () => {
     const before = offers;
     try {
@@ -398,6 +410,15 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
                       ↻ Regenerate
                     </button>
                   )}
+                  {m.id === lastId && m.role === "player" && (
+                    <button
+                      className="link"
+                      onClick={() => run(`/campaigns/${campaign.id}/regenerate`, {})}
+                      title="The DM never answered this (the model may have been unreachable): ask again"
+                    >
+                      ↻ Ask the DM again
+                    </button>
+                  )}
                   <button className="link" onClick={() => rewind(m)} title="Delete this and everything after it">
                     ⤺ Rewind here
                   </button>
@@ -407,7 +428,7 @@ export function ChatView({ campaign, ready, onActivity, onCharacter, reloadKey, 
           ))}
 
           {!busy && streaming === null && offers?.open && (
-            <NextCards offers={offers} busy={busy} onChoose={chooseCard} onDismiss={dismissOffers} />
+            <NextCards offers={offers} busy={busy} onChoose={chooseCard} onDismiss={dismissOffers} onRetryHooks={retryHooks} />
           )}
 
           {streaming !== null && (

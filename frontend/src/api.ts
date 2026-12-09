@@ -78,8 +78,9 @@ export const api = {
   /** The open "What's next?" cards (no model call). */
   nextOffers: (id: number) => request<NextOffers>(`/campaigns/${id}/adventure/offers`),
   /** Open "What's next?" on request (if none is open) and have the hooks written. */
-  makeNextOffers: (id: number, ask: boolean) =>
-    request<NextOffers>(`/campaigns/${id}/adventure/offers`, { method: "POST", body: JSON.stringify({ request: ask }) }),
+  /** `hooks: false` only builds the cards (no model call); `retry` asks again after a failed hook call. */
+  makeNextOffers: (id: number, ask: boolean, opts: { hooks?: boolean; retry?: boolean } = {}) =>
+    request<NextOffers>(`/campaigns/${id}/adventure/offers`, { method: "POST", body: JSON.stringify({ request: ask, ...opts }) }),
   dismissNextOffers: (id: number) => request<{ open: false }>(`/campaigns/${id}/adventure/offers/dismiss`, { method: "POST" }),
   leaveAdventure: (id: number) => request<NextOffers>(`/campaigns/${id}/adventure/leave`, { method: "POST" }),
   revision: (id: number) => request<{ revision: string }>(`/campaigns/${id}/revision`),

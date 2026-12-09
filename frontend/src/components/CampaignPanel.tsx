@@ -235,7 +235,7 @@ function AdventureBlock({ campaign, onChainChange }: { campaign: Campaign; onCha
           type="button"
           disabled={working}
           title={lookup.ok ? "Offer two or three ways on: the DM writes the hooks, you pick" : `The road card works without the library. ${lookup.reason}`}
-          onClick={() => chain(() => api.makeNextOffers(campaign.id, true))}
+          onClick={() => chain(() => api.makeNextOffers(campaign.id, true, { hooks: false }))}
         >
           {working ? "Opening…" : "What's next?"}
         </button>
