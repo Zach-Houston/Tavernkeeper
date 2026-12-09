@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { Campaign } from "../types";
+import { api } from "../api";
+import type { AdventureStatus, Campaign } from "../types";
 
 type Fields = Pick<
   Campaign,
@@ -102,6 +103,7 @@ export function CampaignPanel({ campaign, onSave, onCondense, onAudit, onDelete 
         }
       }}
     >
+      <AdventureBlock campaign={campaign} />
       {FIELDS.map((f) => (
         <label key={f.key}>
           {f.label}
@@ -179,6 +181,49 @@ export function CampaignPanel({ campaign, onSave, onCondense, onAudit, onDelete 
         </button>
       </div>
     </form>
+  );
+}
+
+/** The library adventure in play: chapter, level range and the sections the DM was given this turn (titles and pages only). */
+function AdventureBlock({ campaign }: { campaign: Campaign }) {
+  const [info, setInfo] = useState<AdventureStatus | null>(null);
+  const stamp = JSON.stringify(campaign.adventure ?? null);
+  useEffect(() => {
+    let live = true;
+    api.adventure(campaign.id).then((a) => live && setInfo(a)).catch(() => live && setInfo(null));
+    return () => { live = false; };
+  }, [campaign.id, stamp]);
+  if (!info) return null;
+  if (!info.active) {
+    return (
+      <div className="adventure-block">
+        <strong>Adventure</strong>
+        <small className="muted">No library adventure in play. The DM runs on the campaign notes.</small>
+      </div>
+    );
+  }
+  const levels = info.level_min == null ? "" : info.level_max == null || info.level_max === info.level_min
+    ? ` · level ${info.level_min}` : ` · levels ${info.level_min}-${info.level_max}`;
+  return (
+    <div className="adventure-block">
+      <strong>Adventure: {info.title}</strong>
+      {info.available ? (
+        <span>Chapter {info.chapter} of {info.chapters} · {info.chapter_title}{levels}</span>
+      ) : (
+        <small className="muted">
+          This book is no longer in your library index. The DM runs on the campaign notes until it is indexed again.
+        </small>
+      )}
+      {info.available && !info.lookup_allowed && <small className="muted">{info.reason}</small>}
+      {info.note && <small className="muted">{info.note}</small>}
+      {info.available && info.lookup_allowed && (
+        <small className="muted">
+          Used this turn: {info.used.length
+            ? info.used.map((u) => `${u.title} (p. ${u.page})`).join("; ")
+            : "nothing yet"}
+        </small>
+      )}
+    </div>
   );
 }
 

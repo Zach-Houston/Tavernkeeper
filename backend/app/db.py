@@ -120,6 +120,15 @@ CREATE TABLE IF NOT EXISTS layouts (
     created_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_layouts_campaign ON layouts(campaign_id, id);
+-- The library adventure the campaign follows: book, current chapter, sections used (JSON; see campaign_library.py).
+CREATE TABLE IF NOT EXISTS adventures (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id        INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    through_message_id INTEGER NOT NULL,
+    content            TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_adventures_campaign ON adventures(campaign_id, id);
 -- The combat tracker's state (JSON; see combat.py).
 CREATE TABLE IF NOT EXISTS encounters (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -228,6 +237,8 @@ def get_campaign(campaign_id: int) -> dict | None:
     campaign["combat"] = json.loads(combat["content"]) if combat else None
     layout = latest_snapshot("layouts", campaign_id)
     campaign["layout"] = maps.load(layout["content"] if layout else "")
+    adventure = latest_snapshot("adventures", campaign_id)
+    campaign["adventure"] = json.loads(adventure["content"]) if adventure else None  # a library adventure in play
     return campaign
 
 
@@ -275,6 +286,8 @@ def create_campaign(fields: dict) -> dict:
     for table, key in SNAPSHOT_TABLES.items():
         if fields.get(key):
             add_snapshot(table, campaign_id, 0, fields[key])
+    if fields.get("adventure"):
+        add_snapshot("adventures", campaign_id, 0, json.dumps(fields["adventure"]))
     return get_campaign(campaign_id)  # type: ignore[return-value]
 
 
@@ -389,7 +402,7 @@ SNAPSHOT_TABLES = {"chronicles": "chronicle", "notebooks": "notebook", "codices"
 
 # Versioned like the others but internal: the DM prompt's state snapshot (JSON). Not loaded onto
 # the campaign, since it's large and only the prompt builder needs it.
-INTERNAL_SNAPSHOT_TABLES = ("prompt_snapshots", "encounters", "layouts")
+INTERNAL_SNAPSHOT_TABLES = ("prompt_snapshots", "encounters", "layouts", "adventures")
 
 
 def _table(table: str) -> str:

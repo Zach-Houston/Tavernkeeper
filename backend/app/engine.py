@@ -9,7 +9,7 @@ import logging
 import random
 from typing import AsyncIterator, Awaitable
 
-from . import agency, combat, db, declared, dicefix, distances, embed, levelup, maps, maptags, ollama, prompts, referee, rolls, rules, scene, state
+from . import agency, campaign_library, combat, db, declared, dicefix, distances, embed, levelup, maps, maptags, ollama, prompts, referee, rolls, rules, scene, state
 from .character import Character
 
 log = logging.getLogger(__name__)
@@ -535,7 +535,10 @@ def prepare_request(campaign: dict, history: list[dict], num_ctx: int,
                     semantic: dict[str, float] | None = None) -> list[dict]:
     """Build the DM request and store what keeps the next one identical up to its new tail:
     a refreshed state snapshot, and the state update attached to the newest message."""
-    req = prompts.build_request(campaign, history, num_ctx, load_prompt_snapshot(campaign["id"]), semantic)
+    block = campaign_library.turn_block(campaign, history)  # library passages for this turn (never stored in the prompt)
+    req = prompts.build_request(campaign, history, num_ctx, load_prompt_snapshot(campaign["id"]), semantic,
+                                adventure=block["text"] if block else "")
+    campaign_library.record_used(campaign, block, max((m["id"] for m in history), default=0))
     if req["new_snapshot"]:
         db.add_snapshot("prompt_snapshots", campaign["id"], req["snapshot"]["base"], json.dumps(req["snapshot"]))
     if req["attach"]:
@@ -589,6 +592,8 @@ async def run_dm(campaign_id: int) -> AsyncIterator[dict]:
                 db.add_message(campaign_id, "dm", text.strip(), {"requests": _pending_requests(text), "partial": True})
         fight = _apply_combat_tags(campaign, text, dm_msg["id"])
         if fight is not None:
+            dm_msg = db.get_message(dm_msg["id"])
+        if campaign_library.apply_chapter_tags(campaign_id, text, dm_msg["id"]):
             dm_msg = db.get_message(dm_msg["id"])
         layout = None
         if fight is not None or maptags.has_tags(text):

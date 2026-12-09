@@ -285,3 +285,40 @@ def find_setting_place(place: str, *, max_passages: int = SETTING_PASSAGES, max_
         used += _tokens(r["text"])
         out.append(r)
     return out
+
+
+def chapter_start(book: str | int, chapter: int | str, *, max_passages: int = 3, max_words: int = DEFAULT_WORDS,
+                  max_tokens: int = MAX_TOKENS, settings: dict | None = None) -> list[dict]:
+    """The first pages of one chapter, in page order (what an opening scene or a catch-up needs), with the
+    same caps and the same off-machine guard as `find_passages`. Pages with no text are skipped.
+    Each result: {book, chapter, chapter_title, page, scope: 'chapter', score: 0.0, text}."""
+    if not library_allowed(settings) or not library.index_path().exists():
+        return []
+    max_passages = max(1, min(int(max_passages), MAX_PASSAGES))
+    max_words = max(20, min(int(max_words), MAX_WORDS))
+    budget = max(50, min(int(max_tokens), MAX_TOKENS))
+    with library._connect() as conn:
+        b = _book(conn, book)
+        cur = _chapter(_chapters(conn, b["id"]), chapter) if b is not None else None
+        if b is None or cur is None:
+            return []
+        rows = conn.execute("SELECT rowid, text FROM pages_fts WHERE rowid >= ? AND rowid <= ? ORDER BY rowid",
+                            (library._rowid(b["id"], cur["start_page"]),
+                             library._rowid(b["id"], cur["end_page"]))).fetchall()
+        out, used = [], 0
+        for r in rows:
+            if len(out) >= max_passages:
+                break
+            excerpt = _excerpt(r["text"], [], max_words)
+            if not excerpt.strip():
+                continue
+            room = budget - used
+            if _tokens(excerpt) > room:
+                if room < 40:
+                    break
+                excerpt = " ".join(excerpt.split()[:max(10, int(room * 4 / 6))])
+            used += _tokens(excerpt)
+            out.append({"book": b["title"], "chapter": cur["idx"], "chapter_title": cur["title"],
+                        "page": r["rowid"] - b["id"] * library.PAGE_ROWID_SPAN, "scope": "chapter",
+                        "score": 0.0, "text": excerpt})
+    return out

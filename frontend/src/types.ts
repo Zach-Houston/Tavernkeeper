@@ -210,7 +210,22 @@ export interface Campaign {
   atlas_through: number;
   combat: CombatState | null;
   layout?: Layout;
+  /** The library adventure in play (backend/app/campaign_library.py), or null. */
+  adventure?: { book: string; title: string; chapter: number; chapter_title: string; finished_adventures: unknown[] } | null;
 }
+
+export interface LibraryAdventure {
+  path: string; title: string; pages: number; level_min: number | null; level_max: number | null;
+  chapters: { chapter: number; title: string; start_page: number | null; end_page: number | null; level_min: number | null; level_max: number | null }[];
+}
+export interface AdventureList { adventures: LibraryAdventure[]; lookup_allowed: boolean; reason: string }
+export type AdventureStatus =
+  | { active: false }
+  | {
+      active: true; title: string; chapter: number; chapter_title: string; chapters: number; available: boolean;
+      level_min: number | null; level_max: number | null; note: string; lookup_allowed: boolean; reason: string;
+      used: { chapter: number; title: string; page: number }[];
+    };
 
 export interface MapArea { id: string; name: string; x: number; y: number; w: number; h: number; note?: string }
 export interface MapExit {
