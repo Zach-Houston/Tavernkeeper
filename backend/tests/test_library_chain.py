@@ -649,3 +649,18 @@ def test_chain_the_road_record_keeps_the_turn_block_and_lore_working(client, dm)
     dm.script.append("Fine.")
     play(client, c["id"], "I rest")
     assert "Finished adventures" in last_user(dm.sent[-1]) and "Ashfall Ridge" in last_user(dm.sent[-1])
+
+
+def test_chain_the_off_block_header_has_no_book_title_and_the_road_passes_resolve(client, dm):
+    c = start(client)
+    campaign = db.get_campaign(c["id"])
+    off = campaign_library.turn_block(campaign, [], {**db.get_settings(), "ollama_url": "http://10.0.0.9:11434"})
+    assert off["state"] == "off" and "Ashfall" not in off["text"] and "Library adventure (current" in off["text"]
+    finish(client, dm, c["id"], level=3)
+    road = db.get_campaign(c["id"])["adventure"]
+    assert campaign_library.resolve(road) == road                              # no book: nothing to re-chapter
+    dm.script.append("Bridge.")
+    crown = card(offers(client, c["id"]), "adventure", "Hollow Crown Reach")
+    events(choose(client, c["id"], crown["id"]))
+    adv = record(c["id"])
+    assert adv["chapter_page"] is not None and adv["chapter_page"] == adv["start_page"]

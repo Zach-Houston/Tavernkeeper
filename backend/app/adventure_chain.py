@@ -59,12 +59,29 @@ def _last_id(campaign_id: int) -> int:
 
 def _blank() -> dict:
     return {"book": "", "title": "", "chapter": 0, "chapter_title": "", "start_chapter": 0,
-            "finished_adventures": [], "used": [], "note": ""}
+            "chapter_page": None, "start_page": None, "finished_adventures": [], "used": [], "note": ""}
+
+
+def _resolved(adv: dict | None) -> dict | None:
+    """The record with its chapter numbers brought up to date if the book was re-chaptered (see
+    `campaign_library.resolve`; a record with no book, "the road", passes through unchanged)."""
+    try:
+        return cl.resolve(adv)
+    except Exception:       # an index that is busy: the stored numbers will do
+        return adv
+
+
+def page_of(path: str, chapter: int) -> int | None:
+    """The page a chapter starts on, kept in records so they survive a re-chaptering of the book."""
+    try:
+        return next((c["start_page"] for c in lk.chapter_outline(path) if c["chapter"] == chapter), None)
+    except Exception:
+        return None
 
 
 def base_record(campaign: dict) -> dict:
     """The campaign's record, or a fresh one (the road) for a campaign that has followed no adventure."""
-    return dict(campaign.get("adventure") or _blank())
+    return dict(_resolved(campaign.get("adventure")) or _blank())
 
 
 def _save(campaign_id: int, record: dict, through: int | None = None) -> None:
@@ -359,7 +376,7 @@ def after_reply(campaign_id: int, text: str, message_id: int) -> list[dict]:
     chapter; otherwise refused with a note the DM reads next turn) and the end of a pending bridge. Everything
     is a snapshot against this message, so Rewind and Regenerate undo it. Returns the notes written."""
     campaign = db.get_campaign(campaign_id)
-    adv = campaign.get("adventure") if campaign else None
+    adv = _resolved(campaign.get("adventure")) if campaign else None
     if not adv:
         return []
     notes: list[dict] = []
@@ -539,7 +556,7 @@ def dismiss_offers(campaign_id: int) -> dict:
 def leave_adventure(campaign_id: int) -> dict:
     """Leave the adventure in play (recorded as left, never offered again) and open "What's next?"."""
     campaign = _campaign(campaign_id)
-    adv = campaign.get("adventure")
+    adv = _resolved(campaign.get("adventure"))
     if not cl.following(adv):
         raise HTTPException(400, "No library adventure is in play.")
     fin = [*adv.get("finished_adventures", []), _finished_entry(campaign, adv, "left")]
@@ -586,12 +603,15 @@ def choose(campaign_id: int, card_id: str, confirm_jump: bool = False) -> dict:
     if leaving is not None:
         if card["kind"] == "adventure" and card.get("side_quest") and not suspended:
             suspended = {k: leaving.get(k, "") for k in ("book", "title", "chapter", "chapter_title", "start_chapter")}
+            suspended.update({k: leaving.get(k) for k in ("chapter_page", "start_page")})
         else:
             finished.append(_finished_entry(campaign, leaving, "left"))
     world = adv.get("world") if isinstance(adv.get("world"), dict) else campaign_world(adv)
     if card["kind"] == "return":
         new = {**_blank(), "book": suspended["book"], "title": suspended["title"], "chapter": suspended["chapter"],
-               "chapter_title": suspended.get("chapter_title", ""), "start_chapter": suspended.get("start_chapter", suspended["chapter"])}
+               "chapter_title": suspended.get("chapter_title", ""), "start_chapter": suspended.get("start_chapter", suspended["chapter"]),
+               "chapter_page": suspended.get("chapter_page"), "start_page": suspended.get("start_page")}
+        new = _resolved(new)            # the book may have been re-chaptered while it waited
         suspended = None
         world = world_of(new["book"])
     elif card["kind"] == "adventure":
@@ -601,7 +621,8 @@ def choose(campaign_id: int, card_id: str, confirm_jump: bool = False) -> dict:
                              "outcome": "left"})
             suspended = None
         new = {**_blank(), "book": card["book"], "title": card["title"], "chapter": card["chapter"],
-               "chapter_title": card["chapter_title"], "start_chapter": card["chapter"]}
+               "chapter_title": card["chapter_title"], "start_chapter": card["chapter"],
+               "chapter_page": (pg := page_of(card["book"], card["chapter"])), "start_page": pg}
         world = world_of(card["book"])
     else:
         new = _blank()

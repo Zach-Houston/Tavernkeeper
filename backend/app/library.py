@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS books (
     chapter_count INTEGER NOT NULL DEFAULT 0,
     has_outline  INTEGER NOT NULL DEFAULT 0,
     options_done INTEGER NOT NULL DEFAULT 0,   -- a guidebook's options (see guidebook.py) have been extracted
+    chapters_ver INTEGER NOT NULL DEFAULT 0,   -- CHAPTERS_VERSION the chapters were last built with
     level_min    INTEGER,
     level_max    INTEGER,
     updated_at   REAL NOT NULL DEFAULT 0
@@ -106,6 +107,8 @@ def _connect(timeout: float = 30) -> Iterator[sqlite3.Connection]:
         conn.execute("ALTER TABLE books ADD COLUMN ocr_pages INTEGER NOT NULL DEFAULT 0")
     if "options_done" not in cols:   # an index made before guidebook options existed: they are filled in on the next run
         conn.execute("ALTER TABLE books ADD COLUMN options_done INTEGER NOT NULL DEFAULT 0")
+    if "chapters_ver" not in cols:   # chapters made by an older rule: rebuilt from the stored pages on the next run
+        conn.execute("ALTER TABLE books ADD COLUMN chapters_ver INTEGER NOT NULL DEFAULT 0")
     try:
         yield conn
         conn.commit()
@@ -368,14 +371,15 @@ _SINGLE_PATTERNS = [
 ]
 
 
-def find_levels(text: str) -> tuple[int, int] | None:
-    """The first level (or level range) a text says its characters should be, or None."""
+def find_levels(text: str, strict: bool = False) -> tuple[int, int] | None:
+    """The first level (or level range) a text says its characters should be, or None. `strict` (for a
+    whole chapter, where a stray "Level 5" line is more likely a table) leaves out the bare "Level N" line."""
     for pat in _RANGE_PATTERNS:
         for m in pat.finditer(text):
             lo, hi = int(m.group(1)), int(m.group(2))
             if 1 <= lo <= hi <= 20:
                 return lo, hi
-    for pat in _SINGLE_PATTERNS:
+    for pat in (_SINGLE_PATTERNS[:-1] if strict else _SINGLE_PATTERNS):
         for m in pat.finditer(text):
             lv = int(m.group(1))
             if 1 <= lv <= 20:
@@ -383,17 +387,99 @@ def find_levels(text: str) -> tuple[int, int] | None:
     return None
 
 
-_HEADING = re.compile(r"^\s*(chapter|part|appendix|act)\s+([0-9ivxlc]+|[a-z]+)\b[^\n]{0,80}$", re.I)
+_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+          "seventeen eighteen nineteen twenty").split()
+_NUM = (r"(?:\d{1,3}|[IVXLC]{1,6}|(?i:" + "|".join(_WORDS) + r"))")
+_HEADING = re.compile(r"^\W{0,3}(?i:(chapter|part|episode|act|appendix))\s+(" + _NUM
+                      + r"|(?i:[a-z]))\b\s*[:.\-–—]?\s*([^\n]{0,70})$")
+HEAD_LINES = 5                  # how far down a page a chapter heading may sit (a running header comes first)
+MIN_CHAPTER_PAGES = 2
+
+
+def _roman(s: str) -> int | None:
+    vals = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
+    if not s or any(c not in vals for c in s):
+        return None
+    total = 0
+    for i, c in enumerate(s):
+        total += -vals[c] if i + 1 < len(s) and vals[c] < vals[s[i + 1]] else vals[c]
+    return total
+
+
+def _num_value(token: str):
+    if token.isdigit():
+        return int(token)
+    if token.lower() in _WORDS:
+        return _WORDS.index(token.lower()) + 1
+    return _roman(token) or token.lower()
+
+
+def _heading_at(lines: list[str], i: int):
+    """(keyword, number value, title) when line i is a chapter heading, else None."""
+    m = _HEADING.match(lines[i].strip())
+    if not m:
+        return None
+    rest = m.group(3).strip()
+    if rest.endswith(".") and len(rest.split()) > 6:
+        return None                                  # a sentence that happens to start with "Part 2 ..."
+    if not rest and i + 1 < len(lines):              # "CHAPTER THREE" with the title on the next line
+        nxt = lines[i + 1].strip()
+        if nxt and len(nxt) <= 60 and not nxt.endswith(".") and not _HEADING.match(nxt):
+            rest = nxt
+    kw = m.group(1).lower()
+    token = m.group(2).capitalize() if m.group(2).lower() in _WORDS else m.group(2)
+    title = f"{kw.capitalize()} {token}" + (f": {rest}" if rest else "")
+    return kw, _num_value(m.group(2)), title
 
 
 def detect_headings(first_lines: list[tuple[int, str]]) -> list[tuple[str, int]]:
-    """Fallback chapters for a book with no outline: pages that open with 'Chapter N ...' style lines."""
-    out: list[tuple[str, int]] = []
+    return [(t, p) for t, p, _k in _detect(first_lines)]
+
+
+def _detect(first_lines: list[tuple[int, str]]) -> list[tuple[str, int, tuple]]:
+    """Fallback chapters for a book with no usable outline: pages that open with 'Chapter N ...', 'CHAPTER
+    THREE', 'Part 2', 'Episode 1', 'Act II' style lines. A heading repeated as a running header or footer
+    (on half the pages, or again on later pages of its own chapter) starts a chapter only once."""
+    found: list[tuple[int, tuple, str]] = []
+    pages_with: dict[tuple, int] = {}
     for page, text in first_lines:
-        for line in text.splitlines()[:4]:
-            if _HEADING.match(line):
-                out.append((line.strip()[:120], page))
+        lines = [ln for ln in text.splitlines() if ln.strip()][:HEAD_LINES]
+        keys_here = set()
+        for i in range(len(lines)):
+            h = _heading_at(lines, i)
+            if h:
+                kv = (h[0], h[1])
+                if kv not in keys_here:
+                    keys_here.add(kv)
+                    found.append((page, kv, h[2]))
                 break
+        for kv in keys_here:
+            pages_with[kv] = pages_with.get(kv, 0) + 1
+    total = max(len(first_lines), 1)
+    out: list[tuple[str, int, tuple]] = []
+    seen: set = set()
+    for page, kv, title in found:
+        if kv in seen or (pages_with[kv] >= 5 and pages_with[kv] * 2 >= total):
+            continue                                  # a header or footer, not a chapter start
+        seen.add(kv)
+        out.append((title[:120], page, kv))
+    return out
+
+
+def merge_short(chapters: list[tuple[str, int, tuple]], pages: int,
+                min_pages: int = MIN_CHAPTER_PAGES) -> list[tuple[str, int]]:
+    """Drop chapters shorter than `min_pages` into the one before (a heading that isn't a real chapter start).
+    A short one that numbers on from the one before it ("Chapter 4" after "Chapter 3") is a real, brief chapter."""
+    out: list[tuple[str, int]] = []
+    last: tuple | None = None
+    for i, (title, start, key) in enumerate(chapters):
+        end = (chapters[i + 1][1] - 1) if i + 1 < len(chapters) else pages
+        follows = (last is not None and last[0] == key[0] and isinstance(last[1], int)
+                   and isinstance(key[1], int) and key[1] == last[1] + 1)
+        if out and end - start + 1 < min_pages and not follows:
+            continue
+        out.append((title, start))
+        last = key
     return out
 
 
@@ -498,21 +584,170 @@ def _ocr_page(doc, index: int) -> str:
                      if len(item) > 1 and item[1] and _score(item) >= OCR_MIN_SCORE)
 
 
-def _outline(doc, pages: int) -> list[tuple[str, int]]:
-    """(title, 1-based start page) of the top outline level, or two levels when the top is too short."""
+# --- chapters from the outline ---------------------------------------------------------------
+# Real PDFs put the wrong level on top: a wrapper entry holding the whole book, a bookmark per page,
+# parts above the chapters. The outline is read as a tree and the level whose entries look like chapters
+# is chosen; an outline that can't give chapters falls back to headings in the page text.
+
+CHAPTERS_VERSION = 2          # bump when the chapter rules change: indexed books are rebuilt from their stored pages
+WRAPPER_SHARE = 0.8           # one entry covering this much of the book (besides its siblings) is a wrapper
+MAX_CHAPTERS = 60
+PLAUSIBLE_COUNT = (3, 40)
+PLAUSIBLE_MEDIAN = 3          # pages
+_KEYWORD_TITLE = re.compile(r"^\W{0,3}(?i:(?:chapter|part|episode|act|session|book|adventure|scene)\s+"
+                            r"(?:\d{1,3}|[IVXLC]{1,6}|(?i:" + "|".join(_WORDS) + r"))\b)")
+_NUMBERED_TITLE = re.compile(r"^\d{1,2}[.:)]?\s+[A-Za-z]")
+_NUMERIC_TITLE = re.compile(r"^(?:(?i:p|pg|page|pp)\.?\s*)?[\dIVXLC]{1,5}$")
+
+
+def _toc_entries(doc, pages: int) -> list[tuple[int, str, int]]:
+    """(level, title, 1-based page) of every bookmark in document order; [] when there are none."""
     try:
-        items = []
+        out = []
         for it in doc.get_toc():
             dest = it.get_dest()
-            items.append((it.level, (it.get_title() or "").strip(), dest.get_index() if dest else None))
+            index = dest.get_index() if dest else None
+            title = re.sub(r"\s+", " ", (it.get_title() or "")).strip()
+            if title and index is not None and 0 <= index < pages:
+                out.append((int(it.level), title, index + 1))
+        return out
     except Exception:
         return []
-    items = [(lv, t, pi) for lv, t, pi in items if t and pi is not None and 0 <= pi < pages]
-    for max_level in (0, 1):
-        picked = [(t, pi + 1) for lv, t, pi in items if lv <= max_level]
-        if len(picked) >= 2:
-            return picked
-    return [(t, pi + 1) for _, t, pi in items][:1] if len(items) == 1 else []
+
+
+def _outline_tree(entries: list[tuple[int, str, int]], pages: int) -> list[dict]:
+    roots: list[dict] = []
+    stack: list[tuple[int, dict]] = []
+    for level, title, page in entries:
+        node = {"title": title, "page": page, "children": [], "end": pages}
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        (stack[-1][1]["children"] if stack else roots).append(node)
+        stack.append((level, node))
+
+    def ends(siblings: list[dict], parent_end: int) -> None:
+        for i, n in enumerate(siblings):
+            n["end"] = max(n["page"], (siblings[i + 1]["page"] - 1) if i + 1 < len(siblings) else parent_end)
+            ends(n["children"], n["end"])
+    ends(roots, pages)
+    return roots
+
+
+def _span(n: dict) -> int:
+    return n["end"] - n["page"] + 1
+
+
+def _unwrap(nodes: list[dict], pages: int, depth: int = 0) -> list[dict]:
+    """A single top entry (or one covering most of the book besides its siblings) that has children is the
+    book's wrapper: its children are the chapters (again, if they too are wrapped)."""
+    if depth >= 3 or not nodes:
+        return nodes
+    for i, n in enumerate(nodes):
+        others = sum(_span(m) for m in nodes if m is not n)
+        body = max(pages - others, 1)
+        if n["children"] and _span(n) >= WRAPPER_SHARE * body:
+            return nodes[:i] + _unwrap(n["children"], pages, depth + 1) + nodes[i + 1:]
+    return nodes
+
+
+def _cut(nodes: list[dict], depth: int) -> list[dict]:
+    """The entries `depth` levels down; an entry with nothing below it stays as it is."""
+    if depth == 0:
+        return nodes
+    out: list[dict] = []
+    for n in nodes:
+        out += _cut(n["children"], depth - 1) if n["children"] else [n]
+    return out
+
+
+def _candidate(nodes: list[dict]) -> list[tuple[str, int]]:
+    """(title, start page) in page order, one entry per start page (the first)."""
+    out: list[tuple[str, int]] = []
+    for n in sorted(nodes, key=lambda n: n["page"]):
+        if not out or n["page"] != out[-1][1]:
+            out.append((n["title"], n["page"]))
+    return out
+
+
+def _spans(chap: list[tuple[str, int]], pages: int) -> list[int]:
+    return [((chap[i + 1][1] - 1) if i + 1 < len(chap) else pages) - chap[i][1] + 1 for i in range(len(chap))]
+
+
+def _median(values: list[int]) -> float:
+    v = sorted(values)
+    return (v[len(v) // 2] + v[(len(v) - 1) // 2]) / 2 if v else 0
+
+
+def _rejected(chap: list[tuple[str, int]], pages: int) -> bool:
+    """A page-per-bookmark or numeric outline is not chapters."""
+    n = len(chap)
+    if n == 0 or n > 400:
+        return True
+    if sum(1 for t, _ in chap if _NUMERIC_TITLE.match(t.strip())) * 2 >= n:
+        return True
+    return n >= 8 and sum(1 for s in _spans(chap, pages) if s <= 1) >= 0.6 * n
+
+
+def _named_score(chap: list[tuple[str, int]]) -> int:
+    """How many entries look like chapters by their titles ('Chapter 3', 'Part II', '4. The Mill'); 0 when too few."""
+    n = len(chap)
+    kw = sum(1 for t, _ in chap if _KEYWORD_TITLE.match(t))
+    if kw >= 2 and kw * 5 >= n * 2:
+        return kw
+    nums = sum(1 for t, _ in chap if _NUMBERED_TITLE.match(t))
+    return nums if nums >= 3 and nums * 5 >= n * 3 else 0
+
+
+def _content_spans(chap: list[tuple[str, int]], pages: int) -> list[int]:
+    """Page spans of the entries that are not front or back matter (a cover and credits are one page each)."""
+    from . import library_lookup
+    spans = _spans(chap, pages)
+    entries = [{"title": t, "start_page": p, "end_page": p + s - 1} for (t, p), s in zip(chap, spans)]
+    return [s for s, k in zip(spans, library_lookup.classify_matter(entries)) if k is None]
+
+
+def choose_outline_chapters(entries: list[tuple[int, str, int]], pages: int) -> tuple[list[tuple[str, int]], bool]:
+    """(chapters, good): the outline level that looks like chapters. `good` is False when the best that
+    could be found is only a guess (few or short entries); [] when every level is page-per-bookmark or numeric."""
+    roots = _unwrap(_outline_tree(entries, pages), pages)
+    cands: list[list[tuple[str, int]]] = []
+    for depth in range(3):
+        c = _candidate(_cut(roots, depth))
+        if c and c not in cands:
+            cands.append(c)
+    ok = [c for c in cands if not _rejected(c, pages) and len(c) <= MAX_CHAPTERS]
+    named = [(_named_score(c), -i, c) for i, c in enumerate(ok) if _named_score(c)]
+    if named:
+        return max(named, key=lambda t: t[:2])[2], True
+    plausible = [c for c in ok if PLAUSIBLE_COUNT[0] <= len(c) <= PLAUSIBLE_COUNT[1]
+                 and _median(_content_spans(c, pages)) >= PLAUSIBLE_MEDIAN]
+    if plausible:
+        pick = plausible[0]
+        if len(_content_spans(pick, pages)) < 5:
+            deeper = [c for c in plausible[1:] if len(_content_spans(c, pages)) >= 5]
+            pick = deeper[0] if deeper else pick
+        return pick, True
+    several = [c for c in ok if len(c) >= 2]
+    if several:
+        return max(several, key=lambda c: _median(_spans(c, pages))), False
+    return (ok[0], False) if ok else ([], False)
+
+
+def _outline(doc, pages: int) -> list[tuple[str, int]]:
+    """(title, 1-based start page) of the outline level that holds the chapters ([] if it has none)."""
+    return choose_outline_chapters(_toc_entries(doc, pages), pages)[0]
+
+
+def pick_chapters(doc, pages: int, first_lines: list[tuple[int, str]]) -> tuple[list[tuple[str, int]], bool]:
+    """(chapters, from_outline): the outline's chapters when it gives some, else headings found in the
+    page text (short ones merged into the one before), else whatever the outline could offer."""
+    chap, good = choose_outline_chapters(_toc_entries(doc, pages), pages)
+    if good:
+        return chap, True
+    heads = merge_short(_detect(first_lines), pages)
+    if len(heads) >= 2 and len(heads) > len(chap) or (heads and not chap):
+        return heads, False
+    return chap, bool(chap)
 
 
 def _reason_for_non_pdf(path: Path) -> str:
@@ -628,14 +863,23 @@ def _page_texts(conn: sqlite3.Connection, book_id: int, first: int, last: int,
     return [(r["rowid"] - book_id * PAGE_ROWID_SPAN, r["text"]) for r in rows]
 
 
-def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int) -> None:
-    """Chapters, level ranges and the final status, from the stored pages. Safe to repeat."""
+CHAPTER_LEVEL_PAGES = 4        # a chapter's own level range is looked for in its first pages, then in all of it
+
+
+def _chapter_levels(conn: sqlite3.Connection, book_id: int, start: int, end: int):
+    first = "\n".join(t for _, t in _page_texts(conn, book_id, start, min(end, start + CHAPTER_LEVEL_PAGES - 1)))
+    lv = find_levels(first)
+    if lv is None and end >= start + CHAPTER_LEVEL_PAGES:
+        lv = find_levels("\n".join(t for _, t in _page_texts(conn, book_id, start, end)), strict=True)
+    return lv
+
+
+def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int, options: bool = True) -> None:
+    """Chapters, level ranges and the final status, from the stored pages. Safe to repeat. `options=False`
+    leaves a guidebook's stored options alone (a chapters-only rebuild)."""
     book_id = book["id"]
-    chapters = _outline(doc, pages)
-    has_outline = bool(chapters)
-    if not chapters:
-        firsts = _page_texts(conn, book_id, 1, pages, chars=400)
-        chapters = detect_headings(firsts)
+    firsts = _page_texts(conn, book_id, 1, pages, chars=600)
+    chapters, has_outline = pick_chapters(doc, pages, firsts)
     chapters = sorted(dict.fromkeys(chapters), key=lambda c: c[1])
     conn.execute("DELETE FROM chapters WHERE book_id = ?", (book_id,))
     adventure = book["kind"] == "adventure"
@@ -643,13 +887,10 @@ def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int) -
     for i, (title, start) in enumerate(chapters):
         end = (chapters[i + 1][1] - 1) if i + 1 < len(chapters) else pages
         end = max(end, start)
-        lv = None
-        if adventure:
-            text = "\n".join(t for _, t in _page_texts(conn, book_id, start, min(end, start + 3)))
-            lv = find_levels(text)
-            if lv:
-                lows.append(lv[0])
-                highs.append(lv[1])
+        lv = _chapter_levels(conn, book_id, start, end) if adventure else None
+        if lv:
+            lows.append(lv[0])
+            highs.append(lv[1])
         conn.execute("INSERT INTO chapters (book_id, idx, title, start_page, end_page, level_min, level_max) "
                      "VALUES (?,?,?,?,?,?,?)", (book_id, i + 1, title[:200], start, end,
                                                 lv[0] if lv else None, lv[1] if lv else None))
@@ -657,9 +898,9 @@ def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int) -
     if adventure:
         front = "\n".join(t for _, t in _page_texts(conn, book_id, 1, min(pages, 12)))
         book_lv = find_levels(front)
-        if book_lv is None and lows:
+        if book_lv is None and lows:          # the book says none: the union of its chapters' ranges
             book_lv = (min(lows), max(highs))
-    if book["kind"] == "guidebook":      # races, subclasses, spells and feats for the wizard and level-up
+    if book["kind"] == "guidebook" and options:      # races, subclasses, spells and feats for the wizard and level-up
         try:
             from . import guidebook
             guidebook.extract_options(conn, book_id, doc, pages, None if has_outline else chapters)
@@ -668,9 +909,10 @@ def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int) -
         except Exception:                # an odd book never costs its pages: it just offers no options
             conn.execute("DELETE FROM options WHERE book_id = ?", (book_id,))
     conn.execute("UPDATE books SET status='indexed', reason=NULL, chapter_count=?, has_outline=?, level_min=?, "
-                 "level_max=?, options_done=1, updated_at=? WHERE id=?",
+                 "level_max=?, options_done=?, chapters_ver=?, updated_at=? WHERE id=?",
                  (len(chapters), int(has_outline), book_lv[0] if book_lv else None,
-                  book_lv[1] if book_lv else None, time.time(), book_id))
+                  book_lv[1] if book_lv else None, 1 if options else book["options_done"], CHAPTERS_VERSION,
+                  time.time(), book_id))
     conn.commit()
 
 
@@ -802,20 +1044,26 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
         doc.close()
 
 
-def _extract_options_again(conn: sqlite3.Connection, root: Path, book: sqlite3.Row) -> None:
-    """Fill in the options of an already indexed guidebook from its stored pages (chapters are redone too)."""
+def _rebuild_from_pages(conn: sqlite3.Connection, root: Path, book: sqlite3.Row, options: bool) -> None:
+    """Redo an already indexed book's chapters (and, for a guidebook, its options when `options`) from its
+    stored pages. The PDF is opened for its outline only; no page text is read again."""
     try:
         doc = _open_pdf(_long(root / book["rel_path"]))
     except Unreadable:
         return
     try:
-        _finish_book(conn, book, doc, book["pages"])
+        _finish_book(conn, book, doc, book["pages"], options)
     except sqlite3.Error:
         raise
     except Exception:
         pass
     finally:
         doc.close()
+
+
+def _extract_options_again(conn: sqlite3.Connection, root: Path, book: sqlite3.Row) -> None:
+    """Fill in the options of an already indexed guidebook from its stored pages (chapters are redone too)."""
+    _rebuild_from_pages(conn, root, book, True)
 
 
 def index_library(root: Path | str | None = None, *, reindex: bool = False, only: str | None = None,
@@ -852,8 +1100,11 @@ def index_library(root: Path | str | None = None, *, reindex: bool = False, only
             conn.commit()
             books = conn.execute("SELECT * FROM books ORDER BY rel_path").fetchall()
         for b in books:
-            if b["status"] == "indexed" and b["kind"] == "guidebook" and not b["options_done"]                     and (only is None or b["rel_path"] == only) and not stopper():
-                _extract_options_again(conn, root, b)        # indexed before options existed
+            if b["status"] == "indexed" and (only is None or b["rel_path"] == only) and not stopper():
+                if b["kind"] == "guidebook" and not b["options_done"]:
+                    _extract_options_again(conn, root, b)        # indexed before options existed
+                elif b["chapters_ver"] < CHAPTERS_VERSION:
+                    _rebuild_from_pages(conn, root, b, False)    # chapters made by an older rule
             if b["status"] in ("indexed", "unreadable"):
                 counts["skipped"] += 1
                 continue
