@@ -7,10 +7,12 @@ interface Props {
   /** Choose a card; `confirmJump` is the player's explicit OK for a card in a different world. */
   onChoose: (card: NextCard, confirmJump: boolean) => void;
   onDismiss: () => void;
+  /** Ask the model for the hooks again after a failed call. */
+  onRetryHooks?: () => void;
 }
 
 /** "What's next?" under the last narration: two or three ways on. Nothing switches until a card is chosen and confirmed. */
-export function NextCards({ offers, busy, onChoose, onDismiss }: Props) {
+export function NextCards({ offers, busy, onChoose, onDismiss, onRetryHooks }: Props) {
   const [picked, setPicked] = useState<NextCard | null>(null);
   const why =
     offers.why === "ended" && offers.from
@@ -18,7 +20,8 @@ export function NextCards({ offers, busy, onChoose, onDismiss }: Props) {
       : offers.why === "left" && offers.from
         ? `You left ${offers.from}`
         : "Your story so far";
-  const waiting = !offers.hooked;
+  const failed = !offers.hooked ? offers.hook_error || "" : "";
+  const waiting = !offers.hooked && !failed;
   return (
     <div className="next-offers" aria-label="What's next?">
       <div className="next-head">
@@ -28,6 +31,12 @@ export function NextCards({ offers, busy, onChoose, onDismiss }: Props) {
           <button className="link" onClick={onDismiss} disabled={busy}>Not now</button>
         </span>
       </div>
+      {failed && (
+        <div className="small muted" role="status">
+          Couldn't write a hook: {failed}. The cards still work.{" "}
+          {onRetryHooks && <button className="link" onClick={onRetryHooks} disabled={busy}>Retry</button>}
+        </div>
+      )}
       <div className="next-cards">
         {offers.cards.map((c) => (
           <div key={c.id} className={`next-card${picked?.id === c.id ? " picked" : ""}`}>

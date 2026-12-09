@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS books (
     has_outline  INTEGER NOT NULL DEFAULT 0,
     options_done INTEGER NOT NULL DEFAULT 0,   -- a guidebook's options (see guidebook.py) have been extracted
     chapters_ver INTEGER NOT NULL DEFAULT 0,   -- CHAPTERS_VERSION the chapters were last built with
+    options_ver  INTEGER NOT NULL DEFAULT 0,   -- OPTIONS_VERSION a guidebook's options were last built with
     level_min    INTEGER,
     level_max    INTEGER,
     updated_at   REAL NOT NULL DEFAULT 0
@@ -112,6 +113,8 @@ def _connect(timeout: float = 30) -> Iterator[sqlite3.Connection]:
         conn.execute("ALTER TABLE books ADD COLUMN options_done INTEGER NOT NULL DEFAULT 0")
     if "chapters_ver" not in cols:   # chapters made by an older rule: rebuilt from the stored pages on the next run
         conn.execute("ALTER TABLE books ADD COLUMN chapters_ver INTEGER NOT NULL DEFAULT 0")
+    if "options_ver" not in cols:    # options made by an older rule: rebuilt once from the stored pages on the next run
+        conn.execute("ALTER TABLE books ADD COLUMN options_ver INTEGER NOT NULL DEFAULT 0")
     try:
         yield conn
         conn.commit()
@@ -602,6 +605,7 @@ def _ocr_page(doc, index: int) -> str:
 # parts above the chapters. The outline is read as a tree and the level whose entries look like chapters
 # is chosen; an outline that can't give chapters falls back to headings in the page text.
 
+OPTIONS_VERSION = 3           # bump when the guidebook option rules change: indexed guidebooks' options are rebuilt once
 CHAPTERS_VERSION = 2          # bump when the chapter rules change: indexed books are rebuilt from their stored pages
 WRAPPER_SHARE = 0.8           # one entry covering this much of the book (besides its siblings) is a wrapper
 MAX_CHAPTERS = 60
@@ -927,13 +931,16 @@ def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int, o
             guidebook.extract_options(conn, book_id, doc, pages, None if has_outline else chapters)
         except sqlite3.Error:
             raise
-        except Exception:                # an odd book never costs its pages: it just offers no options
+        except Exception as e:           # an odd book never costs its pages: it just offers no options
+            log.warning("Extracting guidebook options failed (%s)", e.__class__.__name__)
+            if book["options_done"]:     # a rebuild keeps the options the book had (the caller undoes the delete)
+                raise
             conn.execute("DELETE FROM options WHERE book_id = ?", (book_id,))
     conn.execute("UPDATE books SET status='indexed', reason=NULL, chapter_count=?, has_outline=?, level_min=?, "
-                 "level_max=?, options_done=?, chapters_ver=?, updated_at=? WHERE id=?",
+                 "level_max=?, options_done=?, options_ver=?, chapters_ver=?, updated_at=? WHERE id=?",
                  (len(chapters), int(has_outline), book_lv[0] if book_lv else None,
-                  book_lv[1] if book_lv else None, 1 if options else book["options_done"], CHAPTERS_VERSION,
-                  time.time(), book_id))
+                  book_lv[1] if book_lv else None, 1 if options else book["options_done"],
+                  OPTIONS_VERSION if options else book["options_ver"], CHAPTERS_VERSION, time.time(), book_id))
     conn.commit()
 
 
@@ -1087,9 +1094,10 @@ def _rebuild_from_pages(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
         log.warning("Rebuilding chapters failed (%s)", e.__class__.__name__)
         conn.execute("ROLLBACK TO rebuild_book")
         conn.execute("RELEASE rebuild_book")
-        conn.execute("UPDATE books SET chapters_ver=?, reason=?, options_done=? WHERE id=?",
+        conn.execute("UPDATE books SET chapters_ver=?, reason=?, options_done=?, options_ver=? WHERE id=?",
                      (CHAPTERS_VERSION, f"Chapters couldn't be rebuilt ({e.__class__.__name__}); reindex this book to retry.",
-                      1 if options else book["options_done"], book["id"]))
+                      1 if options else book["options_done"], OPTIONS_VERSION if options else book["options_ver"],
+                      book["id"]))
         conn.commit()
     finally:
         doc.close()
@@ -1135,8 +1143,8 @@ def index_library(root: Path | str | None = None, *, reindex: bool = False, only
             books = conn.execute("SELECT * FROM books ORDER BY rel_path").fetchall()
         for b in books:
             if b["status"] == "indexed" and (only is None or b["rel_path"] == only) and not stopper():
-                if b["kind"] == "guidebook" and not b["options_done"]:
-                    _extract_options_again(conn, root, b)        # indexed before options existed
+                if b["kind"] == "guidebook" and (not b["options_done"] or b["options_ver"] < OPTIONS_VERSION):
+                    _extract_options_again(conn, root, b)        # indexed before options existed, or by an older rule
                 elif b["chapters_ver"] < CHAPTERS_VERSION:
                     _rebuild_from_pages(conn, root, b, False)    # chapters made by an older rule
             if b["status"] in ("indexed", "unreadable"):
@@ -1182,12 +1190,12 @@ def start_background(*, reindex: bool = False, only: str | None = None) -> bool:
 
 
 def _options_missing(conn: sqlite3.Connection, root: Path) -> list[sqlite3.Row]:
-    """The indexed guidebooks (of this folder's index) whose options were never extracted."""
+    """The indexed guidebooks (of this folder's index) whose options were never extracted, or were by an older rule."""
     owner = conn.execute("SELECT value FROM meta WHERE key='root'").fetchone()
     if owner is None or owner["value"] != _norm(str(root)):
         return []
-    return conn.execute("SELECT * FROM books WHERE status='indexed' AND kind='guidebook' AND options_done=0 "
-                        "ORDER BY rel_path").fetchall()
+    return conn.execute("SELECT * FROM books WHERE status='indexed' AND kind='guidebook' AND "
+                        "(options_done=0 OR options_ver<?) ORDER BY rel_path", (OPTIONS_VERSION,)).fetchall()
 
 
 def backfill_options(stop: Callable[[], bool] | None = None) -> int:

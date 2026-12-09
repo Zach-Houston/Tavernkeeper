@@ -616,6 +616,55 @@ def test_chain_regenerating_the_bridge_keeps_the_choice_and_asks_for_the_bridge_
     assert "Moving on (this turn only)" in last_user(dm.sent[-1]) and "Hollow Crown Reach" in last_user(dm.sent[-1])
 
 
+def test_chain_a_bridge_that_fails_leaves_the_switch_whole_and_regenerate_retries_it(client, dm, monkeypatch):
+    c = start(client)
+    finish(client, dm, c["id"], level=3)
+    crown = card(offers(client, c["id"]), "adventure", "Hollow Crown Reach")
+    good = ollama.chat_stream
+
+    async def down(settings, messages, temperature=None, schema=None, stats=None):
+        raise ollama.OllamaError("down")
+        yield ""
+
+    monkeypatch.setattr(ollama, "chat_stream", down)
+    evs = events(choose(client, c["id"], crown["id"]))
+    assert "error" in [e["type"] for e in evs]
+    adv = record(c["id"])                                   # not half-applied: the new adventure is current and the old one finished
+    assert adv["book"] == CROWN and adv["offers"] is None and adv["finished_adventures"][0]["book"] == RIDGE
+    assert adv["bridge"] and adv["bridge"]["title"] == "Hollow Crown Reach"       # the bridge is still owed
+    monkeypatch.setattr(ollama, "chat_stream", good)        # the model is back: Regenerate writes the bridge
+    dm.script.append("A courier rides in.")
+    events(client.post(f"/api/campaigns/{c['id']}/regenerate"))
+    assert "Moving on (this turn only)" in last_user(dm.sent[-1])
+    assert record(c["id"])["book"] == CROWN and not record(c["id"]).get("bridge")
+
+
+def test_chain_a_failed_hook_call_is_reported_and_retry_asks_again(client, dm, monkeypatch):
+    c = start(client)
+    finish(client, dm, c["id"], level=3)
+    good = ollama.chat
+
+    async def broken(settings, messages, temperature=None, schema=None):
+        raise ollama.OllamaError("down")
+
+    monkeypatch.setattr(ollama, "chat", broken)
+    o = offers(client, c["id"])
+    assert o["hooked"] is False and "reachable" in o["hook_error"]
+    assert client.get(f"/api/campaigns/{c['id']}/adventure/offers").json()["hook_error"] == o["hook_error"]
+    monkeypatch.setattr(ollama, "chat", good)
+    assert offers(client, c["id"])["hook_error"] == o["hook_error"]           # no silent re-asking until Retry
+    o = offers(client, c["id"], retry=True)
+    assert o["hooked"] is True and not o["hook_error"] and all(x["hook"] for x in o["cards"])
+
+
+def test_chain_opening_the_offers_can_skip_the_model_and_the_hooks_follow(client, dm):
+    c = start(client)
+    finish(client, dm, c["id"], level=3)
+    o = offers(client, c["id"], request=True, hooks=False)
+    assert o["open"] and o["hooked"] is False and not dm.hook_calls
+    assert offers(client, c["id"])["hooked"] is True and len(dm.hook_calls) == 1
+
+
 def test_chain_rewinding_a_dismissed_offer_brings_it_back(client, dm):
     c = start(client)
     finish(client, dm, c["id"], level=3)
@@ -837,3 +886,25 @@ def test_chain_an_adventure_with_no_stated_level_is_offered_last_and_tagged(clie
     set_level(c["id"], 20)                                                    # nothing fits: only the unstated one
     o = offers(client, c["id"], request=True)
     assert [x["title"] for x in o["cards"] if x["kind"] == "adventure"] == ["Nameless Tale"] and o["hint"]
+
+
+def test_chain_a_reply_with_no_hooks_is_reported_and_retry_keeps_the_error_until_it_is_answered(client, dm, monkeypatch):
+    c = start(client)
+    finish(client, dm, c["id"], level=3)
+    good = ollama.chat
+
+    async def empty(settings, messages, temperature=None, schema=None):
+        return '{"hooks": []}'
+
+    monkeypatch.setattr(ollama, "chat", empty)
+    o = offers(client, c["id"])
+    assert o["hooked"] is False and "no hooks" in o["hook_error"]
+    assert offers(client, c["id"])["hook_error"] == o["hook_error"]            # not asked again on every load
+
+    async def check(settings, messages, temperature=None, schema=None):
+        assert db.get_campaign(c["id"])["adventure"]["offers"]["hook_error"]                                              # still recorded while the retry runs
+        return await good(settings, messages, temperature=temperature, schema=schema)
+
+    monkeypatch.setattr(ollama, "chat", check)
+    o = offers(client, c["id"], retry=True)
+    assert o["hooked"] is True and not o["hook_error"]
