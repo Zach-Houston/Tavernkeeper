@@ -12,6 +12,7 @@ from functools import lru_cache
 
 from pydantic import BaseModel, Field
 
+from . import guidebook
 from .character import ABILITIES, SKILLS, Attack, Character, ability_mod, fmt_mod
 from .content import SRD_DIR
 
@@ -81,6 +82,12 @@ class BuildIn(BaseModel):
     favored_terrain: str = ""  # Ranger
     alignment: str = ""
     backstory: str = ""
+    # Options from a guidebook in the player's library (ids from /api/library/options). The app models none of their
+    # rules: a library race gets the ability increases and speed the player picks, library spells join the known list.
+    library_race: int | None = None
+    library_bonuses: dict[str, int] = {}  # +2/+1 to two abilities or +1 to three
+    library_speed: int = 30
+    library_spells: list[int] = []
 
     model_config = {"populate_by_name": True}
 
@@ -118,10 +125,32 @@ def _validate_abilities(b: BuildIn) -> dict[str, int]:
     return scores
 
 
-def _spellcasting(b: BuildIn, cls: dict, final: dict[str, int], prof: int) -> tuple[list[str], list[Attack], list[str]]:
+def _library_race(b: BuildIn, opt: dict) -> dict:
+    """A guidebook race as a race record: the player's own ability increases (+2/+1 or +1/+1/+1, any abilities) and
+    speed; nothing else is modelled."""
+    picks = {a.lower(): int(v) for a, v in b.library_bonuses.items()}
+    _check(all(a in ABILITIES for a in picks) and sorted(picks.values()) in ([1, 2], [1, 1, 1]),
+           "Choose +2 to one ability and +1 to another, or +1 to three different abilities")
+    _check(15 <= b.library_speed <= 60 and b.library_speed % 5 == 0, "Speed must be 15 to 60 ft., in steps of 5")
+    return {"id": "library", "name": opt["name"], "bonuses": picks, "speed": b.library_speed, "size": "Medium",
+            "languages": ["Common"], "extra_languages": 2, "traits": [], "library": opt}
+
+
+def _library_spells(b: BuildIn) -> list[dict]:
+    out, seen = [], set()
+    for i in b.library_spells:
+        opt = guidebook.get_option(i, "spell")
+        _check(opt is not None and i not in seen, "A guidebook spell isn't available (is the library on and indexed?)")
+        _check(opt["level"] in (0, 1), f"{opt['name']} is level {opt['level']}: only cantrips and 1st-level spells at level 1")
+        seen.add(i)
+        out.append(opt)
+    return out
+
+
+def _spellcasting(b: BuildIn, cls: dict, final: dict[str, int], prof: int, race: dict,
+                  lib: list[dict] = ()) -> tuple[list[str], list[Attack], list[str]]:
     """(spell lines, spell attacks, feature lines)"""
     sc = cls.get("spellcasting")
-    race = races()[b.race]
     lines: list[str] = []
     attacks: list[Attack] = []
     features: list[str] = []
@@ -146,13 +175,14 @@ def _spellcasting(b: BuildIn, cls: dict, final: dict[str, int], prof: int) -> tu
         add(sid, "charisma", ", racial")
 
     if not sc:
-        _check(not b.cantrips and not b.spells, f"{cls['name']}s don't cast spells at 1st level")
+        _check(not b.cantrips and not b.spells and not lib, f"{cls['name']}s don't cast spells at 1st level")
         return lines, attacks, features
 
     ability = sc["ability"]
     mod = ability_mod(final[ability])
     on_list = lambda sid, lvl: sid in known and known[sid]["level"] == lvl and sc["list"] in known[sid]["classes"]
-    _check(len(set(b.cantrips)) == sc["cantrips"] and all(on_list(s, 0) for s in b.cantrips),
+    lib_c, lib_1 = [o for o in lib if o["level"] == 0], [o for o in lib if o["level"] == 1]
+    _check(len(set(b.cantrips)) + len(lib_c) == sc["cantrips"] and all(on_list(s, 0) for s in b.cantrips),
            f"Choose {sc['cantrips']} {cls['name'].lower()} cantrips")
     if sc.get("spellbook"):
         want, what = sc["spellbook"], "spells for your spellbook"
@@ -160,7 +190,7 @@ def _spellcasting(b: BuildIn, cls: dict, final: dict[str, int], prof: int) -> tu
         want, what = max(1, mod + 1), "prepared spells"
     else:
         want, what = sc["known"], "spells known"
-    _check(len(set(b.spells)) == want and all(on_list(s, 1) for s in b.spells),
+    _check(len(set(b.spells)) + len(lib_1) == want and all(on_list(s, 1) for s in b.spells),
            f"Choose {want} 1st-level {what}")
 
     for sid in b.cantrips:
@@ -171,6 +201,10 @@ def _spellcasting(b: BuildIn, cls: dict, final: dict[str, int], prof: int) -> tu
     for sid in b.spells:
         if sid not in always:
             add(sid, ability, ", in spellbook" if sc.get("spellbook") else "")
+    for o in lib:  # guidebook spells: listed with their level, cast with a normal slot, their effect left to the DM
+        note = ", in spellbook" if sc.get("spellbook") and o["level"] else ""
+        lines.append(f"{o['name']} ({'cantrip' if o['level'] == 0 else 'level 1'}{note}, {o['source']}, DM adjudicates): "
+                     "guidebook spell, the DM rules on its effect")
 
     dc = 8 + prof + mod
     recharge = "short or long rest" if sc.get("pact") else "long rest"
@@ -207,9 +241,17 @@ def _weapon_attack(wid: str, cls: dict, final: dict[str, int], prof: int, style:
 
 
 def build(b: BuildIn) -> Character:
-    _check(b.race in races(), "Choose a race")
+    lib_race = None
+    if b.library_race is not None:
+        lib_race = guidebook.get_option(b.library_race, "race")
+        _check(lib_race is not None, "That guidebook race isn't available (is the library on and indexed?)")
+        race = _library_race(b, lib_race)
+    else:
+        _check(b.race in races(), "Choose a race")
+        race = races()[b.race]
     _check(b.char_class in classes(), "Choose a class")
-    race, cls = races()[b.race], classes()[b.char_class]
+    cls = classes()[b.char_class]
+    lib_spells = _library_spells(b)
     prof = 2
 
     base = _validate_abilities(b)
@@ -276,7 +318,7 @@ def build(b: BuildIn) -> Character:
         best = max(dex, ability_mod(final["strength"]))  # Martial Arts: Strength or Dexterity, whichever is higher
         attacks.append(Attack(name="Unarmed strike", to_hit=best + prof, damage=f"1d4{best:+d}" if best else "1d4",
                               damage_type="bludgeoning", notes="martial arts; bonus action after attacking"))
-    spell_lines, spell_attacks, spell_features = _spellcasting(b, cls, final, prof)
+    spell_lines, spell_attacks, spell_features = _spellcasting(b, cls, final, prof, race, lib_spells)
     attacks += spell_attacks
 
     # Features
@@ -335,4 +377,5 @@ def build(b: BuildIn) -> Character:
         "languages": languages,
         "conditions": [],
         "backstory": b.backstory.strip(),
+        "library_options": [guidebook.sheet_entry(o) for o in ([lib_race] if lib_race else []) + lib_spells],
     })

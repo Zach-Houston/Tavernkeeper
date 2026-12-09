@@ -9,6 +9,7 @@ import type {
   LevelUpSpec,
   SheetActionResult,
 } from "../types";
+import { DmBadge, DmNotice, SourceFilter, SourceTag, matchesSource } from "./GuidebookOptions";
 
 /** The level-up dialog: a stepper with one step per decision this level has. Nothing is applied until Confirm. */
 
@@ -16,7 +17,7 @@ const ABILITIES = ["strength", "dexterity", "constitution", "intelligence", "wis
 const ABBR: Record<string, string> = { strength: "STR", dexterity: "DEX", constitution: "CON", intelligence: "INT", wisdom: "WIS", charisma: "CHA" };
 const CASTING: Record<string, string> = { wizard: "intelligence", cleric: "wisdom", druid: "wisdom", ranger: "wisdom", bard: "charisma", sorcerer: "charisma", warlock: "charisma", paladin: "charisma" };
 const SPELL_KINDS = ["cantrips", "spells", "magical_secrets", "mystic_arcanum"];
-const NOT_GENERIC = new Set(["hp", "subclass", "asi", "swap", "cantrip_swap", "invocation_swap", ...SPELL_KINDS]);
+const NOT_GENERIC = new Set(["hp", "subclass", "asi", "feat", "swap", "cantrip_swap", "invocation_swap", ...SPELL_KINDS]);
 const SWAP_KINDS = ["swap", "cantrip_swap", "invocation_swap"];
 
 const mod = (score: number) => Math.floor((score - 10) / 2);
@@ -33,6 +34,9 @@ type Picks = {
   hp: "average" | "roll";
   subclass: string;
   asi: Record<string, number>;
+  /** a guidebook feat instead of the ability score improvement */
+  useFeat: boolean;
+  feat: string;
   multi: Record<string, string[]>;
   swapDrop: string;
   swapLearn: string[];
@@ -94,6 +98,8 @@ function prunePicks(p: Picks, specs: Record<string, LevelUpSpec>): Picks {
     invLearn,
     keep: p.keep.filter((k) => !!specs[k]),
     subclass: p.subclass && has("subclass", "options", p.subclass) ? p.subclass : "",
+    useFeat: p.useFeat && !!specs.feat && !!specs.asi,
+    feat: p.feat && has("feat", "options", p.feat) ? p.feat : "",
     asi,
     multi,
     swapDrop: dropOk ? p.swapDrop : "",
@@ -105,7 +111,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
   const [info, setInfo] = useState<LevelUpInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [step, setStep] = useState(0);
-  const [picks, setPicks] = useState<Picks>({ hp: "average", subclass: "", asi: {}, multi: {}, swapDrop: "", swapLearn: [], invDrop: "", invLearn: [], cantDrop: "", cantLearn: [], keep: [] });
+  const [picks, setPicks] = useState<Picks>({ hp: "average", subclass: "", asi: {}, useFeat: false, feat: "", multi: {}, swapDrop: "", swapLearn: [], invDrop: "", invLearn: [], cantDrop: "", cantLearn: [], keep: [] });
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -224,6 +230,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
       case "choices":
         return genericKinds.every(kindDone);
       case "asi":
+        if (picks.useFeat) return !!picks.feat;
         return resolving ? asiTotal === 0 || asiTotal === asiPoints : asiTotal === asiPoints;
       case "invswap":
         return !!picks.invDrop === (picks.invLearn.length > 0);
@@ -236,6 +243,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
   const stepHint = (id: string): string => {
     if (id === "subclass") return "Choose a subclass";
     if (id === "invswap") return "Finish or clear the invocation swap";
+    if (id === "asi" && picks.useFeat) return "Choose a feat";
     if (id === "asi") return `Spend ${asiPoints - asiTotal} more point${asiPoints - asiTotal === 1 ? "" : "s"}`;
     if (id === "spells" && !!picks.swapDrop !== picks.swapLearn.length > 0) return "Finish or clear the spell swap";
     if (id === "spells" && !!picks.cantDrop !== picks.cantLearn.length > 0) return "Finish or clear the cantrip swap";
@@ -254,7 +262,8 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
       if (plan) out.level = plan.level; // the server refuses if the sheet has moved on to another level
     }
     if (specs.subclass && picks.subclass) out.subclass = picks.subclass;
-    if (asiTotal > 0) out.asi = Object.fromEntries(Object.entries(picks.asi).filter(([, v]) => v > 0));
+    if (picks.useFeat && picks.feat && specs.feat) out.feat = picks.feat;
+    else if (asiTotal > 0) out.asi = Object.fromEntries(Object.entries(picks.asi).filter(([, v]) => v > 0));
     for (const [k, v] of Object.entries(picks.multi)) if (specs[k] && v.length) out[k] = v;
     if (specs.swap && picks.swapDrop && picks.swapLearn.length) out.swap = { drop: picks.swapDrop, learn: picks.swapLearn[0] };
     if (specs.invocation_swap && picks.invDrop && picks.invLearn.length) out.invocation_swap = { drop: picks.invDrop, learn: picks.invLearn[0] };
@@ -339,7 +348,9 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
                 />
               )}
               {cur.id === "asi" && specs.asi && (
-                <Asi spec={specs.asi} character={character} picks={picks.asi} onChange={(a) => touch((p) => ({ ...p, asi: a }))} />
+                <Asi spec={specs.asi} feat={specs.feat} character={character} picks={picks.asi} onChange={(a) => touch((p) => ({ ...p, asi: a }))}
+                  useFeat={picks.useFeat} onUseFeat={(useFeat) => touch((p) => ({ ...p, useFeat, ...(useFeat ? { asi: {} } : { feat: "" }) }))}
+                  feat_={picks.feat} onFeat={(feat) => touch((p) => ({ ...p, feat }))} />
               )}
               {cur.id === "spells" && (
                 <SpellsStep
@@ -527,20 +538,25 @@ function Subclass({ spec, plan, selected, onPick }: { spec: LevelUpSpec; plan: L
   const norm = (t: string) => t.toLowerCase().replace(/^(the|school of|path of the|path of|college of|circle of the|circle of|domain of|oath of)\s+/, "").trim();
   const chosen = gained.find((g) => g.value && spec.options?.some((o) => [o.value, o.label].some((t) => norm(t) === norm(g.value) || t === g.value)));
   const picked = spec.options?.find((o) => o.value === selected);
-  const intro = chosen?.text || picked?.summary || spec.options?.[0]?.summary || "";
+  const [src, setSrc] = useState("all");
+  const sources = [...new Set((spec.options ?? []).map((o) => o.source).filter((x): x is string => !!x))].map((initials) => ({ initials }));
+  const intro = picked?.dm_adjudicates ? "" : chosen?.text || picked?.summary || spec.options?.[0]?.summary || "";
   const rest = gained.filter((g) => g !== chosen);
   return (
     <>
       <p className="muted small">Choose your {chosen?.name ?? "subclass"}. You choose once, and it can't change later.</p>
+      <SourceFilter sources={sources} value={src} onChange={setSrc} />
       <div className="pick-grid lu-one">
-        {(spec.options ?? []).map((o) => (
+        {(spec.options ?? []).filter((o) => matchesSource(o.source, src)).map((o) => (
           <button key={o.value} className={`pick ${selected === o.value ? "selected" : ""}`} onClick={() => onPick(o.value)}>
-            <strong>{o.label}</strong>
+            <div className="top"><strong>{o.label}</strong><SourceTag source={o.source} /></div>
             <span>{chosen?.name ?? "Subclass"}{o.summary ? ` · ${o.summary}` : ""}</span>
+            {o.dm_adjudicates && <span><DmBadge /></span>}
           </button>
         ))}
       </div>
-      {intro && <p className="sdesc">{intro}</p>}
+      {picked?.dm_adjudicates && <DmNotice />}
+      {intro && !picked?.dm_adjudicates && <p className="sdesc">{intro}</p>}
       {rest.length > 0 && (
         <>
           <h4>You gain at level {plan.level}</h4>
@@ -555,7 +571,10 @@ function Subclass({ spec, plan, selected, onPick }: { spec: LevelUpSpec; plan: L
 
 /* ---------------- ability scores ---------------- */
 
-function Asi({ spec, character, picks, onChange }: { spec: LevelUpSpec; character: Character; picks: Record<string, number>; onChange: (a: Record<string, number>) => void }) {
+function Asi({ spec, feat, character, picks, onChange, useFeat, onUseFeat, feat_, onFeat }: {
+  spec: LevelUpSpec; feat?: LevelUpSpec; character: Character; picks: Record<string, number>; onChange: (a: Record<string, number>) => void;
+  useFeat: boolean; onUseFeat: (v: boolean) => void; feat_: string; onFeat: (v: string) => void;
+}) {
   const points = spec.points ?? 2;
   const used = Object.values(picks).reduce((a, b) => a + b, 0);
   const cast = CASTING[character.class.toLowerCase()];
@@ -565,8 +584,26 @@ function Asi({ spec, character, picks, onChange }: { spec: LevelUpSpec; characte
     if (!next[ab]) delete next[ab];
     onChange(next);
   };
+  if (feat && useFeat) {
+    return (
+      <>
+        <div className="two">
+          <button className="opt" onClick={() => onUseFeat(false)}><span>Ability Score Improvement</span><span>+2 to one score or +1 to two</span></button>
+          <button className="opt selected" aria-pressed><span>Take a feat instead</span><span>From your guidebooks</span></button>
+        </div>
+        <OptionPicker options={feat.options ?? []} selected={feat_ ? [feat_] : []} count={1} onChange={(v) => onFeat(v[0] ?? "")} />
+        {(feat.options ?? []).find((o) => o.value === feat_)?.dm_adjudicates && <DmNotice />}
+      </>
+    );
+  }
   return (
     <>
+      {feat && (
+        <div className="two">
+          <button className="opt selected" aria-pressed><span>Ability Score Improvement</span><span>+2 to one score or +1 to two</span></button>
+          <button className="opt" onClick={() => onUseFeat(true)}><span>Take a feat instead</span><span>A feat from your guidebooks; the DM rules on it</span></button>
+        </div>
+      )}
       <div className="pts">
         <span>Points left:</span>
         {Array.from({ length: points }).map((_, i) => <span key={i} className={`lu-pip ${i < points - used ? "on" : ""}`} />)}
@@ -600,7 +637,7 @@ function Asi({ spec, character, picks, onChange }: { spec: LevelUpSpec; characte
           );
         })}
       </div>
-      <div className="hint">Feats are not part of the SRD, so this is ability scores only.</div>
+      {!feat && <div className="hint">Feats are not part of the SRD, so this is ability scores only.</div>}
     </>
   );
 }
@@ -610,10 +647,12 @@ function Asi({ spec, character, picks, onChange }: { spec: LevelUpSpec; characte
 function OptionPicker({ options, selected, count, onChange, taken }: { options: LevelUpOption[]; selected: string[]; count: number; onChange: (v: string[]) => void; taken?: Set<string> }) {
   const [q, setQ] = useState("");
   const [lvl, setLvl] = useState<number | "all">("all");
+  const [src, setSrc] = useState("all");
+  const sources = [...new Set(options.map((o) => o.source).filter((x): x is string => !!x))].map((initials) => ({ initials }));
   const levels = [...new Set(options.map((o) => o.level).filter((l): l is number => l !== undefined))].sort((a, b) => a - b);
   const query = q.trim().toLowerCase();
   const shown = options.filter(
-    (o) => (lvl === "all" || o.level === lvl) && (!query || o.label.toLowerCase().includes(query) || (o.summary ?? "").toLowerCase().includes(query)),
+    (o) => (lvl === "all" || o.level === lvl) && matchesSource(o.source, src) && (!query || o.label.toLowerCase().includes(query) || (o.summary ?? "").toLowerCase().includes(query)),
   );
   const toggle = (v: string) => {
     if (selected.includes(v)) onChange(selected.filter((x) => x !== v));
@@ -626,6 +665,7 @@ function OptionPicker({ options, selected, count, onChange, taken }: { options: 
   const full = selected.length >= count && count > 1;
   return (
     <>
+      <SourceFilter sources={sources} value={src} onChange={setSrc} />
       {(options.length > 8 || levels.length > 1) && (
         <div className="lu-filter">
           {options.length > 8 && <input type="search" placeholder="Search by name or effect" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search options" />}
@@ -646,7 +686,7 @@ function OptionPicker({ options, selected, count, onChange, taken }: { options: 
               const blocked = !!taken?.has(o.value) || (!on && full);
               return (
                 <button key={o.value} className={`spell ${on ? "selected" : ""} ${taken?.has(o.value) ? "known" : ""}`} disabled={blocked} aria-pressed={on} onClick={() => toggle(o.value)}>
-                  <strong>{o.label}</strong>
+                  <strong>{o.label} <SourceTag source={o.source} /> {o.dm_adjudicates && <DmBadge />}</strong>
                   {o.summary && <small>{taken?.has(o.value) ? "picked under another choice. " : ""}{o.summary}</small>}
                 </button>
               );
@@ -780,10 +820,11 @@ function Confirm({ plan, specs, picks, character, resolving, hpSpec, nothing, le
     ]);
   }
   if (plan && !resolving) rows.push(["Proficiency bonus", plan.proficiency_bonus.before === plan.proficiency_bonus.after ? `${signed(plan.proficiency_bonus.after)} (no change)` : `${signed(plan.proficiency_bonus.before)} → ${signed(plan.proficiency_bonus.after)}`]);
-  if (specs.subclass && picks.subclass) rows.push(["Subclass", picks.subclass]);
+  if (specs.subclass && picks.subclass) rows.push(["Subclass", picks.subclass + (specs.subclass.options?.find((o) => o.value === picks.subclass)?.dm_adjudicates ? " (DM adjudicates)" : "")]);
+  if (picks.useFeat && picks.feat) rows.push(["Feat", picks.feat + " (DM adjudicates)"]);
   if (asi.length) rows.push(["Ability scores", asi.map(([ab, v]) => `${ABBR[ab]} ${character.abilities[ab as keyof Character["abilities"]]} → ${character.abilities[ab as keyof Character["abilities"]] + v}`).join(", ")]);
   for (const k of Object.keys(specs)) {
-    if (k === "hp" || k === "subclass" || k === "asi" || k === "swap" || k === "cantrip_swap" || k === "invocation_swap") continue;
+    if (k === "hp" || k === "subclass" || k === "asi" || k === "feat" || k === "swap" || k === "cantrip_swap" || k === "invocation_swap") continue;
     const v = picks.multi[k] ?? [];
     if (v.length) rows.push([specs[k].label, v.map((x) => label(k, x)).join(", ")]);
     else if (resolving) rows.push([specs[k].label, "left open for later"]);

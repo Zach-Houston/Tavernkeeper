@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "../api";
-import type { Character, CreationData, SrdClass, SrdRace, SrdSpell } from "../types";
+import type { Character, CreationData, GuidebookOption, SrdClass, SrdRace, SrdSpell } from "../types";
+import { DmBadge, DmNotice, LibraryPick, SourceFilter, SourceTag, matchesSource, useGuidebook } from "./GuidebookOptions";
 
 type Method = "standard" | "pointbuy" | "roll";
 const STEPS = ["Race", "Class", "Abilities", "Skills", "Spells", "Details", "Review"] as const;
@@ -24,7 +25,17 @@ interface Props {
 export function CharacterWizard({ onClose, onDone }: Props) {
   const [data, setData] = useState<CreationData | null>(null);
   const [step, setStep] = useState<Step>("Race");
-  const [race, setRace] = useState<SrdRace | null>(null);
+  const [srdRace, setSrdRace] = useState<SrdRace | null>(null);
+  // a race from a guidebook: the app models none of it, so the player picks the ability increases and the speed
+  const [libRace, setLibRace] = useState<GuidebookOption | null>(null);
+  const [libMode, setLibMode] = useState<"21" | "111">("21");
+  const [libPlus2, setLibPlus2] = useState("");
+  const [libPlus1, setLibPlus1] = useState("");
+  const [libTriple, setLibTriple] = useState<string[]>([]);
+  const [libSpeed, setLibSpeed] = useState(30);
+  const [libCantrips, setLibCantrips] = useState<number[]>([]);
+  const [libSpells, setLibSpells] = useState<number[]>([]);
+  const [source, setSource] = useState("all");
   const [cls, setCls] = useState<SrdClass | null>(null);
   const [method, setMethod] = useState<Method>("standard");
   const [scores, setScores] = useState<Record<string, number | null>>({});
@@ -59,6 +70,15 @@ export function CharacterWizard({ onClose, onDone }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const guide = useGuidebook([{ kind: "race" }, { kind: "spell", params: { max_level: 1 } }]);
+  const libBonuses: Record<string, number> = useMemo(
+    () => (libMode === "21" ? (libPlus2 && libPlus1 && libPlus2 !== libPlus1 ? { [libPlus2]: 2, [libPlus1]: 1 } : {}) : Object.fromEntries(libTriple.map((a) => [a, 1]))),
+    [libMode, libPlus2, libPlus1, libTriple],
+  );
+  const race: SrdRace | null = useMemo(
+    () => (libRace ? { id: "library", name: libRace.name, race: libRace.name, bonuses: libBonuses, speed: libSpeed, size: "Medium", languages: ["Common"], extra_languages: 1, traits: [] } : srdRace),
+    [libRace, libBonuses, libSpeed, srdRace],
+  );
   const abilities = data?.abilities ?? [];
   const finalScores = useMemo(() => {
     const out: Record<string, number> = {};
@@ -117,6 +137,7 @@ export function CharacterWizard({ onClose, onDone }: Props) {
       if (abilities.some((a) => scores[a] == null)) return "Assign a score to every ability";
       if (method === "pointbuy" && pointCost > data.point_buy.budget) return `Over budget: ${pointCost}/${data.point_buy.budget} points`;
       if (race?.choose_bonuses && bonusChoices.length !== race.choose_bonuses) return `Choose ${race.choose_bonuses} abilities for +1`;
+      if (libRace && Object.keys(libBonuses).length !== (libMode === "21" ? 2 : 3)) return libMode === "21" ? "Choose the +2 and the +1 ability for your race" : "Choose three abilities for +1";
       return null;
     }
     if (s === "Skills") {
@@ -128,8 +149,8 @@ export function CharacterWizard({ onClose, onDone }: Props) {
     }
     if (s === "Spells") {
       if (race?.bonus_cantrip && !raceCantrip) return "Choose your racial cantrip";
-      if (casting && cantrips.length !== casting.cantrips) return `Choose ${casting.cantrips} cantrips`;
-      if (casting && spellPicks.length !== spellTarget) return `Choose ${spellTarget} 1st-level spells`;
+      if (casting && cantrips.length + libCantrips.length !== casting.cantrips) return `Choose ${casting.cantrips} cantrips`;
+      if (casting && spellPicks.length + libSpells.length !== spellTarget) return `Choose ${spellTarget} 1st-level spells`;
       return null;
     }
     if (s === "Details") return name.trim() ? null : "Give your character a name";
@@ -137,7 +158,9 @@ export function CharacterWizard({ onClose, onDone }: Props) {
   };
 
   const choices = () => ({
-    name, race: race?.id, class: cls?.id, ability_method: method,
+    name, race: libRace ? "library" : race?.id, class: cls?.id, ability_method: method,
+    ...(libRace ? { library_race: libRace.id, library_bonuses: libBonuses, library_speed: libSpeed } : {}),
+    library_spells: [...libCantrips, ...libSpells],
     abilities: Object.fromEntries(abilities.map((a) => [a, scores[a] ?? 0])),
     bonus_choices: bonusChoices, skills, extra_skills: extraSkills, background, background_skills: bgSkills,
     expertise, fighting_style: style, ancestry, race_cantrip: raceCantrip, cantrips, spells: spellPicks,
@@ -160,7 +183,7 @@ export function CharacterWizard({ onClose, onDone }: Props) {
   const idx = steps.indexOf(step);
   const blocker = stepError(step);
 
-  const toggle = (list: string[], set: (v: string[]) => void, v: string, max: number) =>
+  const toggle = <T,>(list: T[], set: (v: T[]) => void, v: T, max: number) =>
     set(list.includes(v) ? list.filter((x) => x !== v) : list.length < max ? [...list, v] : list);
 
   const spellList = (level: number, list: string): SrdSpell[] =>
@@ -177,9 +200,10 @@ export function CharacterWizard({ onClose, onDone }: Props) {
       <div className="wizard-body">
         {step === "Race" && (
           <>
+            <SourceFilter sources={guide.sources} value={source} onChange={setSource} />
             <div className="pick-grid">
-              {data.races.map((r) => (
-                <button key={r.id} className={`pick ${race?.id === r.id ? "selected" : ""}`} onClick={() => { setRace(r); setBonusChoices([]); setExtraSkills([]); setRaceCantrip(""); }}>
+              {matchesSource(undefined, source) && data.races.map((r) => (
+                <button key={r.id} className={`pick ${!libRace && srdRace?.id === r.id ? "selected" : ""}`} onClick={() => { setSrdRace(r); setLibRace(null); setBonusChoices([]); setExtraSkills([]); setRaceCantrip(""); }}>
                   <strong>{r.name}</strong>
                   <span>
                     {Object.entries(r.bonuses).map(([a, v]) => `${ABBR(a)} +${v}`).join(", ")}
@@ -188,7 +212,25 @@ export function CharacterWizard({ onClose, onDone }: Props) {
                 </button>
               ))}
             </div>
-            {race && (
+            {(guide.options.race ?? []).length > 0 && source !== "core" && (
+              <>
+                <h4>From your guidebooks</h4>
+                <div className="pick-grid">
+                  {guide.options.race.filter((o) => matchesSource(o.source, source)).map((o) => (
+                    <LibraryPick key={o.id} option={o} selected={libRace?.id === o.id}
+                      onPick={() => { setLibRace(o); setSrdRace(null); setBonusChoices([]); setExtraSkills([]); setRaceCantrip(""); setAncestry(""); }} />
+                  ))}
+                </div>
+              </>
+            )}
+            {libRace && (
+              <>
+                <DmNotice />
+                <label>Speed (ft.)<input type="number" min={15} max={60} step={5} value={libSpeed} onChange={(e) => setLibSpeed(Number(e.target.value) || 30)} /></label>
+                <small className="muted">The app records the race and the ability increases you pick on the Abilities step; its traits are left to the DM.</small>
+              </>
+            )}
+            {race && !libRace && (
               <ul className="trait-list">{race.traits.map((t) => <li key={t}>{t}</li>)}</ul>
             )}
             {race?.ancestry && (
@@ -206,7 +248,7 @@ export function CharacterWizard({ onClose, onDone }: Props) {
           <>
             <div className="pick-grid">
               {data.classes.map((c) => (
-                <button key={c.id} className={`pick ${cls?.id === c.id ? "selected" : ""}`} onClick={() => { setCls(c); setSkills([]); setExpertise([]); setStyle(""); setCantrips([]); setSpellPicks([]); }}>
+                <button key={c.id} className={`pick ${cls?.id === c.id ? "selected" : ""}`} onClick={() => { setCls(c); setSkills([]); setExpertise([]); setStyle(""); setCantrips([]); setSpellPicks([]); setLibCantrips([]); setLibSpells([]); }}>
                   <strong>{c.name}</strong>
                   <span>d{c.hit_die} hit die · {c.primary.map(ABBR).join(", ")}{c.spellcasting ? " · spells" : ""}</span>
                 </button>
@@ -248,6 +290,27 @@ export function CharacterWizard({ onClose, onDone }: Props) {
                 <button className="link" onClick={autoAssign} disabled={!pool.length}>Suggest for {cls?.name ?? "my class"}</button>
                 {method === "roll" && <button className="link" onClick={() => setMethodAndReset("roll")}>Reroll</button>}
               </p>
+            )}
+            {libRace && (
+              <div className="lib-bonus">
+                <div className="method-tabs" role="group" aria-label={`${libRace.name} ability increases`}>
+                  <button type="button" className={libMode === "21" ? "active" : ""} onClick={() => setLibMode("21")}>+2 and +1</button>
+                  <button type="button" className={libMode === "111" ? "active" : ""} onClick={() => setLibMode("111")}>+1, +1 and +1</button>
+                </div>
+                {libMode === "21" ? (
+                  <div className="grid2">
+                    <label>+2 to<select value={libPlus2} onChange={(e) => setLibPlus2(e.target.value)}><option value="">Choose…</option>{abilities.filter((a) => a !== libPlus1).map((a) => <option key={a} value={a}>{title(a)}</option>)}</select></label>
+                    <label>+1 to<select value={libPlus1} onChange={(e) => setLibPlus1(e.target.value)}><option value="">Choose…</option>{abilities.filter((a) => a !== libPlus2).map((a) => <option key={a} value={a}>{title(a)}</option>)}</select></label>
+                  </div>
+                ) : (
+                  <div className="checks">
+                    {abilities.map((a) => (
+                      <label key={a} className="check"><input type="checkbox" checked={libTriple.includes(a)} onChange={() => toggle(libTriple, setLibTriple, a, 3)} />{title(a)}</label>
+                    ))}
+                  </div>
+                )}
+                <small className="muted">Your {libRace.name} ability increases (<SourceTag source={libRace.source} /> <DmBadge />): the app applies the ones you pick here.</small>
+              </div>
             )}
             <div className="ability-assign">
               {abilities.map((a) => (
@@ -346,15 +409,18 @@ export function CharacterWizard({ onClose, onDone }: Props) {
             {race?.bonus_cantrip && (
               <>
                 <h4>{race.name} cantrip · choose 1 wizard cantrip</h4>
-                <SpellPicker spells={spellList(0, "wizard")} picked={raceCantrip ? [raceCantrip] : []} max={1}
+                <SpellPicker spells={spellList(0, "wizard")} picked={raceCantrip ? [raceCantrip] : []} max={1} picks={raceCantrip ? 1 : 0}
                   onToggle={(id) => setRaceCantrip(raceCantrip === id ? "" : id)} />
               </>
             )}
             {casting && (
               <>
                 <h4>Cantrips · choose {casting.cantrips}</h4>
-                <SpellPicker spells={spellList(0, casting.list)} picked={cantrips} max={casting.cantrips}
-                  onToggle={(id) => toggle(cantrips, setCantrips, id, casting.cantrips)} />
+                <SourceFilter sources={guide.sources} value={source} onChange={setSource} />
+                <SpellPicker spells={matchesSource(undefined, source) ? spellList(0, casting.list) : []} picked={cantrips} max={casting.cantrips}
+                  lib={(guide.options.spell ?? []).filter((o) => o.level === 0 && matchesSource(o.source, source))} libPicked={libCantrips} picks={cantrips.length + libCantrips.length}
+                  onToggle={(id) => toggle(cantrips, setCantrips, id, casting.cantrips - libCantrips.length)}
+                  onToggleLib={(id) => toggle(libCantrips, setLibCantrips, id, casting.cantrips - cantrips.length)} />
                 <h4>
                   1st-level spells · choose {spellTarget}{" "}
                   <small className="muted">
@@ -362,8 +428,10 @@ export function CharacterWizard({ onClose, onDone }: Props) {
                   </small>
                 </h4>
                 {casting.always && <p className="muted small">Always prepared for your domain: {casting.always.map((id) => data.spells.find((s) => s.id === id)?.name).join(", ")}.</p>}
-                <SpellPicker spells={spellList(1, casting.list).filter((s) => !casting.always?.includes(s.id))} picked={spellPicks} max={spellTarget}
-                  onToggle={(id) => toggle(spellPicks, setSpellPicks, id, spellTarget)} />
+                <SpellPicker spells={matchesSource(undefined, source) ? spellList(1, casting.list).filter((s) => !casting.always?.includes(s.id)) : []} picked={spellPicks} max={spellTarget}
+                  lib={(guide.options.spell ?? []).filter((o) => o.level === 1 && matchesSource(o.source, source))} libPicked={libSpells} picks={spellPicks.length + libSpells.length}
+                  onToggle={(id) => toggle(spellPicks, setSpellPicks, id, spellTarget - libSpells.length)}
+                  onToggleLib={(id) => toggle(libSpells, setLibSpells, id, spellTarget - spellPicks.length)} />
               </>
             )}
           </>
@@ -398,6 +466,12 @@ export function CharacterWizard({ onClose, onDone }: Props) {
             <ul className="trait-list">{preview.attacks.map((x) => <li key={x.name}><strong>{x.name}</strong> {fmt(x.to_hit)} · {x.damage} {x.damage_type}</li>)}</ul>
             <h4>Skills</h4>
             <p className="small">{preview.skill_proficiencies.map(title).join(", ")}{preview.skill_expertise.length ? ` (expertise: ${preview.skill_expertise.map(title).join(", ")})` : ""}</p>
+            {(preview.library_options ?? []).length > 0 && (
+              <>
+                <h4>Guidebook options</h4>
+                <ul className="trait-list">{preview.library_options!.map((o) => <li key={o.kind + o.name}><strong>{o.name}</strong> <SourceTag source={o.source} title={o.book} /> <DmBadge /></li>)}</ul>
+              </>
+            )}
             {preview.spells.length > 0 && (<><h4>Spells</h4><ul className="trait-list">{preview.spells.map((s) => <li key={s}>{s}</li>)}</ul></>)}
             <h4>Features</h4>
             <ul className="trait-list">{preview.features.map((f) => <li key={f}>{f}</li>)}</ul>
@@ -424,13 +498,23 @@ export function CharacterWizard({ onClose, onDone }: Props) {
   );
 }
 
-function SpellPicker({ spells, picked, max, onToggle }: { spells: SrdSpell[]; picked: string[]; max: number; onToggle: (id: string) => void }) {
+/** SRD spells, then (when a guidebook is indexed) its spells with the source tag and badge; `picks` counts both. */
+function SpellPicker({ spells, picked, max, picks, onToggle, lib = [], libPicked = [], onToggleLib }: {
+  spells: SrdSpell[]; picked: string[]; max: number; picks: number; onToggle: (id: string) => void;
+  lib?: GuidebookOption[]; libPicked?: number[]; onToggleLib?: (id: number) => void;
+}) {
   return (
     <div className="spell-list">
       {spells.map((s) => (
         <label key={s.id} className={`spell ${picked.includes(s.id) ? "on" : ""}`}>
-          <input type="checkbox" checked={picked.includes(s.id)} disabled={!picked.includes(s.id) && picked.length >= max} onChange={() => onToggle(s.id)} />
+          <input type="checkbox" checked={picked.includes(s.id)} disabled={!picked.includes(s.id) && picks >= max} onChange={() => onToggle(s.id)} />
           <span><strong>{s.name}</strong> <span className="muted small">{s.summary}</span></span>
+        </label>
+      ))}
+      {lib.map((o) => (
+        <label key={`lib-${o.id}`} className={`spell ${libPicked.includes(o.id) ? "on" : ""}`}>
+          <input type="checkbox" checked={libPicked.includes(o.id)} disabled={!libPicked.includes(o.id) && picks >= max} onChange={() => onToggleLib?.(o.id)} />
+          <span><strong>{o.name}</strong> <SourceTag source={o.source} title={o.book} /> <DmBadge /> <span className="muted small">{o.summary}</span></span>
         </label>
       ))}
     </div>
