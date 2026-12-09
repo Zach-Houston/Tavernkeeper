@@ -455,6 +455,8 @@ export interface LibraryBook {
   reason: string | null;
   pages: number;
   pages_done: number;
+  ocr_pages: number;
+  ocr: boolean;
   chapters: number;
   has_outline: boolean;
   level_min: number | null;
@@ -462,6 +464,8 @@ export interface LibraryBook {
 }
 
 export interface LibraryStatus {
+  ocr_available: boolean;
+  lookup: { allowed: boolean; reason: string };
   path: string;
   path_exists: boolean;
   folders: Record<string, number>;
@@ -470,5 +474,5 @@ export interface LibraryStatus {
   done: number;
   indexed: number;
   unreadable: number;
-  progress: { running: boolean; current: string | null; current_page: number; current_pages: number; error: string | null };
+  progress: { running: boolean; current: string | null; current_page: number; current_pages: number; error: string | null; phase: "scanning" | "reading" | null };
 }

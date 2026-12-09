@@ -116,6 +116,7 @@ export function LibrarySection() {
       <div className="notice-banner small">
         Stays on this computer. Your books are read and indexed here and nothing is uploaded.
       </div>
+      {lib && !lib.lookup.allowed && <div className="error-banner small">{lib.lookup.reason}</div>}
       <div className="lib-head">
         <span className="small muted">
           {lib && lib.total > 0 && !running ? `${lib.done} of ${lib.total} books done` : ""}
@@ -135,21 +136,24 @@ export function LibrarySection() {
         <div className="lib-progress">
           <div className="lib-head">
             <span>
-              <b>Indexing...</b>{" "}
-              <span className="muted small">
-                {lib.done} of {lib.total} books indexed &middot; resumes where it stopped
-              </span>
+              <b>{prog?.phase === "scanning" ? "Scanning the folder…" : "Indexing..."}</b>{" "}
+              {prog?.phase !== "scanning" && (
+                <span className="muted small">
+                  {lib.done} of {lib.total} books indexed &middot; resumes where it stopped
+                </span>
+              )}
             </span>
             <button className="link" onClick={() => api.stopLibrary().then(refresh)}>
               Pause
             </button>
           </div>
           <div className="bar">
-            <div style={{ width: `${lib.total ? (100 * lib.done) / lib.total : 0}%` }} />
+            <div style={{ width: `${prog?.phase !== "scanning" && lib.total ? (100 * lib.done) / lib.total : 0}%` }} />
           </div>
           {prog?.current && (
             <div className="small muted">
               Now reading: {prog.current} &middot; page {prog.current_page} of {prog.current_pages}
+              {lib.ocr_available && " (pages without text are read by OCR, which is slow)"}
             </div>
           )}
         </div>
@@ -178,7 +182,9 @@ export function LibrarySection() {
                     <span className="book-reason">{b.reason}</span>
                   ) : b.status === "indexed" ? (
                     <span className="muted small">
+                      {b.ocr && b.ocr_pages * 2 >= b.pages && <>indexed (OCR) &middot; </>}
                       {b.path.split("/")[0]}/ &middot; {b.pages} pages
+                      {b.ocr_pages > 0 && b.ocr_pages * 2 < b.pages ? ` (${b.ocr_pages} read by OCR)` : ""}
                       {b.chapters > 0 && <> &middot; {b.chapters} chapters</>}
                       {levels(b) && <> &middot; {levels(b)}</>}
                     </span>
