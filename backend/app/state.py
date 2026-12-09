@@ -40,8 +40,12 @@ def parse_tags(text: str) -> list[tuple[str, str]]:
     ]
 
 
+# [[chapter N]] moves a library adventure along (see campaign_library.py); like the other tags it is not story text
+CHAPTER_TAG_RE = re.compile(r"\[\[\s*chapter\b\s*(.*?)\]\]", re.IGNORECASE | re.DOTALL)
+
+
 def strip_tags(text: str) -> str:
-    return maptags.TAG_RE.sub("", STATE_TAG_RE.sub("", text))
+    return CHAPTER_TAG_RE.sub("", maptags.TAG_RE.sub("", STATE_TAG_RE.sub("", text)))
 
 
 # --- inventory helpers -----------------------------------------------------------

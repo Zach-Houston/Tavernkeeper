@@ -150,8 +150,9 @@ def test_library_campaign_starting_later_adds_an_editable_catch_up_note(client, 
     _, _, designer = dm
     campaign = start(client, chapter=2)
     assert campaign["adventure"]["chapter"] == 2
-    assert "chapter 2" in campaign["journal"] and "Chapter One: The Harbour Gate" in campaign["journal"]
-    assert "Chapter Three" not in campaign["journal"]
+    assert "chapter 2" in campaign["journal"]
+    assert "Harbour Gate" not in campaign["journal"] and "Chapter Three" not in campaign["journal"]   # no book text in the pinned notes
+    assert "Harbour Gate" not in db.get_campaign(campaign["id"])["journal"]
     prompt = "\n".join(m["content"] for m in designer[0])
     assert "tide cellar" in prompt and "smoked eel" not in prompt
     # the player edits it on the Campaign tab: the note is the pinned notes
@@ -295,3 +296,187 @@ def test_library_campaign_no_library_behaves_as_before(client, dm):
     assert campaign_library.turn_block(db.get_campaign(c["id"]), []) is None
     assert campaign_library.apply_chapter_tags(c["id"], "[[chapter 2]]", 1) == []
     assert engine.rewind(c["id"], 1) == 2                             # unaffected
+
+
+# --- review fixes: front matter, tags, guard, windowing ---------------------------------------------------------
+
+FRONT = "campaigns/frontmatter.pdf"
+
+
+def add_front_matter_book(root):
+    pages = [para(f"Page {i}. The marsh road crosses the reed beds near the toll house.") for i in range(1, 11)]
+    pages[3] = para("Chapter One: The Toll House. Rowan Pike taxes every cart.")
+    pages[6] = para("Chapter Two: The Reed Maze. Marsh lights lead travellers astray.")
+    (root / "campaigns" / "frontmatter.pdf").write_bytes(make_pdf(pages, [
+        ("Cover", 0), ("Credits", 1), ("Contents", 2), ("Chapter 1: The Toll House", 3),
+        ("Chapter 2: The Reed Maze", 6), ("Appendix A: Monsters", 9)]))
+    library.index_library(root)
+
+
+def test_library_campaign_defaults_to_the_first_real_chapter_not_the_cover(client, dm, root):
+    add_front_matter_book(root)
+    out = {a["path"]: a for a in client.get("/api/library/adventures").json()["adventures"]}
+    adv = out[FRONT]
+    assert adv["first_chapter"] == 4
+    assert [c["matter"] for c in adv["chapters"]] == ["front", "front", "front", None, None, "back"]
+    evs = events(client.post("/api/campaigns/from-library", json={"book": FRONT, "level": 3}))   # no chapter given
+    campaign = next(e["campaign"] for e in evs if e["type"] == "campaign")
+    assert campaign["adventure"]["chapter"] == 4 and campaign["adventure"]["chapter_title"].startswith("Chapter 1")
+    assert campaign["journal"] == ""                       # the first real chapter: nothing to catch up on
+    status = client.get(f"/api/campaigns/{campaign['id']}/adventure").json()
+    assert status["chapters"] == 2
+
+
+def test_library_campaign_dm_outline_labels_numbers_and_refuses_matter(client, dm, root):
+    script, sent, _ = dm
+    add_front_matter_book(root)
+    evs = events(client.post("/api/campaigns/from-library", json={"book": FRONT, "level": 3}))
+    c = next(e["campaign"] for e in evs if e["type"] == "campaign")
+    script.append("The toll house looms. [[chapter 2]]")       # the book's "Chapter 2" is [5]; [2] is the credits
+    play(client, c["id"])
+    text = last_user(sent[0])
+    assert "[4] Chapter 1: The Toll House; [5] Chapter 2: The Reed Maze" in text
+    assert "Cover" not in text and "Credits" not in text and "Appendix" not in text
+    assert "number in brackets" in text and "square brackets" in sent[0][0]["content"]
+    adv = client.get(f"/api/campaigns/{c['id']}/adventure").json()
+    assert adv["chapter"] == 4 and "chapters 4 to 5" in adv["note"]      # refused like an invalid number
+    script.append("The reeds close in. [[chapter 5]]")
+    play(client, c["id"], "I go on")
+    assert "ignored [[chapter 2]]" in sent[1][-1]["content"]
+    assert client.get(f"/api/campaigns/{c['id']}/adventure").json()["chapter"] == 5
+
+
+def test_library_campaign_book_without_chapters_is_one_chapter(client, dm, root):
+    script, sent, _ = dm
+    (root / "campaigns" / "plain.pdf").write_bytes(make_pdf([para("The mill by the weir. Old Hob grinds the grain.")] * 3))
+    library.index_library(root)
+    adv = next(a for a in client.get("/api/library/adventures").json()["adventures"] if a["path"] == "campaigns/plain.pdf")
+    assert [(c["chapter"], c["start_page"], c["end_page"]) for c in adv["chapters"]] == [(1, 1, 3)]
+    evs = events(client.post("/api/campaigns/from-library", json={"book": "campaigns/plain.pdf", "level": 2}))
+    c = next(e["campaign"] for e in evs if e["type"] == "campaign")
+    script.append("The wheel creaks.")
+    set_scene(c["id"], "The mill by the weir", "")
+    play(client, c["id"], "I look at the mill")
+    text = last_user(sent[0])
+    assert "no longer in the library index" not in text and "[page " in text
+    status = client.get(f"/api/campaigns/{c['id']}/adventure").json()
+    assert status["available"] is True and status["chapters"] == 1
+
+
+def test_library_campaign_catch_up_titles_reach_only_the_guarded_turn_block(client, dm):
+    script, sent, _ = dm
+    c = start(client, chapter=2)
+    assert "Harbour Gate" not in db.get_campaign(c["id"])["journal"]
+    script.append("Cold water.")
+    play(client, c["id"], "I look around")
+    assert "already dealt with: Chapter One: The Harbour Gate" in last_user(sent[0])
+    assert "Harbour Gate" not in sent[0][0]["content"]                  # nothing from the book in the stable prompt
+
+
+def test_library_campaign_book_title_stays_out_of_the_stable_prompt_when_lookup_is_off(client, dm):
+    c = start(client)
+    campaign = db.get_campaign(c["id"])
+    title = campaign["adventure"]["title"]
+    assert f'"{title}"' in prompts.system_prompt(campaign)
+    db.update_settings({"ollama_url": "http://192.168.1.20:11434"})
+    stable = prompts.system_prompt(db.get_campaign(c["id"]))
+    assert title not in stable and "## Library adventure" in stable
+
+
+def test_library_campaign_chapter_tag_edge_cases_never_break_the_turn(client, dm):
+    script, _, _ = dm
+    c = start(client)
+    # a Unicode digit is not a chapter number, and a title after the number is fine
+    assert campaign_library.apply_chapter_tags(c["id"], "[[chapter \u00b2]] [[chapter \u0663]]", 1)[0]["ok"] is False
+    assert lk._chapter([{"idx": 2, "title": "x"}], "\u00b2") is None and lk._chapter([{"idx": 2, "title": "x"}], "#2")
+    msg = db.add_message(c["id"], "dm", "x", {})
+    notes = campaign_library.apply_chapter_tags(c["id"], "[[chapter 3: The Light Rekindled]]", msg["id"])
+    assert notes[0]["ok"] is True and db.get_campaign(c["id"])["adventure"]["chapter"] == 3
+    notes = campaign_library.apply_chapter_tags(c["id"], "[[chapter " + "9" * 5000 + "]]", msg["id"])
+    assert notes[0]["ok"] is False
+
+
+def test_library_campaign_a_failing_chapter_tag_does_not_skip_the_map_tags(client, dm, monkeypatch):
+    script, _, _ = dm
+    c = start(client)
+    seen = []
+
+    def boom(*a, **k):
+        raise ValueError("bad tag")
+
+    monkeypatch.setattr(campaign_library, "apply_chapter_tags", boom)
+    monkeypatch.setattr(engine, "_apply_map_tags", lambda cid, text, mid: seen.append(text) or None)
+    script.append("Mist. [[chapter \u00b2]] [[map new 6x6]]")
+    evs = play(client, c["id"])
+    assert seen and evs[-1]["type"] == "done" and not any(e["type"] == "error" for e in evs)
+
+
+def test_library_chapter_tags_are_not_story_text():
+    from app import state
+    assert state.strip_tags("Mist rolls in. [[chapter 2]] More. [[ Chapter 3: The Light ]]") == "Mist rolls in.  More. "
+
+
+def test_library_campaign_turn_block_uses_the_settings_it_is_given(client, dm):
+    c = start(client, chapter=2)
+    campaign = db.get_campaign(c["id"])
+    off = {**db.get_settings(), "ollama_url": "http://10.0.0.9:11434"}
+    assert db.get_settings()["ollama_url"].startswith("http://localhost") or "127.0.0.1" in db.get_settings()["ollama_url"]
+    assert campaign_library.turn_block(campaign, [], off)["state"] == "off"      # not the stored (local) settings
+    assert campaign_library.turn_block(campaign, [], db.get_settings())["state"] == "ok"
+
+
+def test_library_campaign_request_passes_one_settings_dict_through(client, dm, monkeypatch):
+    import asyncio
+    c = start(client, chapter=2)
+    campaign = db.get_campaign(c["id"])
+    got = []
+    real = campaign_library.turn_block
+    monkeypatch.setattr(campaign_library, "turn_block", lambda camp, hist, settings=None: got.append(settings) or real(camp, hist, settings))
+    mine = db.get_settings()
+    db.add_message(c["id"], "player", "hello", {})
+    asyncio.run(engine.prepare_request_async(campaign, db.list_messages(c["id"]), 8192, mine))
+    assert got and got[0] is mine
+
+
+def test_library_campaign_generate_reports_a_book_that_vanished_as_an_error_event(client, dm, monkeypatch):
+    real = campaign_library.adventure_or_error
+    calls = {"n": 0}
+
+    def vanishing(path, chapter=None):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise ValueError("That adventure isn't in your library index (any more). Index the library in Settings.")
+        return real(path, chapter)
+
+    monkeypatch.setattr(campaign_library, "adventure_or_error", vanishing)
+    evs = events(client.post("/api/campaigns/from-library", json={"book": BOOK, "level": 3}))
+    assert evs[0]["type"] == "error" and "any more" in evs[0]["error"] and evs[-1]["type"] == "done"
+
+
+def test_library_campaign_the_invalid_chapter_note_shows_for_one_turn(client, dm):
+    script, _, _ = dm
+    c = start(client)
+    script += ["The gate closes. [[chapter 9]]", "You wait."]
+    play(client, c["id"])
+    assert "chapters 1 to 3" in client.get(f"/api/campaigns/{c['id']}/adventure").json()["note"]
+    play(client, c["id"], "I wait")
+    assert client.get(f"/api/campaigns/{c['id']}/adventure").json()["note"] == ""
+
+
+def test_library_campaign_history_window_is_the_same_for_every_request(client, dm):
+    """The adventure block's real size doesn't move the window: a fixed allowance does, so the DM's request,
+    the keeper's continuation and the budget all keep and fold the same messages."""
+    c = start(client)
+    campaign = db.get_campaign(c["id"])
+    for i in range(30):
+        db.add_message(c["id"], "player" if i % 2 == 0 else "dm", f"Message {i}. " + "word " * 120, {})
+    history = db.list_messages(c["id"])
+    num_ctx = 7000
+    small = prompts.build_request(campaign, history, num_ctx, None, adventure="")
+    big = prompts.build_request(campaign, history, num_ctx, None, adventure="Library block. " + "passage " * 1200)
+    assert small["report"]["older_messages"] == big["report"]["older_messages"] > 0
+    cont = prompts.continuation(campaign, history, num_ctx, None, "task")
+    assert len(cont) == len(small["messages"])        # the keeper's task replaces the "[Continue.]" nudge
+    plain = {**campaign, "adventure": None}
+    assert prompts.history_budget(plain, num_ctx, history) - prompts.history_budget(campaign, num_ctx, history) \
+        >= prompts.ADVENTURE_ALLOWANCE_TOKENS

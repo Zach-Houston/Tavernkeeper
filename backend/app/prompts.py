@@ -31,6 +31,9 @@ from .character import Character, sheet_summary
 # Rough token estimate; good enough for trimming history to the context window.
 CHARS_PER_TOKEN = 3.5
 RESPONSE_RESERVE_TOKENS = 2048
+# Room kept for a library adventure's per-turn block (chapter list, earlier chapters, passages). Fixed, like the
+# recall allowance, so every request (the DM's, the keeper's continuation, the budget) windows the same messages.
+ADVENTURE_ALLOWANCE_TOKENS = 3000
 RECENT_MESSAGES = 6  # how far back "recent" reaches for relevance matching
 FULL_CODEX_TOKENS = 1500  # below this the whole codex is sent; above it, only relevant entries
 CODEX_VIEW_FACTS = 2  # facts per codex entry (the latest) once the codex is too large to send whole
@@ -666,6 +669,10 @@ def _merge(messages: list[dict]) -> list[dict]:
     return merged
 
 
+def adventure_allowance(campaign: dict) -> int:
+    return ADVENTURE_ALLOWANCE_TOKENS if campaign.get("adventure") else 0
+
+
 def history_budget(campaign: dict, num_ctx: int, history: list[dict] | None = None) -> int:
     """Tokens left for conversation history (including state updates) after the system prompt,
     a fresh state snapshot, recalled moments and room for the reply."""
@@ -673,7 +680,7 @@ def history_budget(campaign: dict, num_ctx: int, history: list[dict] | None = No
     snap = make_snapshot(campaign, history or [], recent, [])
     recall_allowance = int(RECALL_LIMIT * RECALL_CHARS / CHARS_PER_TOKEN)
     return (num_ctx - RESPONSE_RESERVE_TOKENS - tokens(system_prompt(campaign)) - tokens(_snapshot_text(snap))
-            - recall_allowance - tokens(_opening(campaign)))
+            - recall_allowance - tokens(_opening(campaign)) - adventure_allowance(campaign))
 
 
 def _ctx(m: dict) -> dict:
@@ -706,7 +713,7 @@ def build_request(campaign: dict, history: list[dict], num_ctx: int, snapshot: d
 
     def window(base: int, system_tokens: int) -> list[dict]:
         budget = (num_ctx - RESPONSE_RESERVE_TOKENS - system_tokens - tokens(_opening(campaign))
-                  - int(RECALL_LIMIT * RECALL_CHARS / CHARS_PER_TOKEN) - tokens(adventure))
+                  - int(RECALL_LIMIT * RECALL_CHARS / CHARS_PER_TOKEN) - adventure_allowance(campaign))
         kept: list[dict] = []
         for m in reversed(pending):
             cost = tokens(history_message(m, base)["content"])

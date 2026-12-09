@@ -333,8 +333,9 @@ def context(campaign_id: int) -> dict:
     """What the next DM request will contain, part by part, plus the last reply's Ollama stats."""
     campaign = _campaign_or_404(campaign_id)
     history = db.list_messages(campaign_id)
-    block = campaign_library.turn_block(campaign, history)
-    report = prompts.context_report(campaign, history, int(db.get_settings()["num_ctx"]),
+    settings = db.get_settings()
+    block = campaign_library.turn_block(campaign, history, settings)    # (a sync endpoint: FastAPI runs it in a thread)
+    report = prompts.context_report(campaign, history, int(settings["num_ctx"]),
                                     engine.load_prompt_snapshot(campaign_id), adventure=block["text"] if block else "")
     last = next((m for m in reversed(history) if m["role"] == "dm" and m["data"].get("stats")), None)
     report["last_reply"] = last["data"]["stats"] if last else None

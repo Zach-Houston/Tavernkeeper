@@ -26,6 +26,7 @@ MAX_TOKENS = 1800           # all passages together (estimated: about 4 characte
 MAX_TERMS = 12
 MAX_TERM_CHARS = 80
 SETTING_PASSAGES = 3
+CHAPTER_START_SPARE = 12    # pages beyond those wanted that chapter_start reads (pages with no text are skipped)
 
 _STOP = {"the", "a", "an", "of", "and", "or", "to", "in", "on", "at", "for", "with", "by", "from",
          "old", "new", "this", "that", "his", "her", "its", "their", "near", "into"}
@@ -73,6 +74,13 @@ def library_allowed(settings: dict | None = None) -> Allowed:
 
 # --- books and chapters -------------------------------------------------------------------
 
+LOOKUP_TIMEOUT = 3          # seconds a read waits for the index (indexing may hold it): a turn must not hang
+
+
+def _connect():
+    return library._connect(timeout=LOOKUP_TIMEOUT)
+
+
 def _book(conn: sqlite3.Connection, book: str | int) -> sqlite3.Row | None:
     """A book by id, by relative path, or by (part of its) title. Only fully indexed books."""
     if isinstance(book, int):
@@ -85,8 +93,71 @@ def _book(conn: sqlite3.Connection, book: str | int) -> sqlite3.Row | None:
     return row if row is not None and row["status"] == "indexed" else None
 
 
-def _chapters(conn: sqlite3.Connection, book_id: int) -> list[sqlite3.Row]:
-    return conn.execute("SELECT * FROM chapters WHERE book_id=? ORDER BY idx", (book_id,)).fetchall()
+def _chapters(conn: sqlite3.Connection, book_id: int) -> list:
+    """A book's chapters. A book with none detected counts as one chapter covering the whole book."""
+    rows = conn.execute("SELECT * FROM chapters WHERE book_id=? ORDER BY idx", (book_id,)).fetchall()
+    if rows:
+        return rows
+    b = conn.execute("SELECT title, pages FROM books WHERE id=?", (book_id,)).fetchone()
+    if b is None:
+        return []
+    return [{"idx": 1, "title": b["title"], "start_page": 1, "end_page": max(b["pages"], 1),
+             "level_min": None, "level_max": None}]
+
+
+# --- front and back matter -----------------------------------------------------------------
+# Outline entries are numbered by position, so a cover, credits or contents page counts as a "chapter".
+# These are told apart (conservatively: by title, or a one-page entry before the first real chapter) so
+# a campaign starts at, and the DM moves between, real chapters only.
+
+_MATTER_TITLE = re.compile(
+    r"^(?:front\s+|back\s+)?cover(?:\s+page)?$|^title\s+page$|^credits?\b|^acknowledg(?:e)?ments?\b|^copyright\b"
+    r"|^(?:table\s+of\s+)?contents?$|^foreword\b|^preface\b|^dedication\b|^about\s+the\s+authors?\b"
+    r"|^legal\b|^licen[cs]e\b|^open\s+game\s+licen[cs]e\b|^index$|^appendix\b|^colophon\b"
+    r"|^(?:credits?|legal|licen[cs]e)\s*(?:and|&)\s*\w+", re.I)
+_BACK_ONLY = re.compile(r"^(?:back\s+cover$|appendix\b|index$|licen[cs]e\b|open\s+game\s+licen[cs]e\b|legal\b|colophon\b"
+                        r"|about\s+the\s+authors?\b|credits?\b|acknowledg(?:e)?ments?\b)", re.I)
+_INTRO_TITLE = re.compile(r"^(?:introduction|intro|welcome|overview|using\s+this\s+(?:book|adventure))\s*$", re.I)
+
+
+def _norm_title(title: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w&' ]+", " ", title or "")).strip()
+
+
+def classify_matter(entries: list[dict]) -> list[str | None]:
+    """For each outline entry (dicts with title, start_page, end_page, in order): 'front', 'back' or None.
+    Front matter is the run of entries at the start that are a cover, credits, contents, foreword and the
+    like by title, a one-page entry, or a short (two pages at most) introduction; back matter is the run
+    at the end of appendices, index, licence, legal and credits. At least one entry always stays a chapter."""
+    n = len(entries)
+    kinds: list[str | None] = [None] * n
+
+    def span(e: dict) -> int:
+        return int(e["end_page"]) - int(e["start_page"]) + 1
+
+    front = 0
+    while front < n:
+        e = entries[front]
+        t = _norm_title(e["title"])
+        if _MATTER_TITLE.search(t) or span(e) <= 1 or (_INTRO_TITLE.match(t) and span(e) <= 2):
+            front += 1
+        else:
+            break
+    if front >= n:
+        front = 0                    # nothing but front matter: treat the book as chapters rather than none
+    back = 0
+    while front + back < n - 1 and _BACK_ONLY.search(_norm_title(entries[n - 1 - back]["title"])):
+        back += 1
+    for i in range(front):
+        kinds[i] = "front"
+    for i in range(n - back, n):
+        kinds[i] = "back"
+    return kinds
+
+
+def first_content(outline: list[dict]) -> int | None:
+    """The number of the first entry that is a real chapter (None for an empty outline)."""
+    return next((c["chapter"] for c in outline if not c.get("matter")), None)
 
 
 def _chapter(chapters: list[sqlite3.Row], chapter: int | str | None) -> sqlite3.Row | None:
@@ -96,8 +167,8 @@ def _chapter(chapters: list[sqlite3.Row], chapter: int | str | None) -> sqlite3.
     if isinstance(chapter, int):
         return next((c for c in chapters if c["idx"] == chapter), None)
     want = str(chapter).strip().lower()
-    if want.isdigit():
-        return next((c for c in chapters if c["idx"] == int(want)), None)
+    if m := re.fullmatch(r"#?(\d{1,6})", want, re.ASCII):
+        return next((c for c in chapters if c["idx"] == int(m.group(1))), None)
     return next((c for c in chapters if c["title"].lower() == want), None) or \
         next((c for c in chapters if want in c["title"].lower()), None)
 
@@ -106,7 +177,7 @@ def books(kind: str | None = None) -> list[dict]:
     """Indexed books, without any text: path, title, kind, pages, levels."""
     if not library.index_path().exists():
         return []
-    with library._connect() as conn:
+    with _connect() as conn:
         rows = conn.execute("SELECT * FROM books WHERE status='indexed'" + (" AND kind=?" if kind else "")
                             + " ORDER BY rel_path", (kind,) if kind else ()).fetchall()
     return [{"path": r["rel_path"], "title": r["title"], "kind": r["kind"], "pages": r["pages"],
@@ -114,22 +185,26 @@ def books(kind: str | None = None) -> list[dict]:
 
 
 def chapter_outline(book: str | int) -> list[dict]:
-    """The chapters of a book: number, title and page range. No body text."""
+    """The chapters of a book: number (its position), title, page range and `matter` ('front', 'back' or
+    None for a real chapter). No body text. A book with no chapters found is one chapter, the whole book."""
     if not library.index_path().exists():
         return []
-    with library._connect() as conn:
+    with _connect() as conn:
         b = _book(conn, book)
         if b is None:
             return []
-        return [{"chapter": c["idx"], "title": c["title"], "start_page": c["start_page"],
-                 "end_page": c["end_page"]} for c in _chapters(conn, b["id"])]
+        entries = [{"chapter": c["idx"], "title": c["title"], "start_page": c["start_page"],
+                    "end_page": c["end_page"]} for c in _chapters(conn, b["id"])]
+    for e, kind in zip(entries, classify_matter(entries)):
+        e["matter"] = kind
+    return entries
 
 
 def level_info(book: str | int) -> dict | None:
     """The level range a book (an adventure) and each of its chapters is meant for, where the text said."""
     if not library.index_path().exists():
         return None
-    with library._connect() as conn:
+    with _connect() as conn:
         b = _book(conn, book)
         if b is None:
             return None
@@ -228,7 +303,7 @@ def find_passages(book: str | int, terms, *, chapter: int | str | None = None,
     max_passages = max(1, min(int(max_passages), MAX_PASSAGES))
     max_words = max(20, min(int(max_words), MAX_WORDS))
     budget = max(50, min(int(max_tokens), MAX_TOKENS))
-    with library._connect() as conn:
+    with _connect() as conn:
         b = _book(conn, book)
         if b is None:
             return []
@@ -297,14 +372,15 @@ def chapter_start(book: str | int, chapter: int | str, *, max_passages: int = 3,
     max_passages = max(1, min(int(max_passages), MAX_PASSAGES))
     max_words = max(20, min(int(max_words), MAX_WORDS))
     budget = max(50, min(int(max_tokens), MAX_TOKENS))
-    with library._connect() as conn:
+    with _connect() as conn:
         b = _book(conn, book)
         cur = _chapter(_chapters(conn, b["id"]), chapter) if b is not None else None
         if b is None or cur is None:
             return []
-        rows = conn.execute("SELECT rowid, text FROM pages_fts WHERE rowid >= ? AND rowid <= ? ORDER BY rowid",
+        rows = conn.execute("SELECT rowid, text FROM pages_fts WHERE rowid >= ? AND rowid <= ? ORDER BY rowid LIMIT ?",
                             (library._rowid(b["id"], cur["start_page"]),
-                             library._rowid(b["id"], cur["end_page"]))).fetchall()
+                             library._rowid(b["id"], cur["end_page"]),
+                             max_passages + CHAPTER_START_SPARE)).fetchall()
         out, used = [], 0
         for r in rows:
             if len(out) >= max_passages:

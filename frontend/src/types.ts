@@ -216,7 +216,10 @@ export interface Campaign {
 
 export interface LibraryAdventure {
   path: string; title: string; pages: number; level_min: number | null; level_max: number | null;
-  chapters: { chapter: number; title: string; start_page: number | null; end_page: number | null; level_min: number | null; level_max: number | null }[];
+  /** `matter` marks front or back matter (cover, credits, index...): not a chapter you can start at. */
+  chapters: { chapter: number; title: string; start_page: number | null; end_page: number | null; level_min: number | null; level_max: number | null; matter?: "front" | "back" | null }[];
+  /** The first real chapter (the default start). */
+  first_chapter: number | null;
 }
 export interface AdventureList { adventures: LibraryAdventure[]; lookup_allowed: boolean; reason: string }
 export type AdventureStatus =
