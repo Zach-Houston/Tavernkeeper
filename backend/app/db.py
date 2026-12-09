@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from . import maps
 from .character import Character
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -108,6 +109,15 @@ CREATE TABLE IF NOT EXISTS atlases (
     created_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_atlases_campaign ON atlases(campaign_id, id);
+-- The scene's grid layout (JSON; see maps.py). Versioned like the atlas so Rewind rolls it back.
+CREATE TABLE IF NOT EXISTS layouts (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id        INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    through_message_id INTEGER NOT NULL,
+    content            TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_layouts_campaign ON layouts(campaign_id, id);
 -- The combat tracker's state (JSON; see combat.py).
 CREATE TABLE IF NOT EXISTS encounters (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -214,6 +224,8 @@ def get_campaign(campaign_id: int) -> dict | None:
         campaign[f"{key}_through"] = snap["through_message_id"] if snap else 0
     combat = latest_snapshot("encounters", campaign_id)
     campaign["combat"] = json.loads(combat["content"]) if combat else None
+    layout = latest_snapshot("layouts", campaign_id)
+    campaign["layout"] = maps.load(layout["content"] if layout else "")
     return campaign
 
 
@@ -347,7 +359,7 @@ SNAPSHOT_TABLES = {"chronicles": "chronicle", "notebooks": "notebook", "codices"
 
 # Versioned like the others but internal: the DM prompt's state snapshot (JSON). Not loaded onto
 # the campaign, since it's large and only the prompt builder needs it.
-INTERNAL_SNAPSHOT_TABLES = ("prompt_snapshots", "encounters")
+INTERNAL_SNAPSHOT_TABLES = ("prompt_snapshots", "encounters", "layouts")
 
 
 def _table(table: str) -> str:
