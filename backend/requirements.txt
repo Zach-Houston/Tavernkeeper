@@ -3,3 +3,4 @@ uvicorn[standard]>=0.30
 httpx>=0.27
 pydantic>=2.7
 pypdfium2>=5
+rapidocr-onnxruntime>=1.2  # optional: local OCR for scanned library books

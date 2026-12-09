@@ -22,6 +22,9 @@ from .dice import DiceError
 async def lifespan(_: FastAPI):
     db.init()
     yield
+    if library.is_running():        # let a running index pass finish its page batch, not die inside pdfium
+        library.request_stop()
+        library.wait(15)
     await engine.wait_all_background()
 
 

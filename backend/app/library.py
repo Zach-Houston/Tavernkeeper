@@ -8,7 +8,12 @@ the data directory, which is gitignored.
 
 Indexing is resumable: each page batch is committed with the book's progress, so a stop loses at
 most one batch; a re-run skips books whose size and modification time are unchanged. A book that
-can't be read (scanned pages, a zip, encrypted or corrupt) is recorded with a reason and skipped.
+can't be read (a scan OCR found nothing in, a zip, encrypted or corrupt) is recorded with a reason and
+skipped.
+
+Pages with no text layer are read by local OCR when `rapidocr-onnxruntime` is installed (Apache-2.0,
+models bundled in the package, no network at run time; pages are rendered by pypdfium2). OCR is
+optional: without the package a scanned book is reported as unreadable, as before.
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ CREATE TABLE IF NOT EXISTS books (
     pages        INTEGER NOT NULL DEFAULT 0,
     pages_done   INTEGER NOT NULL DEFAULT 0,
     blank_pages  INTEGER NOT NULL DEFAULT 0,
+    ocr_pages    INTEGER NOT NULL DEFAULT 0,   -- pages whose text came from OCR
     chapter_count INTEGER NOT NULL DEFAULT 0,
     has_outline  INTEGER NOT NULL DEFAULT 0,
     level_min    INTEGER,
@@ -81,6 +87,9 @@ def _connect() -> Iterator[sqlite3.Connection]:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(books)")}
+    if "ocr_pages" not in cols:      # an index made before OCR existed
+        conn.execute("ALTER TABLE books ADD COLUMN ocr_pages INTEGER NOT NULL DEFAULT 0")
     try:
         yield conn
         conn.commit()
@@ -349,6 +358,49 @@ def _page_text(doc, index: int) -> str:
         page.close()
 
 
+_ocr_engine = None
+_ocr_lock = threading.Lock()
+_ocr_missing = False
+OCR_MAX_SIDE = 2400      # longest side, in pixels, of a page image handed to OCR
+
+
+def ocr_available() -> bool:
+    """True when the optional local OCR package can be imported."""
+    global _ocr_missing
+    if _ocr_engine is not None:
+        return True
+    if _ocr_missing:
+        return False
+    try:
+        import rapidocr_onnxruntime  # noqa: F401
+        return True
+    except Exception:
+        _ocr_missing = True
+        return False
+
+
+def _get_ocr():
+    global _ocr_engine
+    with _ocr_lock:
+        if _ocr_engine is None:
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr_engine = RapidOCR()
+        return _ocr_engine
+
+
+def _ocr_page(doc, index: int) -> str:
+    """Render one page to an image and read it with the local OCR engine ('' if nothing is found)."""
+    page = doc[index]
+    try:
+        w, h = page.get_size()
+        scale = max(1.0, min(2.5, OCR_MAX_SIDE / max(w, h, 1)))
+        image = page.render(scale=scale).to_numpy()
+    finally:
+        page.close()
+    result, _ = _get_ocr()(image)
+    return "\n".join(str(item[1]) for item in (result or []) if len(item) > 1 and item[1])
+
+
 def _outline(doc, pages: int) -> list[tuple[str, int]]:
     """(title, 1-based start page) of the top outline level, or two levels when the top is too short."""
     try:
@@ -381,7 +433,7 @@ _lock = threading.Lock()
 _thread: threading.Thread | None = None
 _stop = threading.Event()
 _progress: dict = {"running": False, "current": None, "current_page": 0, "current_pages": 0,
-                   "started_at": None, "finished_at": None, "error": None}
+                   "started_at": None, "finished_at": None, "error": None, "phase": None}
 
 
 def progress() -> dict:
@@ -438,7 +490,7 @@ def _sync_books(conn: sqlite3.Connection, root: Path) -> list[sqlite3.Row]:
         elif (row["size"], row["mtime_ns"]) != (st_size, st_mtime) or row["kind"] != kind:
             _drop_content(conn, row["id"])
             conn.execute("UPDATE books SET kind=?, size=?, mtime_ns=?, status=?, reason=?, pages=0, "
-                         "pages_done=0, blank_pages=0, chapter_count=0, has_outline=0, level_min=NULL, "
+                         "pages_done=0, blank_pages=0, ocr_pages=0, chapter_count=0, has_outline=0, level_min=NULL, "
                          "level_max=NULL WHERE id=?",
                          (kind, st_size, st_mtime, "unreadable" if err else "pending", err, row["id"]))
     for row in conn.execute("SELECT id, rel_path FROM books").fetchall():
@@ -523,13 +575,14 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
         if pages == 0:
             _mark_unreadable(conn, book_id, "The PDF has no pages.")
             return "unreadable"
-        done, blank = book["pages_done"], book["blank_pages"]
+        done, blank, ocr_done = book["pages_done"], book["blank_pages"], book["ocr_pages"]
         if book["pages"] != pages:   # a half-done book from a different run of the file: start over
             _drop_content(conn, book_id)
-            done = blank = 0
-        conn.execute("UPDATE books SET status='indexing', pages=?, updated_at=? WHERE id=?",
-                     (pages, time.time(), book_id))
+            done = blank = ocr_done = 0
+        conn.execute("UPDATE books SET status='indexing', pages=?, ocr_pages=?, updated_at=? WHERE id=?",
+                     (pages, ocr_done, time.time(), book_id))
         conn.commit()
+        use_ocr = ocr_available()
         while done < pages:
             if stop and stop():
                 return "stopped"
@@ -541,20 +594,32 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
                 except Exception:
                     text = ""
                 text = re.sub(r"[ \t]+", " ", text.replace("\r", "")).strip()
+                if len(text) < BLANK_PAGE_CHARS and use_ocr:
+                    if batch and stop and stop():     # OCR is slow: keep what's read, stop between pages
+                        break
+                    try:
+                        ocr_text = re.sub(r"[ \t]+", " ", _ocr_page(doc, i).replace("\r", "")).strip()
+                    except Exception:
+                        ocr_text = ""
+                    if len(ocr_text) > len(text):
+                        text = ocr_text
+                        ocr_done += 1
                 if len(text) < BLANK_PAGE_CHARS:
                     blank += 1
                 batch.append((_rowid(book_id, i + 1), text))
             conn.executemany("INSERT OR REPLACE INTO pages_fts (rowid, text) VALUES (?, ?)", batch)
-            done = end
-            conn.execute("UPDATE books SET pages_done=?, blank_pages=?, updated_at=? WHERE id=?",
-                         (done, blank, time.time(), book_id))
+            done += len(batch)
+            conn.execute("UPDATE books SET pages_done=?, blank_pages=?, ocr_pages=?, updated_at=? WHERE id=?",
+                         (done, blank, ocr_done, time.time(), book_id))
             conn.commit()
             _progress.update(current_page=done)
             if done >= min(pages, EARLY_SCAN_PAGES) and blank >= done:
                 break    # nothing but blank pages so far: scanned, no point reading on
         if pages and blank / max(done, 1) >= SCANNED_RATIO:
             _mark_unreadable(conn, book_id,
-                             "Scanned pages with no text layer. Run it through OCR, then re-index.", pages)
+                             "Scanned, OCR found no text." if use_ocr else
+                             "Scanned pages with no text layer, and OCR isn't installed. "
+                             "Install rapidocr-onnxruntime or run it through OCR, then re-index.", pages)
             return "unreadable"
         _finish_book(conn, book, doc, pages)
         return "indexed"
@@ -582,12 +647,13 @@ def index_library(root: Path | str | None = None, *, reindex: bool = False, only
     with _connect() as conn:
         _claim_index(conn, root)
         books = _sync_books(conn, root)
+        _progress["phase"] = "reading"
         if reindex:
             for b in books:
                 if only is None or b["rel_path"] == only:
                     _drop_content(conn, b["id"])
                     conn.execute("UPDATE books SET status='pending', reason=NULL, pages=0, pages_done=0, "
-                                 "blank_pages=0, chapter_count=0, has_outline=0, level_min=NULL, level_max=NULL "
+                                 "blank_pages=0, ocr_pages=0, chapter_count=0, has_outline=0, level_min=NULL, level_max=NULL "
                                  "WHERE id=?", (b["id"],))
             conn.commit()
             books = conn.execute("SELECT * FROM books ORDER BY rel_path").fetchall()
@@ -618,7 +684,7 @@ def start_background(*, reindex: bool = False, only: str | None = None) -> bool:
         if is_running():
             return False
         _stop.clear()
-        _progress.update(running=True, current=None, current_page=0, current_pages=0,
+        _progress.update(running=True, current=None, current_page=0, current_pages=0, phase="scanning",
                          started_at=time.time(), finished_at=None, error=None)
 
         def run():
@@ -627,11 +693,18 @@ def start_background(*, reindex: bool = False, only: str | None = None) -> bool:
             except Exception as e:   # surfaced in the progress, never a crash
                 _progress["error"] = str(e)
             finally:
-                _progress.update(running=False, current=None, finished_at=time.time())
+                _progress.update(running=False, current=None, phase=None, finished_at=time.time())
 
         _thread = threading.Thread(target=run, name="library-index", daemon=True)
         _thread.start()
         return True
+
+
+def _lookup_guard() -> dict:
+    """Whether the DM may look things up in the library (not while the model is off this machine)."""
+    from . import library_lookup
+    a = library_lookup.library_allowed()
+    return {"allowed": a.ok, "reason": a.reason}
 
 
 def status() -> dict:
@@ -647,6 +720,7 @@ def status() -> dict:
                 books.append({
                     "path": r["rel_path"], "title": r["title"], "kind": r["kind"], "status": r["status"],
                     "reason": r["reason"], "pages": r["pages"], "pages_done": r["pages_done"],
+                    "ocr_pages": r["ocr_pages"], "ocr": r["ocr_pages"] > 0 and r["status"] == "indexed",
                     "chapters": r["chapter_count"], "has_outline": bool(r["has_outline"]),
                     "level_min": r["level_min"], "level_max": r["level_max"],
                 })
@@ -655,6 +729,8 @@ def status() -> dict:
     prog = progress()
     prog["running"] = is_running()
     return {
+        "ocr_available": ocr_available(),
+        "lookup": _lookup_guard(),
         "path": path,
         "path_exists": bool(path) and Path(path).is_dir(),
         "folders": folder_counts(path) if path and Path(path).is_dir() else {},
