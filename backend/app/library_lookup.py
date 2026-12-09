@@ -249,6 +249,18 @@ def _tokens(text: str) -> int:
     return (len(text) + 3) // 4
 
 
+def _fit(excerpt: str, room: int) -> str:
+    """The start of an excerpt cut to at most `room` estimated tokens (words are not all six characters long, so the
+    cut is tightened until the estimate fits: the budget is a hard bound)."""
+    words = excerpt.split()
+    n = max(10, int(room * 4 / 6))
+    out = " ".join(words[:n])
+    while _tokens(out) > room and n > 10:
+        n = max(10, n - max(1, n // 10))
+        out = " ".join(words[:n])
+    return out
+
+
 def _excerpt(text: str, terms: list[str], max_words: int) -> str:
     """About `max_words` words of the page around the first place a term occurs (the whole page if it's
     short), cut on word boundaries."""
@@ -331,7 +343,7 @@ def find_passages(book: str | int, terms, *, chapter: int | str | None = None,
             if _tokens(excerpt) > room:
                 if room < 40:
                     break
-                excerpt = " ".join(excerpt.split()[:max(10, int(room * 4 / 6))])
+                excerpt = _fit(excerpt, room)
             used += _tokens(excerpt)
             ch = next((c for c in chapters if c["start_page"] <= page <= c["end_page"]), None)
             out.append({"book": b["title"], "chapter": ch["idx"] if ch else None,
@@ -392,7 +404,7 @@ def chapter_start(book: str | int, chapter: int | str, *, max_passages: int = 3,
             if _tokens(excerpt) > room:
                 if room < 40:
                     break
-                excerpt = " ".join(excerpt.split()[:max(10, int(room * 4 / 6))])
+                excerpt = _fit(excerpt, room)
             used += _tokens(excerpt)
             out.append({"book": b["title"], "chapter": cur["idx"], "chapter_title": cur["title"],
                         "page": r["rowid"] - b["id"] * library.PAGE_ROWID_SPAN, "scope": "chapter",
