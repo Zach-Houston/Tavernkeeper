@@ -344,6 +344,25 @@ def test_library_eval_works_on_a_copy_per_scenario_and_removes_it(data, tmp_path
     assert not any(d.exists() for _, d in seen)                        # and gone afterwards
 
 
+def test_library_eval_copies_the_outlines_file_and_the_header_says_so(data, tmp_path, model):
+    outlines = {"books": [{"match": {"rel_path": "campaigns/invented.pdf", "size": 10, "pages": 3}, "structure": "campaign",
+                           "chapters": [{"idx": 1, "title": "Invented One", "start_page": 1, "end_page": 3}]}]}
+    (data / "library-outlines.json").write_text(json.dumps(outlines), encoding="utf-8")
+    before = sha(data / "library-outlines.json")
+    dest = tmp_path / "fresh" / "library.sqlite3"
+    ev.copy_index(data / "library.sqlite3", dest)
+    assert sha(dest.parent / "library-outlines.json") == before
+    assert sha(data / "library-outlines.json") == before                  # the source is only read
+    lines: list[str] = []
+    ev.run_eval(ev.source_index(str(data)), 1, None, None, 1, tmp_path / "work", tmp_path / "r.json", log=lines.append)
+    header = next(ln for ln in lines if ln.startswith("Model "))
+    assert "outlines yes (1 entries)" in header and "Invented" not in "\n".join(lines)
+    (data / "library-outlines.json").unlink()                              # and without the file: no copy, "no"
+    ev.copy_index(data / "library.sqlite3", tmp_path / "bare" / "library.sqlite3")
+    assert not (tmp_path / "bare" / "library-outlines.json").exists()
+    assert ev.outlines_note(data / "library.sqlite3") == "outlines no"
+
+
 def test_library_eval_report_console_and_logs_hold_no_book_or_reply_text(data, tmp_path, model, capsys, caplog):
     out = tmp_path / "report.json"
     ev.run_eval(ev.source_index(str(data)), 1, None, None, 2, tmp_path / "work", out, log=print)

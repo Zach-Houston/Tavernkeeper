@@ -46,6 +46,7 @@ from .rules_support import at_level, fighter
 REPORT_DIR = Path(__file__).resolve().parents[2] / "data" / "rules-eval"
 SCENARIO_TIMEOUT = 1500
 INDEX_NAME = "library.sqlite3"
+OUTLINES_NAME = "library-outlines.json"
 
 # Generic, original filler text: the scenes the player picks up from. No book text is ever written here.
 SETTING = "A generic fantasy region of small villages, old roads and ruined places."
@@ -102,6 +103,24 @@ def copy_index(source: Path, dest: Path) -> None:
         for c in (dst, src):
             if c is not None:
                 c.close()
+    outlines = source.parent / OUTLINES_NAME      # the checked chapters the app uses instead of its own parse
+    if outlines.is_file():
+        try:
+            shutil.copyfile(outlines, dest.parent / OUTLINES_NAME)      # plain copy; the source is only read
+        except OSError as e:
+            raise LibraryDataError(f"{OUTLINES_NAME} can't be copied ({type(e).__name__}).") from None
+
+
+def outlines_note(source: Path) -> str:
+    """'outlines yes (N entries)' or 'outlines no', for the run header. Never a title."""
+    path = source.parent / OUTLINES_NAME
+    if not path.is_file():
+        return "outlines no"
+    try:
+        books = json.loads(path.read_text(encoding="utf-8-sig")).get("books")
+    except (OSError, ValueError, AttributeError):
+        books = None
+    return f"outlines yes ({len(books)} entries)" if isinstance(books, list) else "outlines yes (unreadable)"
 
 
 def bind(workdir: Path, source: Path, model: str | None = None) -> None:
@@ -562,7 +581,7 @@ def run_eval(source: Path, runs: int, model: str | None, only: str | None, per_t
     shutil.rmtree(scratch, ignore_errors=True)
     if not scenarios:
         raise SystemExit("No scenario could be made from this index (or none matches --only)")
-    log(f"Model {model or 'default'}; {len(scenarios)} scenarios x {runs} runs")
+    log(f"Model {model or 'default'}; {len(scenarios)} scenarios x {runs} runs; {outlines_note(source)}")
     results: dict[str, list[dict]] = {s.name: [] for s in scenarios}
     for run in range(runs):
         for sc in scenarios:
