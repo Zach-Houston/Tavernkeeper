@@ -29,11 +29,9 @@ const GENERATE_STEPS = 6;
 export function NewCampaignDialog({
   onClose,
   onCreated,
-  onOpenSettings,
 }: {
   onClose: () => void;
   onCreated: (c: Campaign) => void;
-  onOpenSettings?: () => void;
 }) {
   const [lib, setLib] = useState<AdventureList | null>(null);
   const [libState, setLibState] = useState<"loading" | "ready" | "error">("loading");
@@ -120,10 +118,9 @@ export function NewCampaignDialog({
           className={`template generate ${fromLibrary ? "selected" : ""}`}
           onClick={() => {
             if (libState === "error") loadLib();
-            else if (libState === "ready" && (!lib || lib.adventures.length === 0)) onOpenSettings?.();
-            else if (libState === "ready") setSelected(LIBRARY);
+            else if (libState === "ready" && lib && lib.adventures.length > 0) setSelected(LIBRARY);
           }}
-          disabled={busy || libState === "loading"}
+          disabled={busy || libState === "loading" || (libState === "ready" && (!lib || lib.adventures.length === 0))}
         >
           <strong>📚 From a library adventure</strong>
           <span>
@@ -132,7 +129,7 @@ export function NewCampaignDialog({
               : libState === "error"
                 ? "Couldn't read your library. Click to try again."
                 : lib && lib.adventures.length === 0
-                  ? "Set up your library in Settings"
+                  ? "Set a library folder in Settings first"
                   : "Play one of the adventures from your own library. The DM gets the passages for the current chapter, area and people each turn, never the whole book."}
           </span>
         </button>

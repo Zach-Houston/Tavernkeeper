@@ -24,6 +24,7 @@ import functools
 import json
 import logging
 import re
+import sqlite3
 import uuid
 from collections import Counter
 
@@ -645,8 +646,13 @@ def extend_block(block: dict | None, campaign: dict, history: list[dict], settin
         parts.append(_bridge_text(rec, bridge, allowed, hero_level(campaign), recap))
         opening: list[str] = []
         if allowed and bridge.get("book"):
-            for p in lk.chapter_start(bridge["book"], bridge["chapter"], max_passages=BRIDGE_PASSAGES, max_words=140,
-                                      max_tokens=600, settings=settings):
+            try:
+                passages = lk.chapter_start(bridge["book"], bridge["chapter"], max_passages=BRIDGE_PASSAGES,
+                                            max_words=140, max_tokens=600, settings=settings)
+            except sqlite3.Error as e:      # a busy or locked index: no passages this turn, the turn goes on
+                log.warning("Reading the bridge's opening passages failed (%s)", e.__class__.__name__)
+                passages = []
+            for p in passages:
                 parts.append(f"[page {p['page']}] {p['text']}")
                 opening.append(p["text"])
         # kept apart: engine.library_turn_text puts it after the lore and guidebook text, so it is the last thing
