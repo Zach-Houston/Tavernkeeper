@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS books (
     options_ver  INTEGER NOT NULL DEFAULT 0,   -- OPTIONS_VERSION a guidebook's options were last built with
     level_min    INTEGER,
     level_max    INTEGER,
-    level_src    TEXT,                          -- 'stated' (the book says so) or 'monsters' (estimated from its monsters); NULL: none
+    level_src    TEXT,                          -- 'stated' (the book says so), 'monsters' (estimated from its stat blocks) or 'monsters-low' (from the bundled bestiary: low-level monsters only); NULL: none
     updated_at   REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS chapters (
@@ -959,7 +959,7 @@ def _spread(n: int, lo: int, hi: int, stated: dict[int, int]) -> list[int]:
     return out
 
 
-MONSTER_MIN_MENTIONS = 5       # an adventure that states no level needs at least this many SRD monster mentions...
+MONSTER_MIN_MENTIONS = 5       # fallback: at least this many mentions of bundled SRD monsters...
 MONSTER_MIN_KINDS = 2          # ...of at least this many kinds before its monsters are trusted for a range
 MONSTER_MAX_SPAN = 4           # the estimated range is at most this many levels wide
 
@@ -989,27 +989,14 @@ def _monster_pattern() -> tuple[re.Pattern, list[str]]:
     return re.compile(r"\b(?:" + "|".join(f"({one(n)})" for n in names) + r")\b", re.I), names
 
 
-def monster_levels(texts: Iterable[str]) -> tuple[int, int] | None:
-    """A party-level range for an adventure that states none, estimated from the SRD monsters in its pages.
+_CHALLENGE = re.compile(r"\bChallenge\s+(\d{1,2}(?:\s*/\s*\d)?)\s*\(\s*[\d,.]+\s*XP", re.I)
+MONSTER_MIN_BLOCKS = 5         # stat blocks ("Challenge N (X XP)") needed to trust the book's own monsters
+BESTIARY_MAX_LEVEL = 4         # the bundled bestiary tops out at CR 3: its estimate is trusted only up to this level
 
-    Rule: each mention of an SRD bestiary monster counts once, weighted by its challenge rating. A party of four
-    heroes of level L meets monsters of challenge rating up to about L, and most of an adventure's monsters are
-    easier than its toughest, so the range runs from the 25th to the 90th weighted percentile of the mentioned
-    challenge ratings, each rounded up (the SRD rates a CR 1/4 monster as a level 1 foe), plus one level at the
-    top. It is clamped to 1-20 and narrowed around the weighted median to MONSTER_MAX_SPAN levels (so at most
-    four levels wide). With fewer than MONSTER_MIN_MENTIONS mentions or MONSTER_MIN_KINDS kinds there is no
-    evidence and the result is None (the adventure keeps "no range")."""
-    from . import content
-    cr_by_name = {m["name"].lower(): _cr_value(m["cr"]) for m in content.monsters().values()}
-    pattern, names = _monster_pattern()
-    counts: dict[str, int] = {}
-    for text in texts:
-        for m in pattern.finditer(text):
-            name = names[m.lastindex - 1]
-            counts[name] = counts.get(name, 0) + 1
-    if sum(counts.values()) < MONSTER_MIN_MENTIONS or len(counts) < MONSTER_MIN_KINDS:
-        return None
-    ranked = sorted((cr_by_name[n], c) for n, c in counts.items())
+
+def _percentile_range(ranked: list[tuple[float, int]]) -> tuple[int, int]:
+    """The party-level range for challenge ratings with how often each occurs (see `monster_levels`)."""
+    ranked = sorted(ranked)
     total = sum(c for _, c in ranked)
 
     def percentile(q: float) -> float:
@@ -1027,6 +1014,44 @@ def monster_levels(texts: Iterable[str]) -> tuple[int, int] | None:
         lo = max(lo, min(mid - 1, hi - MONSTER_MAX_SPAN + 1))
         hi = lo + MONSTER_MAX_SPAN - 1
     return min(lo, 20), min(hi, 20)
+
+
+def monster_levels(texts: Iterable[str]) -> tuple[int, int, str] | None:
+    """A party-level range (and its source) for an adventure that states none, estimated from its monsters.
+
+    Rule: a party of four heroes of level L meets monsters of challenge rating up to about L, and most of an
+    adventure's monsters are easier than its toughest, so the range runs from the 25th to the 90th percentile of
+    the challenge ratings, each rounded up (a CR 1/4 monster is a level 1 foe), plus one level at the top. It is
+    clamped to 1-20 and narrowed around the median to MONSTER_MAX_SPAN levels (at most four wide).
+    1. Source "monsters": the book's own stat blocks, every "Challenge N (X XP)" line (fractions too) counting
+       once. Needs at least MONSTER_MIN_BLOCKS of them.
+    2. Fallback, source "monsters-low": with fewer stat blocks, the mentions of the bundled SRD bestiary's
+       monsters (at least 5 mentions of at least 2 kinds). That bestiary only reaches CR 3, so it is trusted only
+       when the estimate stays at or below BESTIARY_MAX_LEVEL ("low-level monsters only").
+    Otherwise None: the adventure keeps "no range"."""
+    from . import content
+    cr_by_name = {m["name"].lower(): _cr_value(m["cr"]) for m in content.monsters().values()}
+    pattern, names = _monster_pattern()
+    counts: dict[str, int] = {}
+    blocks: dict[float, int] = {}
+    for text in texts:
+        for m in _CHALLENGE.finditer(text):
+            try:
+                cr = _cr_value(m.group(1).replace(" ", ""))
+            except (ValueError, ZeroDivisionError):
+                continue
+            if cr <= 30:
+                blocks[cr] = blocks.get(cr, 0) + 1
+        for m in pattern.finditer(text):
+            name = names[m.lastindex - 1]
+            counts[name] = counts.get(name, 0) + 1
+    if sum(blocks.values()) >= MONSTER_MIN_BLOCKS:
+        return (*_percentile_range(list(blocks.items())), "monsters")
+    if sum(counts.values()) >= MONSTER_MIN_MENTIONS and len(counts) >= MONSTER_MIN_KINDS:
+        lo, hi = _percentile_range([(cr_by_name[n], c) for n, c in counts.items()])
+        if hi <= BESTIARY_MAX_LEVEL:
+            return lo, hi, "monsters-low"
+    return None
 
 
 def _level_pass(conn: sqlite3.Connection, book_id: int, pages: int) -> tuple[int, int] | None:
@@ -1049,8 +1074,8 @@ def _level_pass(conn: sqlite3.Connection, book_id: int, pages: int) -> tuple[int
         book_lv = (min(v[0] for v in stated.values()), max(v[1] for v in stated.values()))
     src = "stated" if book_lv is not None else None
     if book_lv is None:                        # no statement anywhere: estimate from the monsters it uses
-        book_lv = monster_levels(t for _, t in _page_texts(conn, book_id, 1, pages))
-        src = "monsters" if book_lv is not None else None
+        est = monster_levels(t for _, t in _page_texts(conn, book_id, 1, pages))
+        book_lv, src = ((est[0], est[1]), est[2]) if est else (None, None)
     conn.execute("UPDATE books SET level_src=? WHERE id=?", (src, book_id))
     conn.execute("UPDATE chapters SET level_min=NULL, level_max=NULL, level_src=NULL WHERE book_id=?", (book_id,))
     for idx, (lo, hi) in stated.items():

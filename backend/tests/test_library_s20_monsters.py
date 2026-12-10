@@ -18,19 +18,19 @@ def book_row(rel):
 def test_library_s20_enough_monsters_give_an_estimated_range(root):
     rel = add(root, "wolves.pdf", book_pdf("A tale of a mill.", {2: MANY}, chapters=6))
     b = book_row(rel)
-    assert b["level_src"] == "monsters" and b["level_min"] is not None
+    assert b["level_src"] == "monsters-low" and b["level_min"] is not None
     assert 1 <= b["level_min"] <= b["level_max"] <= 20 and b["level_max"] - b["level_min"] <= 3
     rows = chapter_rows(rel)[1:]
     assert {r["level_src"] for r in rows} == {"estimated"}
     mins = [r["level_min"] for r in rows]
     assert mins == sorted(mins) and mins[0] == b["level_min"]
     info = lk.level_info(rel)
-    assert info["level_src"] == "monsters"
+    assert info["level_src"] == "monsters-low"
     note = chain.level_note(info, 2, 1)
     assert "estimated from the adventure's monsters" in note
     assert cl._chapter_source(info, 2) == "estimated"
     st = [x for x in library.status()["books"] if x["path"] == rel][0]
-    assert st["level_src"] == "monsters" and st["chapters_estimated"] == 6
+    assert st["level_src"] == "monsters-low" and st["chapters_estimated"] == 6
 
 
 def test_library_s20_too_few_monsters_keep_no_range(root):
@@ -64,4 +64,27 @@ def test_library_s20_an_older_index_is_estimated_once_with_chapters_untouched(ro
     monkeypatch.setattr(library, "_open_pdf", lambda p: (_ for _ in ()).throw(AssertionError("no PDF")))
     library.index_library(root)
     assert [(r["idx"], r["title"], r["start_page"], r["end_page"]) for r in chapter_rows(rel)] == before
-    assert book_row(rel)["level_src"] == "monsters" and book_row(rel)["chapters_ver"] == library.CHAPTERS_VERSION
+    assert book_row(rel)["level_src"] == "monsters-low" and book_row(rel)["chapters_ver"] == library.CHAPTERS_VERSION
+
+
+def blocks(*crs):
+    return " ".join(f"Grim thing. Challenge {c} (1,800 XP) Actions: it hits." for c in crs)
+
+
+def test_library_s20_stat_blocks_give_a_high_level_range_the_bestiary_never_could(root):
+    rel = add(root, "deep.pdf", book_pdf("A tale of a mill.", {2: blocks(8, 9, 10, 10, 11, 12)}, chapters=6))
+    b = book_row(rel)
+    assert b["level_src"] == "monsters" and b["level_min"] >= 8 and b["level_max"] <= 13
+    assert b["level_max"] - b["level_min"] <= 3
+    assert "adventure's monsters, a range" in chain.level_note(lk.level_info(rel), 2, 9)
+
+
+def test_library_s20_fractional_challenge_lines_count_and_make_a_low_range():
+    lv = library.monster_levels([blocks("1/4", "1/2", "1/8", 1, 2, "1/4")])
+    assert lv is not None and lv[2] == "monsters" and lv[0] == 1 and lv[1] <= 4
+
+
+def test_library_s20_fewer_than_five_stat_blocks_fall_back_to_the_bestiary_only_when_low():
+    assert library.monster_levels([blocks(9, 10, 11)]) is None            # too few blocks, no bestiary monsters
+    lv = library.monster_levels([blocks(9, 10) + " " + MANY])
+    assert lv is not None and lv[2] == "monsters-low" and lv[1] <= library.BESTIARY_MAX_LEVEL
