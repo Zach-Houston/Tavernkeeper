@@ -555,6 +555,9 @@ export interface LibraryBook {
   has_outline: boolean;
   level_min: number | null;
   level_max: number | null;
+  /** chapters that state their own level, and chapters given an estimated one (spread over the book's range) */
+  chapters_stated?: number;
+  chapters_estimated?: number;
 }
 
 export interface LibraryStatus {

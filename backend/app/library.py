@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS chapters (
     end_page   INTEGER NOT NULL,
     level_min  INTEGER,
     level_max  INTEGER,
+    level_src  TEXT,               -- 'stated' (the chapter says so) or 'estimated' (spread over the book's range); NULL: none
     PRIMARY KEY (book_id, idx)
 );
 CREATE TABLE IF NOT EXISTS options (
@@ -115,6 +116,9 @@ def _connect(timeout: float = 30) -> Iterator[sqlite3.Connection]:
         conn.execute("ALTER TABLE books ADD COLUMN chapters_ver INTEGER NOT NULL DEFAULT 0")
     if "options_ver" not in cols:    # options made by an older rule: rebuilt once from the stored pages on the next run
         conn.execute("ALTER TABLE books ADD COLUMN options_ver INTEGER NOT NULL DEFAULT 0")
+    if "level_src" not in {r["name"] for r in conn.execute("PRAGMA table_info(chapters)")}:
+        conn.execute("ALTER TABLE chapters ADD COLUMN level_src TEXT")      # a chapter level's source (stated / estimated)
+        conn.execute("UPDATE chapters SET level_src='stated' WHERE level_min IS NOT NULL")
     try:
         yield conn
         conn.commit()
@@ -363,16 +367,20 @@ def folder_counts(root: Path | str | None = None) -> dict[str, int]:
 # --- level heuristics ---------------------------------------------------------------
 
 _ORD = r"(?:st|nd|rd|th)"
-_SEP = r"\s*(?:to|through|and|-|\u2013|\u2014)\s*"
+_SEP = r"\s*(?:to|through|and|[-\u2010-\u2015\u2212])\s*"
 _RANGE_PATTERNS = [
     re.compile(rf"\b(\d{{1,2}}){_ORD}?(?:[- ]level)?{_SEP}(\d{{1,2}}){_ORD}?[- ]levels?\b", re.I),
     re.compile(rf"\bcharacters?\s+(?:of|at)\s+(\d{{1,2}}){_ORD}?(?:[- ]level)?{_SEP}(\d{{1,2}}){_ORD}?(?:[- ]levels?)?\b", re.I),
-    re.compile(rf"\blevels?\s+(\d{{1,2}}){_SEP}(\d{{1,2}})\b", re.I),
+    re.compile(rf"\blevels?\s+(\d{{1,2}}){_ORD}?{_SEP}(\d{{1,2}}){_ORD}?\b", re.I),
 ]
 _SINGLE_PATTERNS = [
     re.compile(rf"\b(\d{{1,2}}){_ORD}[- ]level\s+(?:characters?|party|adventurers|heroes|player characters)\b", re.I),
     re.compile(rf"\bcharacters?\s+(?:of|at)\s+(\d{{1,2}}){_ORD}[- ]level\b", re.I),
-    re.compile(r"\baverage\s+party\s+level\s*(?:\(apl\))?\s*(?:is|of|:)?\s*(\d{1,2})\b", re.I),
+    re.compile(r"\blevel\s+(\d{1,2})\s+(?:characters?|party|adventurers|heroes|player characters)\b", re.I),
+    re.compile(rf"\bshould\s+be\s+(?:at\s+least\s+|about\s+|around\s+)?(\d{{1,2}}){_ORD}[- ]level\b(?=[^.\n]{{0,60}}\b(?:characters?|party|adventurers|heroes)\b|[^.\n]{{0,60}}\bto\s+(?:play|attempt|take|run|begin|start|tackle|face))", re.I),
+    re.compile(r"\b(?:characters?|party|adventurers|heroes)\s+(?:who\s+are\s+|that\s+are\s+|should\s+be\s+|are\s+|is\s+)?(?:of\s+|at\s+)?level\s+(\d{1,2})\b(?!\s*(?:spell|slot|feature))", re.I),
+    re.compile(r"\bAPL\s*[:=]?\s*(\d{1,2})\b"),
+    re.compile(r"\baverage\s+party\s+level\s*(?:\(apl\))?\s*(?:is|of|:|=)?\s*(\d{1,2})\b", re.I),
     re.compile(r"^\s*levels?\s*[:.]?\s*(\d{1,2})\s*$", re.I | re.M),
 ]
 
@@ -606,7 +614,8 @@ def _ocr_page(doc, index: int) -> str:
 # is chosen; an outline that can't give chapters falls back to headings in the page text.
 
 OPTIONS_VERSION = 3           # bump when the guidebook option rules change: indexed guidebooks' options are rebuilt once
-CHAPTERS_VERSION = 2          # bump when the chapter rules change: indexed books are rebuilt from their stored pages
+CHAPTERS_VERSION = 3          # bump when the chapter rules change: indexed books are rebuilt from their stored pages
+LEVELS_ONLY_FROM = 2           # an index at this chapters version needs only its levels redone (no PDF, same chapters)
 WRAPPER_SHARE = 0.8           # one entry covering this much of the book (besides its siblings) is a wrapper
 MAX_CHAPTERS = 60
 PLAUSIBLE_COUNT = (3, 40)
@@ -899,6 +908,73 @@ def _chapter_levels(conn: sqlite3.Connection, book_id: int, start: int, end: int
     return lv
 
 
+def _spread(n: int, lo: int, hi: int, stated: dict[int, int]) -> list[int]:
+    """Whole expected levels for n playable chapters in order: the range's `lo` at the first and `hi` at the last
+    spread evenly between, pinned to the chapters that state their level, never going down, kept inside lo..hi."""
+    pins = {i: min(max(v, lo), hi) for i, v in stated.items()}
+    pts = ([(0, lo)] if 0 not in pins else []) + sorted(pins.items()) + ([(n - 1, hi)] if n - 1 not in pins else [])
+    out = [lo] * n
+    for (a, va), (b, vb) in zip(pts, pts[1:]):
+        for i in range(a, b + 1):
+            out[i] = int(va + (vb - va) * (i - a) / (b - a) + 0.5) if b > a else va
+    for i, v in pins.items():
+        out[i] = v
+    for i in range(1, n):                       # an estimated chapter never goes below the one before it...
+        if i not in pins:
+            out[i] = max(out[i], out[i - 1])
+    for i in range(n - 2, -1, -1):              # ...nor above the one after it (unless stated levels contradict)
+        if i not in pins and out[i] > out[i + 1] and (i == 0 or out[i + 1] >= out[i - 1]):
+            out[i] = out[i + 1]
+    return out
+
+
+def _level_pass(conn: sqlite3.Connection, book_id: int, pages: int) -> tuple[int, int] | None:
+    """An adventure's levels, from its stored chapters and pages alone (the chapters themselves are never
+    touched): each chapter's stated level range, else (when the adventure has a range) its expected level,
+    estimated by spreading the range over the playable chapters in order around the stated ones. Returns the
+    adventure's own range: the front pages' statement, else the union of the chapters' stated ranges."""
+    from . import library_lookup
+    rows = conn.execute("SELECT idx, title, start_page, end_page FROM chapters WHERE book_id=? ORDER BY idx",
+                        (book_id,)).fetchall()
+    stated: dict[int, tuple[int, int]] = {}
+    for r in rows:
+        lv = _chapter_levels(conn, book_id, r["start_page"], r["end_page"])
+        if lv:
+            stated[r["idx"]] = lv
+    front = "\n".join(t for _, t in _page_texts(conn, book_id, 1, min(pages, 12)))
+    book_lv = find_levels(front)
+    if book_lv is None and stated:             # the book says none: the union of its chapters' ranges
+        book_lv = (min(v[0] for v in stated.values()), max(v[1] for v in stated.values()))
+    conn.execute("UPDATE chapters SET level_min=NULL, level_max=NULL, level_src=NULL WHERE book_id=?", (book_id,))
+    for idx, (lo, hi) in stated.items():
+        conn.execute("UPDATE chapters SET level_min=?, level_max=?, level_src='stated' WHERE book_id=? AND idx=?",
+                     (lo, hi, book_id, idx))
+    if book_lv is not None and rows:
+        entries = [{"title": r["title"], "start_page": r["start_page"], "end_page": r["end_page"]} for r in rows]
+        matter = library_lookup.classify_matter(entries)
+        play = [r["idx"] for r, m in zip(rows, matter) if m is None] or [r["idx"] for r in rows]
+        lo, hi = book_lv
+        levels = _spread(len(play), lo, hi, {i: stated[idx][0] for i, idx in enumerate(play) if idx in stated})
+        for i, idx in enumerate(play):
+            if idx in stated:
+                continue
+            top = max(levels[i], (levels[i + 1] - 1) if i + 1 < len(play) else hi)    # until the next chapter's level
+            conn.execute("UPDATE chapters SET level_min=?, level_max=?, level_src='estimated' "
+                         "WHERE book_id=? AND idx=?", (levels[i], top, book_id, idx))
+    return book_lv
+
+
+def _relevel_from_pages(conn: sqlite3.Connection, book: sqlite3.Row) -> None:
+    """Redo an indexed book's chapter levels from its stored pages, leaving the chapters (their order, numbers,
+    titles and pages) exactly as they are, so a campaign's current chapter still points at the same one."""
+    if book["kind"] == "adventure":
+        lv = _level_pass(conn, book["id"], book["pages"])
+        conn.execute("UPDATE books SET level_min=?, level_max=? WHERE id=?",
+                     (lv[0] if lv else None, lv[1] if lv else None, book["id"]))
+    conn.execute("UPDATE books SET chapters_ver=? WHERE id=?", (CHAPTERS_VERSION, book["id"]))
+    conn.commit()
+
+
 def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int, options: bool = True) -> None:
     """Chapters, level ranges and the final status, from the stored pages. Safe to repeat. `options=False`
     leaves a guidebook's stored options alone (a chapters-only rebuild)."""
@@ -908,23 +984,12 @@ def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int, o
     chapters = sorted(dict.fromkeys(chapters), key=lambda c: c[1])
     conn.execute("DELETE FROM chapters WHERE book_id = ?", (book_id,))
     adventure = book["kind"] == "adventure"
-    lows, highs = [], []
     for i, (title, start) in enumerate(chapters):
         end = (chapters[i + 1][1] - 1) if i + 1 < len(chapters) else pages
         end = max(end, start)
-        lv = _chapter_levels(conn, book_id, start, end) if adventure else None
-        if lv:
-            lows.append(lv[0])
-            highs.append(lv[1])
-        conn.execute("INSERT INTO chapters (book_id, idx, title, start_page, end_page, level_min, level_max) "
-                     "VALUES (?,?,?,?,?,?,?)", (book_id, i + 1, title[:200], start, end,
-                                                lv[0] if lv else None, lv[1] if lv else None))
-    book_lv = None
-    if adventure:
-        front = "\n".join(t for _, t in _page_texts(conn, book_id, 1, min(pages, 12)))
-        book_lv = find_levels(front)
-        if book_lv is None and lows:          # the book says none: the union of its chapters' ranges
-            book_lv = (min(lows), max(highs))
+        conn.execute("INSERT INTO chapters (book_id, idx, title, start_page, end_page) VALUES (?,?,?,?,?)",
+                     (book_id, i + 1, title[:200], start, end))
+    book_lv = _level_pass(conn, book_id, pages) if adventure else None
     if book["kind"] == "guidebook" and options:      # races, subclasses, spells and feats for the wizard and level-up
         try:
             from . import guidebook
@@ -1145,6 +1210,8 @@ def index_library(root: Path | str | None = None, *, reindex: bool = False, only
             if b["status"] == "indexed" and (only is None or b["rel_path"] == only) and not stopper():
                 if b["kind"] == "guidebook" and (not b["options_done"] or b["options_ver"] < OPTIONS_VERSION):
                     _extract_options_again(conn, root, b)        # indexed before options existed, or by an older rule
+                elif b["chapters_ver"] == LEVELS_ONLY_FROM:
+                    _relevel_from_pages(conn, b)                 # only the levels changed: chapters stay as they are
                 elif b["chapters_ver"] < CHAPTERS_VERSION:
                     _rebuild_from_pages(conn, root, b, False)    # chapters made by an older rule
             if b["status"] in ("indexed", "unreadable"):
@@ -1272,6 +1339,10 @@ def status() -> dict:
                     "options": conn.execute("SELECT COUNT(*) FROM options WHERE book_id=?", (r["id"],)).fetchone()[0],
                     "chapters": r["chapter_count"], "has_outline": bool(r["has_outline"]),
                     "level_min": r["level_min"], "level_max": r["level_max"],
+                    "chapters_stated": conn.execute("SELECT COUNT(*) FROM chapters WHERE book_id=? AND level_src='stated'",
+                                                    (r["id"],)).fetchone()[0],
+                    "chapters_estimated": conn.execute("SELECT COUNT(*) FROM chapters WHERE book_id=? "
+                                                       "AND level_src='estimated'", (r["id"],)).fetchone()[0],
                 })
     total = len(books)
     done = sum(1 for b in books if b["status"] in ("indexed", "unreadable"))

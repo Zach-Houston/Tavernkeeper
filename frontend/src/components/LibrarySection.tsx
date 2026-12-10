@@ -9,6 +9,12 @@ function levels(b: LibraryBook): string | null {
   return b.level_max != null && b.level_max !== b.level_min ? `levels ${b.level_min}-${b.level_max}` : `level ${b.level_min}`;
 }
 
+/** ", K of C chapters stated" for an adventure whose chapters were given estimated levels. */
+function statedNote(b: LibraryBook): string {
+  if (!b.chapters_estimated && !b.chapters_stated) return "";
+  return `, ${b.chapters_stated ?? 0} of ${b.chapters} chapters stated`;
+}
+
 /** The "D&D library" section of Settings: the folder, indexing progress and each book's result. */
 export function LibrarySection() {
   const [lib, setLib] = useState<LibraryStatus | null>(null);
@@ -187,8 +193,8 @@ export function LibrarySection() {
                       {b.path.split("/")[0]}/ &middot; {b.pages} pages
                       {b.ocr_pages > 0 && b.ocr_pages * 2 < b.pages ? ` (${b.ocr_pages} read by OCR)` : ""}
                       {b.chapters > 0 && <> &middot; {b.chapters} chapters</>}
-                      {(b.options ?? 0) > 0 && <> &middot; {b.options} options for the wizard and level-up</>}
-                      {levels(b) && <> &middot; {levels(b)}</>}
+                      {(b.options ?? 0) > 0 && <> &middot; {b.options} {b.options === 1 ? "option" : "options"} for the wizard and level-up</>}
+                      {levels(b) && <> &middot; {levels(b)}{statedNote(b)}</>}
                     </span>
                   ) : (
                     <span className="muted small">

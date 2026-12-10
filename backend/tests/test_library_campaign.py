@@ -121,7 +121,7 @@ def test_library_campaign_lists_the_adventures_without_text(client):
     (adv,) = out["adventures"]
     assert adv["path"] == BOOK and adv["title"] and (adv["level_min"], adv["level_max"]) == (2, 4)
     assert [(c["chapter"], c["start_page"], c["end_page"]) for c in adv["chapters"]] == [(1, 1, 3), (2, 4, 7), (3, 8, 9)]
-    assert [(c["level_min"], c["level_max"]) for c in adv["chapters"]] == [(2, 4), (3, 3), (2, 4)]  # no level of its own: the book's
+    assert [(c["level_min"], c["level_max"]) for c in adv["chapters"]] == [(2, 4), (3, 3), (4, 4)]  # chapter 1 is front matter (the book's), chapter 3 has no level of its own: estimated
     assert "Brenna" not in json.dumps(out) and "eel" not in json.dumps(out)
 
 

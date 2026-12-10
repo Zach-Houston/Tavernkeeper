@@ -479,6 +479,11 @@ def after_reply(campaign_id: int, text: str, message_id: int) -> list[dict]:
 
 # --- the per-turn block -------------------------------------------------------------------------------------
 
+def _range_text(info: dict) -> str:
+    lo, hi = info.get("level_min"), info.get("level_max")
+    return f"level {lo}" if hi in (None, lo) else f"levels {lo}-{hi}"
+
+
 def level_note(info: dict, chapter: int, level: int) -> str:
     """The current chapter's level range (else the book's) and the hero's level, and what to do when the hero
     is outside it. Never says which monsters: stats come from the app's combat tags."""
@@ -486,7 +491,11 @@ def level_note(info: dict, chapter: int, level: int) -> str:
     if lo is None:
         return f"The hero is level {level}. This chapter states no level range."
     rng = f"level {lo}" if hi in (None, lo) else f"levels {lo}-{hi}"
-    base = f"This chapter is written for {rng}; the hero is level {level}."
+    if cl._chapter_source(info, chapter) == "estimated":
+        base = (f"This chapter is written for level {lo} (estimated from the adventure's range of "
+                f"{_range_text(info)}); the hero is level {level}.")
+    else:
+        base = f"This chapter is written for {rng}; the hero is level {level}."
     top = lo if hi is None else hi
     if level < lo:
         return (base + " The hero is below that range: scale the encounters down (fewer monsters, or weaker ones "
