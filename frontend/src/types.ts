@@ -343,6 +343,8 @@ export interface CombatState {
 }
 
 export interface Template {
+  /** the hero the story was written for (null for the blank campaign) */
+  hero?: Character | null;
   id: string;
   name: string;
   description: string;

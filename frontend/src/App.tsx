@@ -259,7 +259,7 @@ export default function App() {
         ) : (
           <div className="chat-empty">
             <h2>Welcome, Dungeon Delver</h2>
-            <p>Create a campaign to begin. The sample adventure comes with a ready-to-play hero.</p>
+            <p>Create a campaign to begin. You build your hero first; the sample adventure offers its own to keep.</p>
             <button className="primary big" onClick={() => setDialog("new")}>Create a campaign</button>
           </div>
         )}

@@ -20,7 +20,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import db, generator, library_lookup as lk, maps, ollama, scene, setting_lore
+from . import content, db, generator, library_lookup as lk, maps, ollama, scene, setting_lore
 from . import notebook as notebook_mod
 from .state import CHAPTER_TAG_RE
 
@@ -500,7 +500,8 @@ def adventure_or_error(path: str, chapter: int | None = None, level: int | None 
     return book, outline, target
 
 
-async def generate(path: str, chapter: int | None, level: int, name: str | None) -> AsyncIterator[dict]:
+async def generate(path: str, chapter: int | None, level: int, name: str | None,
+                   character=None) -> AsyncIterator[dict]:
     """Stream progress, then {"type": "campaign"}: the world, plot, NPCs and opening written from the
     chosen chapter's first pages."""
     try:
@@ -524,7 +525,7 @@ async def generate(path: str, chapter: int | None, level: int, name: str | None)
         extra["journal"] = _catch_up(chapter)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     async for event in generator.generate("", level, name, messages=messages, extra=extra,
-                                             settings=settings):
+                                             settings=settings, character=character):
         yield event
 
 
@@ -553,22 +554,30 @@ class FromLibraryIn(BaseModel):
     chapter: int | None = Field(None, ge=1, le=500)       # None: the first real chapter
     level: int = Field(1, ge=1, le=20)
     name: str | None = Field(None, max_length=200)
+    character: dict | None = None
 
 
 @router.post("/api/campaigns/from-library")
 def from_library(body: FromLibraryIn) -> StreamingResponse:
     """Design a campaign from one chapter of a library adventure. Streams progress, then the campaign."""
     try:
-        adventure_or_error(body.book, body.chapter, body.level)
+        hero = content.parse_hero(body.character)
+        level = hero.level if hero else body.level
+        adventure_or_error(body.book, body.chapter, level)
     except ValueError as e:
         raise HTTPException(400, str(e))
     allowed = lk.library_allowed()
     if not allowed:
         raise HTTPException(400, allowed.reason)
 
+    chapter = body.chapter
+    if chapter is None and level > 1:     # no chapter named: a hero above the first chapter's levels joins where they fit
+        entry = chain.entry_chapter(body.book, level)
+        chapter = entry["chapter"] if entry else None
+
     async def stream() -> AsyncIterator[str]:
         try:
-            async for event in generate(body.book, body.chapter, body.level, body.name):
+            async for event in generate(body.book, chapter, level, body.name, hero):
                 yield json.dumps(event) + "\n"
         except ollama.OllamaError as e:
             yield json.dumps({"type": "error", "error": str(e)}) + "\n"

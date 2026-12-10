@@ -614,8 +614,8 @@ GARBLE_VERSION = 1             # bump when is_garbled changes: indexed books' st
 GARBLE_MIN_CHARS = 80          # a shorter page is too little to judge
 GARBLE_ODD_SHARE = 0.2         # this share of non-space characters outside Latin letters, digits and ordinary punctuation
 GARBLE_MIN_WORDS = 25          # words (3+ characters with letters and no digits, not ALL CAPS) needed for the word tests
-GARBLE_RUN_LENGTH = 22          # an unbroken run of letters this long is not a word (the longest English words are shorter)
-GARBLE_RUN_SHARE = 0.4         # this share of a page's letters inside such runs: words glued together without spaces
+GARBLE_RUN_LENGTH = 15          # an unbroken run of letters this long is rarely a word
+GARBLE_RUN_SHARE = 0.2         # this share of a page's letters inside such runs: words glued together without spaces (clean pages sit near 0.00-0.01)
 GARBLE_MIN_LETTERS = 120       # letters needed for the vowel test
 GARBLE_VOWEL_SHARE = 0.26      # below this share of vowels among the letters
 
@@ -655,7 +655,7 @@ def is_garbled(text: str) -> bool:
     (1) at least GARBLE_ODD_SHARE of its non-space characters are symbols, control or private-use characters or
     letters outside Latin; or (2) of at least GARBLE_MIN_WORDS words, GARBLE_WEIRD_SHARE look unlike words (no
     vowel, six consonants in a row, a capital inside a lowercase run, or a symbol between letters) while fewer than
-    GARBLE_COMMON_SHARE are everyday English words; or (3) GARBLE_RUN_SHARE of the letters sit in unbroken runs of GARBLE_RUN_LENGTH or more (words glued together with no
+    GARBLE_COMMON_SHARE are everyday English words; or (3) GARBLE_RUN_SHARE of the letters sit in unbroken runs of GARBLE_RUN_LENGTH or more (at least 200 letters) (words glued together with no
     spaces); or (4) there are at least GARBLE_MIN_LETTERS letters outside
     ALL-CAPS words and under GARBLE_VOWEL_SHARE of them are vowels (English runs near 0.38, random letters 0.23; a catch for the
     worst junk, the other tests carry the rest) and
@@ -668,7 +668,7 @@ def is_garbled(text: str) -> bool:
         return True
     letters_all = sum(1 for c in chars if c.isalpha())
     glued = sum(len(r) for r in _LETTER_RUN.findall(t) if len(r) >= GARBLE_RUN_LENGTH)
-    if letters_all >= 100 and glued / letters_all >= GARBLE_RUN_SHARE:
+    if letters_all >= 200 and glued / letters_all >= GARBLE_RUN_SHARE:
         return True                      # "Youbeganyouradventuringcareer...": a layer with no spaces is as useless as junk
     words: list[str] = []
     for tok in t.split():

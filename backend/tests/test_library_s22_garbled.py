@@ -40,6 +40,23 @@ GLUED = ["".join(CLEAN.split()), "".join(STAT_BLOCK.split()) + "".join(CLEAN.spl
          "Thepartywalksontothebridgeandthemillerwaitsbytheweirwithalanternandalongcoldstory" * 3]
 
 
+PARTLY_GLUED = (CLEAN + " " + "Thepartywalksontothebridgeandthemillerwaitsbytheweir" * 3 + " " + CLEAN + " "
+                + "Alanternhangsfromahookinsidethedoorandthewindmovesoverthehills" * 2)
+LONG_WORDS = ("It is counterproductive to argue, and characteristically the miller does, about the weir. " + CLEAN + " "
+              + CLEAN + " " + STAT_BLOCK)
+
+
+def run_share(text):
+    import re
+    letters = re.findall(r"[^\W\d_]+", text)
+    return sum(len(r) for r in letters if len(r) >= library.GARBLE_RUN_LENGTH) / sum(len(r) for r in letters)
+
+
+def test_library_garbled_glued_words_count_at_a_modest_share_but_long_words_do_not():
+    assert 0.2 <= run_share(PARTLY_GLUED) <= 0.4 and library.is_garbled(PARTLY_GLUED)
+    assert run_share(LONG_WORDS) < 0.2 and not library.is_garbled(LONG_WORDS)
+
+
 @pytest.mark.parametrize("text", GARBLED + GLUED)
 def test_library_garbled_junk_text_layers_are_flagged(text):
     assert library.is_garbled(text)

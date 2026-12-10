@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import adventure_chain, builder, campaign_library, consistency, content, db, embed, engine, generator, guidebook, levelup, library, maps, memory, notebook, ollama, prompts, rolls, rules
-from .character import Character
+from .character import XP_THRESHOLDS, Character
 from .dice import DiceError
 
 log = logging.getLogger(__name__)
@@ -161,12 +161,21 @@ def campaigns() -> list[dict]:
 class CampaignCreate(BaseModel):
     template_id: str = content.BLANK_TEMPLATE_ID
     name: str | None = None
+    character: dict | None = None     # the hero from the creation wizard; without one the template's own hero is used
+
+
+def _hero_or_400(data: dict | None):
+    try:
+        return content.parse_hero(data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/campaigns", status_code=201)
 def create_campaign(body: CampaignCreate) -> dict:
+    hero = _hero_or_400(body.character)
     try:
-        fields = content.load_template(body.template_id)
+        fields = content.load_template(body.template_id, hero)
     except KeyError:
         raise HTTPException(404, "Unknown campaign template")
     if body.name and body.name.strip():
@@ -189,19 +198,70 @@ def build_character(body: builder.BuildIn) -> dict:
         raise HTTPException(400, str(e))
 
 
+class DraftLevelIn(BaseModel):
+    character: dict
+    choices: dict = Field(default_factory=dict)  # see levelup.py for the shapes
+
+
+@app.post("/api/character/level-plan")
+async def draft_level_plan(body: DraftLevelIn) -> dict:
+    """The level-up plan (the same shape as GET /campaigns/{id}/level-up) for a hero that isn't saved yet: the
+    New campaign dialog walks a starting level above 1 through it. Changes nothing."""
+    hero = _hero_or_400(body.character)
+    return await asyncio.to_thread(levelup.overview, hero)
+
+
+@app.post("/api/character/level-up")
+async def draft_level_up(body: DraftLevelIn) -> dict:
+    """Take the next level on an unsaved hero with the player's choices (validated like a saved hero's). Returns
+    {"ok", "text", "character"}; a refusal is ok false with the reason. XP is raised to the new level's threshold."""
+    hero = _hero_or_400(body.character)
+    try:
+        new, notes = await asyncio.to_thread(levelup.apply, hero, body.choices)
+    except levelup.LevelUpError as e:
+        return {"ok": False, "text": str(e), "character": hero.dump()}
+    new.xp = max(new.xp, XP_THRESHOLDS[new.level - 2])
+    return {"ok": True, "text": f"{new.name} reaches level {new.level}. " + " ".join(notes), "character": new.dump()}
+
+
+class BackstoryIn(BaseModel):
+    race: str = Field("", max_length=100)
+    char_class: str = Field("", alias="class", max_length=100)
+    background: str = Field("", max_length=200)
+    name: str = Field("", max_length=80)
+    alignment: str = Field("", max_length=60)
+    premise: str = Field("", max_length=1500)    # the campaign or adventure the hero is starting, when known
+    current: str = Field("", max_length=content.MAX_BACKSTORY)
+
+    model_config = {"populate_by_name": True}
+
+
+@app.post("/api/character/backstory")
+async def suggest_backstory(body: BackstoryIn) -> dict:
+    """A short backstory draft from the local model for the wizard's Backstory step. The player edits it."""
+    try:
+        return {"backstory": await builder.suggest_backstory(db.get_settings(), body)}
+    except ollama.OllamaError as e:
+        raise HTTPException(503, f"The model couldn't write a backstory: {e}")
+
+
 class GenerateIn(BaseModel):
     premise: str = Field(min_length=3, max_length=4000)
     level: int = Field(1, ge=1, le=20)
     name: str | None = None
+    character: dict | None = None
 
 
 @app.post("/api/campaigns/generate")
 def generate_campaign(body: GenerateIn) -> StreamingResponse:
     """Design a new campaign from a premise. Streams progress, then the created campaign."""
 
+    hero = _hero_or_400(body.character)
+
     async def stream() -> AsyncIterator[str]:
         try:
-            async for event in generator.generate(body.premise, body.level, body.name):
+            async for event in generator.generate(body.premise, hero.level if hero else body.level, body.name,
+                                                  character=hero):
                 yield json.dumps(event) + "\n"
         except ollama.OllamaError as e:
             yield json.dumps({"type": "error", "error": str(e)}) + "\n"
