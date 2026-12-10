@@ -201,3 +201,9 @@ def test_library_lookup_numeric_chapter_string_means_the_chapter_number():
     assert lk._chapter(chapters, " 2 ")["idx"] == 2
     assert lk._chapter(chapters, 3)["idx"] == 3 and lk._chapter(chapters, "9") is None
     assert lk._chapter(chapters, "harbour")["idx"] == 2
+
+
+def test_library_fit_is_a_hard_bound_even_for_very_long_tokens():
+    text = " ".join(["x" * 300] * 40)
+    assert lk._tokens(lk._fit(text, 60)) <= 60
+    assert lk._tokens(lk._fit("short words here", 60)) <= 60

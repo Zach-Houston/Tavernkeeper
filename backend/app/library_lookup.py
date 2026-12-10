@@ -258,6 +258,8 @@ def _fit(excerpt: str, room: int) -> str:
     while _tokens(out) > room and n > 10:
         n = max(10, n - max(1, n // 10))
         out = " ".join(words[:n])
+    if _tokens(out) > room:      # even the floor of words is over: cut by characters
+        out = out[:max(0, room * 4)].rstrip()
     return out
 
 

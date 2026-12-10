@@ -91,16 +91,17 @@ def source_index(data_dir: str | None) -> Path:
 def copy_index(source: Path, dest: Path) -> None:
     """A copy of the index for one scenario. The source is opened read-only and never written to."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    src = dst = None
     try:
         src = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)
         dst = sqlite3.connect(dest)
-        try:
-            src.backup(dst)
-        finally:
-            dst.close()
-            src.close()
-    except sqlite3.Error:
-        shutil.copyfile(source, dest)
+        src.backup(dst)         # includes pages still in the WAL; a plain file copy could miss them
+    except sqlite3.Error as e:
+        raise LibraryDataError(f"The library index can't be copied read-only ({type(e).__name__}).") from None
+    finally:
+        for c in (dst, src):
+            if c is not None:
+                c.close()
 
 
 def bind(workdir: Path, source: Path, model: str | None = None) -> None:
@@ -467,7 +468,7 @@ def build_report(model: str, runs: int, scenarios: list[LibScenario], results: d
     passes, scored = counts(scenarios)
     by_half = {}
     for h in ("tune", "heldout"):
-        hs = [s for s in scenarios if ls.half_of(ls.name_number(s.name)) == h]
+        hs = [s for s in scenarios if s.params.get("half") == h]
         if not hs:
             continue
         hp, hn = counts(hs)
@@ -547,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model", default=None)
     ap.add_argument("--only", default=None, help="run scenarios whose id contains this, or of this template")
     ap.add_argument("--set", dest="which", choices=ls.SETS, default="all",
-                    help="tune (odd book ids), heldout (even ids) or all; tune on 'tune' only")
+                    help="tune (alternate book ids), heldout (the others) or all; tune on 'tune' only")
     ap.add_argument("--per-template", type=int, default=None, help="scenarios drawn per template (default: a built-in sample)")
     ap.add_argument("--out", default=None, help="JSON report path (default: data/rules-eval/library-<timestamp>.json)")
     args = ap.parse_args(argv)
