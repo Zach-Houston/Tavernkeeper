@@ -568,9 +568,15 @@ def from_library(body: FromLibraryIn) -> StreamingResponse:
     if not allowed:
         raise HTTPException(400, allowed.reason)
 
+    level = hero.level if hero else body.level
+    chapter = body.chapter
+    if chapter is None and level > 1:     # no chapter named: a hero above the first chapter's levels joins where they fit
+        entry = chain.entry_chapter(body.book, level)
+        chapter = entry["chapter"] if entry else None
+
     async def stream() -> AsyncIterator[str]:
         try:
-            async for event in generate(body.book, body.chapter, hero.level if hero else body.level, body.name, hero):
+            async for event in generate(body.book, chapter, level, body.name, hero):
                 yield json.dumps(event) + "\n"
         except ollama.OllamaError as e:
             yield json.dumps({"type": "error", "error": str(e)}) + "\n"

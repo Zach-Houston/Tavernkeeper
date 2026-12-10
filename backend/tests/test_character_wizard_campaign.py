@@ -168,3 +168,56 @@ def test_wizard_backstory_suggest_treats_an_empty_reply_as_an_error(client, monk
 
     monkeypatch.setattr(ollama, "chat", chat)
     assert client.post("/api/character/backstory", json={"race": "Elf"}).status_code == 503
+
+
+# --- a starting level above 1: the unsaved hero is levelled through the level-up engine -------------------
+
+def built_fighter(client) -> dict:
+    choices = {"name": "Tam", "race": "human", "class": "fighter", "abilities": {"strength": 15, "dexterity": 14,
+               "constitution": 13, "intelligence": 12, "wisdom": 10, "charisma": 8}, "fighting_style": "defense",
+               "skills": ["athletics", "perception"], "background": "Sailor", "background_skills": ["acrobatics", "survival"]}
+    return client.post("/api/character/build", json=choices).json()
+
+
+def level_to(client, h: dict, target: int) -> dict:
+    while h["level"] < target:
+        nxt = h["level"] + 1
+        out = client.post("/api/character/level-up", json={"character": h, "choices": {"subclass": "Champion"} if nxt == 3 else {}}).json()
+        assert out["ok"], out
+        h = out["character"]
+    return h
+
+
+def test_wizard_level_plan_and_up_walk_an_unsaved_hero_to_level_3(client):
+    h = built_fighter(client)
+    plan = client.post("/api/character/level-plan", json={"character": h}).json()
+    assert plan["plan"]["level"] == 2 and plan["pending"] == []
+    h2 = level_to(client, h, 2)
+    assert h2["level"] == 2 and h2["max_hp"] > h["max_hp"] and h2["xp"] == 300
+    assert client.post("/api/character/level-plan", json={"character": h2}).json()["plan"]["choices"]["subclass"]
+    h3 = level_to(client, h2, 3)
+    assert h3["xp"] == 900 and h3["subclass"] == "Champion" and h3["hp"] == h3["max_hp"]
+
+
+def test_wizard_level_up_refuses_a_bad_choice_and_changes_nothing(client):
+    h = built_fighter(client)
+    out = client.post("/api/character/level-up", json={"character": h, "choices": {"hp": "lots"}}).json()
+    assert out["ok"] is False and "average" in out["text"] and out["character"]["level"] == 1
+    assert client.post("/api/character/level-up", json={"character": {"level": 99}}).status_code == 400
+    assert client.post("/api/character/level-up", json={"character": {**h, "level": 20}, "choices": {}}).json()["ok"] is False
+
+
+def test_wizard_campaign_created_at_level_3_keeps_the_levelled_hero(client):
+    h = level_to(client, built_fighter(client), 3)
+    c = client.post("/api/campaigns", json={"template_id": "blank", "character": h}).json()
+    assert c["character"]["level"] == 3 and c["character"]["xp"] == 900
+
+
+def test_wizard_library_campaign_at_level_4_without_a_chapter_joins_where_the_hero_fits(lib_client, dm):
+    from app import adventure_chain
+    want = adventure_chain.entry_chapter(BOOK, 4)["chapter"]
+    evs = events(lib_client.post("/api/campaigns/from-library", json={"book": BOOK, "character": hero(level=4)}))
+    created = next(e["campaign"] for e in evs if e["type"] == "campaign")
+    assert created["adventure"]["chapter"] == want and created["character"]["level"] == 4
+    script, sent, designer = dm
+    assert "level 4" in designer[0][0]["content"] and "level 4" in designer[0][-1]["content"]

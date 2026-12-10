@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, streamFromLibrary, streamGenerate } from "../api";
 import { CharacterWizard } from "./CharacterWizard";
+import { LevelUpDialog } from "./LevelUpDialog";
 import { LibrarySection } from "./LibrarySection";
 import type { AdventureList, Campaign, Character, GenerateEvent, CampaignSummary, Settings, Status, Template } from "../types";
 
@@ -43,7 +44,9 @@ export function NewCampaignDialog({
   const [selected, setSelected] = useState<string>("");
   const [name, setName] = useState("");
   const [premise, setPremise] = useState("");
-  const level = 1;                                          // the wizard builds a level 1 hero
+  const [startLevel, setStartLevel] = useState<number | null>(null);   // null: the default for what is picked
+  const [draft, setDraft] = useState<Character | null>(null);          // an unsaved hero being levelled to the starting level
+  const advanced = useRef(false);
   const [building, setBuilding] = useState(false);          // the character wizard is open
   const [hero, setHero] = useState<Character | null>(null); // the built hero (kept so a failed create can be retried)
   const [busy, setBusy] = useState(false);
@@ -68,12 +71,16 @@ export function NewCampaignDialog({
   const fromLibrary = selected === LIBRARY;
   const generating = selected === GENERATE || fromLibrary;
   const adventures = (lib?.adventures ?? []).filter(
-    (a) => !fits || ((a.level_min == null || a.level_min <= level) && (a.level_max == null || a.level_max >= level)),
+    (a) => !fits || ((a.level_min == null || a.level_min <= (startLevel ?? 1)) && (a.level_max == null || a.level_max >= (startLevel ?? 1))),
   );
   const chosen = adventures.find((a) => a.path === book);
   const realChapters = (chosen?.chapters ?? []).filter((c) => !c.matter);
   const startChapter = chapter ?? chosen?.first_chapter ?? realChapters[0]?.chapter ?? null;
   const lookupOff = lib != null && !lib.lookup_allowed;
+  // the starting level: the chosen chapter's lowest level for a library adventure, else 1
+  const defaultLevel = fromLibrary ? Math.min(20, Math.max(1, realChapters.find((c) => c.chapter === startChapter)?.level_min ?? chosen?.level_min ?? 1)) : 1;
+  const level = startLevel ?? defaultLevel;
+  useEffect(() => setStartLevel(null), [selected, book, chapter]);   // a new pick brings its own default
 
   const choose = (id: string) => { setSelected(id); setHero(null); };
   const template = templates.find((t) => t.id === selected);
@@ -111,6 +118,34 @@ export function NewCampaignDialog({
     }
   };
 
+  if (draft) {
+    // walk the unsaved hero up to the starting level with the real level-up dialog, one level at a time
+    const next = draft.level + 1;
+    return (
+      <LevelUpDialog
+        key={draft.level}
+        campaignId={0}
+        character={draft}
+        mode="apply"
+        note={`Starting level ${level}: you are choosing level ${next} of ${level}. The hero starts the campaign at level ${level}.`}
+        loadInfo={() => api.draftLevelPlan(draft)}
+        onSubmit={async (_mode, choices) => {
+          const out = await api.draftLevelUp(draft, choices);
+          if (out.ok) {
+            advanced.current = true;
+            if (out.character.level >= level) { setDraft(null); setHero(out.character); void create(out.character); }
+            else setDraft(out.character);
+          }
+          return { ok: out.ok, text: out.text, message: null, character: out.character };
+        }}
+        onClose={() => {
+          if (advanced.current) { advanced.current = false; return; }
+          setDraft(null);       // cancelled: back to the New campaign dialog
+        }}
+      />
+    );
+  }
+
   if (building) {
     return (
       <CharacterWizard
@@ -118,7 +153,12 @@ export function NewCampaignDialog({
         premise={premiseFor()}
         doneLabel="Create campaign"
         onClose={() => setBuilding(false)}
-        onDone={async (c) => { setHero(c); setBuilding(false); void create(c); }}
+        onDone={async (c) => {
+          setBuilding(false);
+          if (level > 1) { setHero(null); setDraft(c); return; }   // level it up first (the dialog creates the campaign at the end)
+          setHero(c);
+          void create(c);
+        }}
       />
     );
   }
@@ -225,6 +265,21 @@ export function NewCampaignDialog({
           </label>
         </>
       )}
+      <label>
+        Starting level
+        <input
+          type="number"
+          min={1}
+          max={20}
+          value={level}
+          disabled={busy}
+          onChange={(e) => setStartLevel(Math.min(20, Math.max(1, parseInt(e.target.value, 10) || 1)))}
+        />
+        <small className="muted">
+          {fromLibrary ? "Defaults to the chosen chapter's lowest level. " : ""}
+          Above 1, you build a level 1 hero and then choose each level-up (hit points, subclass, ability scores, spells…) before the campaign starts.
+        </small>
+      </label>
       <p className="muted small">
         {hero
           ? <>Your hero: <strong>{hero.name}</strong>, {hero.race} {hero.class}. <button className="link" disabled={busy} onClick={() => setBuilding(true)}>Change</button></>

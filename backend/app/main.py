@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import adventure_chain, builder, campaign_library, consistency, content, db, embed, engine, generator, guidebook, levelup, library, maps, memory, notebook, ollama, prompts, rolls, rules
-from .character import Character
+from .character import XP_THRESHOLDS, Character
 from .dice import DiceError
 
 log = logging.getLogger(__name__)
@@ -196,6 +196,32 @@ def build_character(body: builder.BuildIn) -> dict:
         return builder.build(body).dump()
     except builder.BuildError as e:
         raise HTTPException(400, str(e))
+
+
+class DraftLevelIn(BaseModel):
+    character: dict
+    choices: dict = Field(default_factory=dict)  # see levelup.py for the shapes
+
+
+@app.post("/api/character/level-plan")
+async def draft_level_plan(body: DraftLevelIn) -> dict:
+    """The level-up plan (the same shape as GET /campaigns/{id}/level-up) for a hero that isn't saved yet: the
+    New campaign dialog walks a starting level above 1 through it. Changes nothing."""
+    hero = _hero_or_400(body.character)
+    return await asyncio.to_thread(levelup.overview, hero)
+
+
+@app.post("/api/character/level-up")
+async def draft_level_up(body: DraftLevelIn) -> dict:
+    """Take the next level on an unsaved hero with the player's choices (validated like a saved hero's). Returns
+    {"ok", "text", "character"}; a refusal is ok false with the reason. XP is raised to the new level's threshold."""
+    hero = _hero_or_400(body.character)
+    try:
+        new, notes = await asyncio.to_thread(levelup.apply, hero, body.choices)
+    except levelup.LevelUpError as e:
+        return {"ok": False, "text": str(e), "character": hero.dump()}
+    new.xp = max(new.xp, XP_THRESHOLDS[new.level - 2])
+    return {"ok": True, "text": f"{new.name} reaches level {new.level}. " + " ".join(notes), "character": new.dump()}
 
 
 class BackstoryIn(BaseModel):

@@ -89,6 +89,10 @@ export const api = {
   creationData: () => request<CreationData>("/srd/creation"),
   suggestBackstory: (body: { race: string; class: string; background: string; name: string; alignment: string; premise: string; current: string }) =>
     request<{ backstory: string }>("/character/backstory", { method: "POST", body: JSON.stringify(body) }),
+  draftLevelPlan: (character: Character) =>
+    request<LevelUpInfo>("/character/level-plan", { method: "POST", body: JSON.stringify({ character }) }),
+  draftLevelUp: (character: Character, choices: Record<string, unknown>) =>
+    request<{ ok: boolean; text: string; character: Character }>("/character/level-up", { method: "POST", body: JSON.stringify({ character, choices }) }),
   buildCharacter: (choices: unknown) =>
     request<Character>("/character/build", { method: "POST", body: JSON.stringify(choices) }),
   rewind: (id: number, messageId: number) =>
