@@ -161,12 +161,21 @@ def campaigns() -> list[dict]:
 class CampaignCreate(BaseModel):
     template_id: str = content.BLANK_TEMPLATE_ID
     name: str | None = None
+    character: dict | None = None     # the hero from the creation wizard; without one the template's own hero is used
+
+
+def _hero_or_400(data: dict | None):
+    try:
+        return content.parse_hero(data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/campaigns", status_code=201)
 def create_campaign(body: CampaignCreate) -> dict:
+    hero = _hero_or_400(body.character)
     try:
-        fields = content.load_template(body.template_id)
+        fields = content.load_template(body.template_id, hero)
     except KeyError:
         raise HTTPException(404, "Unknown campaign template")
     if body.name and body.name.strip():
@@ -189,19 +198,44 @@ def build_character(body: builder.BuildIn) -> dict:
         raise HTTPException(400, str(e))
 
 
+class BackstoryIn(BaseModel):
+    race: str = Field("", max_length=100)
+    char_class: str = Field("", alias="class", max_length=100)
+    background: str = Field("", max_length=200)
+    name: str = Field("", max_length=80)
+    alignment: str = Field("", max_length=60)
+    premise: str = Field("", max_length=1500)    # the campaign or adventure the hero is starting, when known
+    current: str = Field("", max_length=content.MAX_BACKSTORY)
+
+    model_config = {"populate_by_name": True}
+
+
+@app.post("/api/character/backstory")
+async def suggest_backstory(body: BackstoryIn) -> dict:
+    """A short backstory draft from the local model for the wizard's Backstory step. The player edits it."""
+    try:
+        return {"backstory": await builder.suggest_backstory(db.get_settings(), body)}
+    except ollama.OllamaError as e:
+        raise HTTPException(503, f"The model couldn't write a backstory: {e}")
+
+
 class GenerateIn(BaseModel):
     premise: str = Field(min_length=3, max_length=4000)
     level: int = Field(1, ge=1, le=20)
     name: str | None = None
+    character: dict | None = None
 
 
 @app.post("/api/campaigns/generate")
 def generate_campaign(body: GenerateIn) -> StreamingResponse:
     """Design a new campaign from a premise. Streams progress, then the created campaign."""
 
+    hero = _hero_or_400(body.character)
+
     async def stream() -> AsyncIterator[str]:
         try:
-            async for event in generator.generate(body.premise, body.level, body.name):
+            async for event in generator.generate(body.premise, hero.level if hero else body.level, body.name,
+                                                  character=hero):
                 yield json.dumps(event) + "\n"
         except ollama.OllamaError as e:
             yield json.dumps({"type": "error", "error": str(e)}) + "\n"

@@ -81,7 +81,7 @@ class BuildIn(BaseModel):
     favored_enemy: str = ""  # Ranger
     favored_terrain: str = ""  # Ranger
     alignment: str = ""
-    backstory: str = ""
+    backstory: str = Field("", max_length=2000)
     # Options from a guidebook in the player's library (ids from /api/library/options). The app models none of their
     # rules: a library race gets the ability increases and speed the player picks, library spells join the known list.
     library_race: int | None = None
@@ -413,3 +413,36 @@ def build(b: BuildIn) -> Character:
         "library_options": [guidebook.sheet_entry(o) for o in ([lib_race] if lib_race else [])
                             + ([lib_sub] if lib_sub else []) + lib_spells],
     })
+
+
+BACKSTORY_SYSTEM = (
+    "You help a player write the backstory of a first-level D&D 5th Edition hero. Write 3 to 5 sentences in plain "
+    "prose, in the third person, using only original names and places (no published settings). Say where the hero "
+    "comes from, one formative event, and one thing they want or fear, leaving an open hook the DM can use. Do not "
+    "decide what the hero does next. Reply with the backstory only: no title, no list, no commentary."
+)
+
+
+async def suggest_backstory(settings: dict, body) -> str:
+    """A short backstory draft from the local model: race, class, background and (when known) the premise."""
+    from . import ollama   # local: keeps the builder importable without the HTTP client at load time
+
+    who = " ".join(x for x in (body.race, body.char_class) if x).strip() or "adventurer"
+    lines = [f"Hero: {body.name.strip() or 'unnamed'}, a {who}."]
+    if body.background.strip():
+        lines.append(f"Background: {body.background.strip()}.")
+    if body.alignment.strip():
+        lines.append(f"Alignment: {body.alignment.strip()}.")
+    if body.premise.strip():
+        lines.append(f"The campaign they are starting: {body.premise.strip()}")
+    if body.current.strip():
+        lines.append(f"The player's own notes so far (build on them, keep their facts): {body.current.strip()}")
+    reply = await ollama.chat(settings, [{"role": "system", "content": BACKSTORY_SYSTEM},
+                                         {"role": "user", "content": "\n".join(lines)}], temperature=0.9)
+    text = " ".join((reply or "").replace("*", "").replace("#", "").split()).strip(" \"'")
+    if not text:
+        raise ollama.OllamaError("The model sent back nothing.")
+    if len(text) > 1200:
+        cut = text[:1200]
+        text = cut[: cut.rfind(".") + 1] or cut
+    return text

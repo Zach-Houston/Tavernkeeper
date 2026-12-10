@@ -106,7 +106,16 @@ def _names_creature(text: str, name: str) -> bool:
     return False
 
 
-def build_fields(data: dict, level: int) -> dict:
+def hero_text(c: Character) -> str:
+    """The player's already-built hero, for the designer's prompt: the opening is written for this character."""
+    who = f"{c.name}, a level {c.level} {c.race} {c.char_class}" + (f" ({c.background} background)" if c.background else "")
+    return (f"\n\nThe player's hero is already created: {who}."
+            + (f" Backstory: {c.backstory}" if c.backstory else "")
+            + f" Write the opening for {c.name} by name, tie the hook to the backstory when it fits, and set every "
+              "NPC's starting knowledge as if they have never met the hero. Do not change the hero.")
+
+
+def build_fields(data: dict, level: int, character: Character | None = None) -> dict:
     """Validate the model's JSON and turn it into campaign fields."""
     missing = [k for k in ("name", "setting", "dm_secrets", "opening") if not str(data.get(k) or "").strip()]
     if missing:
@@ -116,7 +125,7 @@ def build_fields(data: dict, level: int) -> dict:
     # The model sometimes names a creature in the plot (e.g. the boss) but leaves it out of the list.
     secrets = str(data["dm_secrets"])
     chosen += [mid for mid, m in known.items() if _names_creature(secrets, m["name"])]
-    character = Character(level=level).dump()
+    character = (character or Character(level=level)).dump()
     return {
         "name": str(data["name"]).strip(),
         "description": str(data.get("description") or "").strip(),
@@ -132,7 +141,8 @@ def build_fields(data: dict, level: int) -> dict:
 
 
 async def generate(premise: str, level: int = 1, name: str | None = None, *, messages: list[dict] | None = None,
-                   extra: dict | None = None, settings: dict | None = None) -> AsyncIterator[dict]:
+                   extra: dict | None = None, settings: dict | None = None,
+                   character: Character | None = None) -> AsyncIterator[dict]:
     """Stream progress events, then {"type": "campaign"} with the created campaign. `messages` replaces the
     premise prompt and `extra` adds campaign fields (a library adventure uses both: see campaign_library.py)."""
     settings = settings if settings is not None else db.get_settings()
@@ -140,6 +150,8 @@ async def generate(premise: str, level: int = 1, name: str | None = None, *, mes
         {"role": "system", "content": DESIGNER.format(level=level, bestiary=_bestiary())},
         {"role": "user", "content": f"Premise: {premise.strip()}"},
     ]
+    if character is not None:
+        messages = [*messages[:-1], {**messages[-1], "content": messages[-1]["content"] + hero_text(character)}]
     buffer = ""
     stage = -1
     async for chunk in ollama.chat_stream(settings, messages, temperature=0.9, schema=schema()):
@@ -153,7 +165,7 @@ async def generate(premise: str, level: int = 1, name: str | None = None, *, mes
     except json.JSONDecodeError as e:
         raise ollama.OllamaError("The model returned an incomplete campaign. Try again.") from e
     try:
-        fields = build_fields(data, level)
+        fields = build_fields(data, level, character)
     except ValueError as e:
         raise ollama.OllamaError(str(e)) from e
     if name and name.strip():
