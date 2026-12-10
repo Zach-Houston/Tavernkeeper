@@ -18,7 +18,9 @@ optional: without the package a scanned book is reported as unreadable, as befor
 
 from __future__ import annotations
 
+import functools
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -26,7 +28,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator
 
 from . import db
 
@@ -62,6 +64,7 @@ CREATE TABLE IF NOT EXISTS books (
     options_ver  INTEGER NOT NULL DEFAULT 0,   -- OPTIONS_VERSION a guidebook's options were last built with
     level_min    INTEGER,
     level_max    INTEGER,
+    level_src    TEXT,                          -- 'stated' (the book says so) or 'monsters' (estimated from its monsters); NULL: none
     updated_at   REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS chapters (
@@ -114,6 +117,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE books ADD COLUMN chapters_ver INTEGER NOT NULL DEFAULT 0")
     if "options_ver" not in cols:    # options made by an older rule: rebuilt once from the stored pages on the next run
         conn.execute("ALTER TABLE books ADD COLUMN options_ver INTEGER NOT NULL DEFAULT 0")
+    if "level_src" not in cols:      # a book range's source: stated by the book, or estimated from its monsters
+        conn.executescript("BEGIN; ALTER TABLE books ADD COLUMN level_src TEXT; "
+                           "UPDATE books SET level_src='stated' WHERE level_min IS NOT NULL; COMMIT;")
     if "level_src" not in {r["name"] for r in conn.execute("PRAGMA table_info(chapters)")}:
         # one transaction, so a stop in between cannot leave the column added and its backfill undone
         conn.executescript("BEGIN; ALTER TABLE chapters ADD COLUMN level_src TEXT; "      # a chapter level's source
@@ -638,8 +644,9 @@ def _ocr_page(doc, index: int) -> str:
 # is chosen; an outline that can't give chapters falls back to headings in the page text.
 
 OPTIONS_VERSION = 3           # bump when the guidebook option rules change: indexed guidebooks' options are rebuilt once
-CHAPTERS_VERSION = 3          # bump when the chapter rules change: indexed books are rebuilt from their stored pages
-LEVELS_ONLY_FROM = 2           # an index at this chapters version needs only its levels redone (no PDF, same chapters)
+CHAPTERS_VERSION = 4          # bump when the chapter rules change: indexed books are rebuilt from their stored pages
+LEVELS_ONLY_FROM = 2           # an index at this chapters version up to CHAPTERS_VERSION-1 needs only its levels redone
+                               # (no PDF, same chapters)
 WRAPPER_SHARE = 0.8           # one entry covering this much of the book (besides its siblings) is a wrapper
 MAX_CHAPTERS = 60
 PLAUSIBLE_COUNT = (3, 40)
@@ -952,11 +959,82 @@ def _spread(n: int, lo: int, hi: int, stated: dict[int, int]) -> list[int]:
     return out
 
 
+MONSTER_MIN_MENTIONS = 5       # an adventure that states no level needs at least this many SRD monster mentions...
+MONSTER_MIN_KINDS = 2          # ...of at least this many kinds before its monsters are trusted for a range
+MONSTER_MAX_SPAN = 4           # the estimated range is at most this many levels wide
+
+
+def _cr_value(cr) -> float:
+    s = str(cr)
+    if "/" in s:
+        a, b = s.split("/", 1)
+        return int(a) / int(b)
+    return float(s)
+
+
+@functools.lru_cache(maxsize=1)
+def _monster_pattern() -> tuple[re.Pattern, list[str]]:
+    """One regex over every SRD monster name (spaces may be line breaks, plurals count: spiders, wolves) and the
+    lower-case names in group order, so a match's group number says which monster it was."""
+    from . import content
+    names = sorted({m["name"].lower() for m in content.monsters().values()}, key=len, reverse=True)
+
+    def one(n: str) -> str:
+        words = [re.escape(w) for w in n.split()]
+        last = words[-1]
+        words[-1] = (last[:-1] + r"(?:f|ves)(?:s)?") if n.endswith("f") else last + r"(?:e?s)?"
+        return r"\s+".join(words)
+
+    # longest names first, so "dire wolf" is one dire wolf and not also a wolf
+    return re.compile(r"\b(?:" + "|".join(f"({one(n)})" for n in names) + r")\b", re.I), names
+
+
+def monster_levels(texts: Iterable[str]) -> tuple[int, int] | None:
+    """A party-level range for an adventure that states none, estimated from the SRD monsters in its pages.
+
+    Rule: each mention of an SRD bestiary monster counts once, weighted by its challenge rating. A party of four
+    heroes of level L meets monsters of challenge rating up to about L, and most of an adventure's monsters are
+    easier than its toughest, so the range runs from the 25th to the 90th weighted percentile of the mentioned
+    challenge ratings, each rounded up (the SRD rates a CR 1/4 monster as a level 1 foe), plus one level at the
+    top. It is clamped to 1-20 and narrowed around the weighted median to MONSTER_MAX_SPAN levels (so at most
+    four levels wide). With fewer than MONSTER_MIN_MENTIONS mentions or MONSTER_MIN_KINDS kinds there is no
+    evidence and the result is None (the adventure keeps "no range")."""
+    from . import content
+    cr_by_name = {m["name"].lower(): _cr_value(m["cr"]) for m in content.monsters().values()}
+    pattern, names = _monster_pattern()
+    counts: dict[str, int] = {}
+    for text in texts:
+        for m in pattern.finditer(text):
+            name = names[m.lastindex - 1]
+            counts[name] = counts.get(name, 0) + 1
+    if sum(counts.values()) < MONSTER_MIN_MENTIONS or len(counts) < MONSTER_MIN_KINDS:
+        return None
+    ranked = sorted((cr_by_name[n], c) for n, c in counts.items())
+    total = sum(c for _, c in ranked)
+
+    def percentile(q: float) -> float:
+        run = 0
+        for cr, c in ranked:
+            run += c
+            if run >= q * total:
+                return cr
+        return ranked[-1][0]
+
+    lo = max(1, math.ceil(percentile(0.25)))
+    hi = max(lo, math.ceil(percentile(0.90)) + 1)
+    mid = max(1, math.ceil(percentile(0.5)))
+    if hi - lo + 1 > MONSTER_MAX_SPAN:
+        lo = max(lo, min(mid - 1, hi - MONSTER_MAX_SPAN + 1))
+        hi = lo + MONSTER_MAX_SPAN - 1
+    return min(lo, 20), min(hi, 20)
+
+
 def _level_pass(conn: sqlite3.Connection, book_id: int, pages: int) -> tuple[int, int] | None:
     """An adventure's levels, from its stored chapters and pages alone (the chapters themselves are never
     touched): each chapter's stated level range, else (when the adventure has a range) its expected level,
     estimated by spreading the range over the playable chapters in order around the stated ones. Returns the
-    adventure's own range: the front pages' statement, else the union of the chapters' stated ranges."""
+    adventure's own range: the front pages' statement, else the union of the chapters' stated ranges, else one
+    estimated from the SRD monsters its pages use (`monster_levels`; the book's `level_src` says which)."""
     from . import library_lookup
     rows = conn.execute("SELECT idx, title, start_page, end_page FROM chapters WHERE book_id=? ORDER BY idx",
                         (book_id,)).fetchall()
@@ -969,6 +1047,11 @@ def _level_pass(conn: sqlite3.Connection, book_id: int, pages: int) -> tuple[int
     book_lv = find_levels(front)
     if book_lv is None and stated:             # the book says none: the union of its chapters' ranges
         book_lv = (min(v[0] for v in stated.values()), max(v[1] for v in stated.values()))
+    src = "stated" if book_lv is not None else None
+    if book_lv is None:                        # no statement anywhere: estimate from the monsters it uses
+        book_lv = monster_levels(t for _, t in _page_texts(conn, book_id, 1, pages))
+        src = "monsters" if book_lv is not None else None
+    conn.execute("UPDATE books SET level_src=? WHERE id=?", (src, book_id))
     conn.execute("UPDATE chapters SET level_min=NULL, level_max=NULL, level_src=NULL WHERE book_id=?", (book_id,))
     for idx, (lo, hi) in stated.items():
         conn.execute("UPDATE chapters SET level_min=?, level_max=?, level_src='stated' WHERE book_id=? AND idx=?",
@@ -1227,14 +1310,14 @@ def index_library(root: Path | str | None = None, *, reindex: bool = False, only
                         continue
                     conn.execute("UPDATE books SET status='pending', reason=NULL, pages=0, pages_done=0, "
                                  "blank_pages=0, ocr_pages=0, chapter_count=0, has_outline=0, options_done=0, "
-                                 "level_min=NULL, level_max=NULL WHERE id=?", (b["id"],))
+                                 "level_min=NULL, level_max=NULL, level_src=NULL WHERE id=?", (b["id"],))
             conn.commit()
             books = conn.execute("SELECT * FROM books ORDER BY rel_path").fetchall()
         for b in books:
             if b["status"] == "indexed" and (only is None or b["rel_path"] == only) and not stopper():
                 if b["kind"] == "guidebook" and (not b["options_done"] or b["options_ver"] < OPTIONS_VERSION):
                     _extract_options_again(conn, root, b)        # indexed before options existed, or by an older rule
-                elif b["chapters_ver"] == LEVELS_ONLY_FROM:
+                elif LEVELS_ONLY_FROM <= b["chapters_ver"] < CHAPTERS_VERSION:
                     _relevel_from_pages(conn, b)                 # only the levels changed: chapters stay as they are
                 elif b["chapters_ver"] < CHAPTERS_VERSION:
                     _rebuild_from_pages(conn, root, b, False)    # chapters made by an older rule
@@ -1373,7 +1456,7 @@ def status() -> dict:
                     "ocr_pages": r["ocr_pages"], "ocr": r["ocr_pages"] > 0 and r["status"] == "indexed",
                     "options": conn.execute("SELECT COUNT(*) FROM options WHERE book_id=?", (r["id"],)).fetchone()[0],
                     "chapters": _playable_count(conn, r), "has_outline": bool(r["has_outline"]),
-                    "level_min": r["level_min"], "level_max": r["level_max"],
+                    "level_min": r["level_min"], "level_max": r["level_max"], "level_src": r["level_src"],
                     "chapters_stated": conn.execute("SELECT COUNT(*) FROM chapters WHERE book_id=? AND level_src='stated'",
                                                     (r["id"],)).fetchone()[0],
                     "chapters_estimated": conn.execute("SELECT COUNT(*) FROM chapters WHERE book_id=? "

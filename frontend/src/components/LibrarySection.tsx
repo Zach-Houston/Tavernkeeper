@@ -194,7 +194,7 @@ export function LibrarySection() {
                       {b.ocr_pages > 0 && b.ocr_pages * 2 < b.pages ? ` (${b.ocr_pages} read by OCR)` : ""}
                       {b.chapters > 0 && <> &middot; {b.chapters} {b.chapters === 1 ? "chapter" : "chapters"}</>}
                       {(b.options ?? 0) > 0 && <> &middot; {b.options} {b.options === 1 ? "option" : "options"} for the wizard and level-up</>}
-                      {levels(b) && <> &middot; {levels(b)}{statedNote(b)}</>}
+                      {levels(b) && <> &middot; {levels(b)}{b.level_src === "monsters" ? " (est. from its monsters)" : ""}{statedNote(b)}</>}
                     </span>
                   ) : (
                     <span className="muted small">

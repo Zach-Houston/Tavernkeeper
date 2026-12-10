@@ -181,7 +181,8 @@ def books(kind: str | None = None) -> list[dict]:
         rows = conn.execute("SELECT * FROM books WHERE status='indexed'" + (" AND kind=?" if kind else "")
                             + " ORDER BY rel_path", (kind,) if kind else ()).fetchall()
     return [{"path": r["rel_path"], "title": r["title"], "kind": r["kind"], "pages": r["pages"],
-             "level_min": r["level_min"], "level_max": r["level_max"]} for r in rows]
+             "level_min": r["level_min"], "level_max": r["level_max"],
+             "level_src": r["level_src"] if "level_src" in r.keys() else None} for r in rows]
 
 
 def chapter_outline(book: str | int) -> list[dict]:
@@ -209,6 +210,7 @@ def level_info(book: str | int) -> dict | None:
         if b is None:
             return None
         return {"title": b["title"], "kind": b["kind"], "level_min": b["level_min"], "level_max": b["level_max"],
+                "level_src": b["level_src"] if "level_src" in b.keys() else None,
                 "chapters": [{"chapter": c["idx"], "title": c["title"], "level_min": c["level_min"],
                               "level_max": c["level_max"],
                               "level_src": c["level_src"] if "level_src" in c.keys() else None}

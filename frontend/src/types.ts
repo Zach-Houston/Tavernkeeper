@@ -268,6 +268,8 @@ export interface Campaign {
 
 export interface LibraryAdventure {
   path: string; title: string; pages: number; level_min: number | null; level_max: number | null;
+  /** where the book's range comes from: "stated" by the book, or "monsters" (estimated from its monsters) */
+  level_src?: string | null;
   /** `matter` marks front or back matter (cover, credits, index...): not a chapter you can start at. */
   chapters: { chapter: number; title: string; start_page: number | null; end_page: number | null; level_min: number | null; level_max: number | null; level_src?: string | null; matter?: "front" | "back" | null }[];
   /** The first real chapter (the default start). */
@@ -555,6 +557,7 @@ export interface LibraryBook {
   has_outline: boolean;
   level_min: number | null;
   level_max: number | null;
+  level_src?: string | null;
   /** chapters that state their own level, and chapters given an estimated one (spread over the book's range) */
   chapters_stated?: number;
   chapters_estimated?: number;

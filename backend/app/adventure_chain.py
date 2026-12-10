@@ -500,8 +500,12 @@ def level_note(info: dict, chapter: int, level: int) -> str:
         return f"The hero is level {level}. This chapter states no level range."
     rng = f"level {lo}" if hi in (None, lo) else f"levels {lo}-{hi}"
     if cl._chapter_source(info, chapter) == "estimated":
-        base = (f"This chapter is written for {rng} (estimated from the adventure's range of "
-                f"{_range_text(info)}); the hero is level {level}.")
+        if info.get("level_src") == "monsters":
+            base = (f"This chapter is written for {rng} (estimated from the adventure's monsters, a range of "
+                    f"{_range_text(info)}); the hero is level {level}.")
+        else:
+            base = (f"This chapter is written for {rng} (estimated from the adventure's range of "
+                    f"{_range_text(info)}); the hero is level {level}.")
     else:
         base = f"This chapter is written for {rng}; the hero is level {level}."
     top = lo if hi is None else hi
