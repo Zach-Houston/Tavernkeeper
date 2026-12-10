@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-from . import db
+from . import db, library_outlines
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS books (
     pages_done   INTEGER NOT NULL DEFAULT 0,
     blank_pages  INTEGER NOT NULL DEFAULT 0,
     ocr_pages    INTEGER NOT NULL DEFAULT 0,   -- pages whose text came from OCR
+    garbled_pages INTEGER NOT NULL DEFAULT 0,  -- pages whose text layer was junk (see is_garbled): OCR'd, else left blank
+    garble_ver   INTEGER NOT NULL DEFAULT 0,   -- GARBLE_VERSION the stored pages were last checked with
     chapter_count INTEGER NOT NULL DEFAULT 0,
     has_outline  INTEGER NOT NULL DEFAULT 0,
     options_done INTEGER NOT NULL DEFAULT 0,   -- a guidebook's options (see guidebook.py) have been extracted
@@ -63,7 +65,10 @@ CREATE TABLE IF NOT EXISTS books (
     options_ver  INTEGER NOT NULL DEFAULT 0,   -- OPTIONS_VERSION a guidebook's options were last built with
     level_min    INTEGER,
     level_max    INTEGER,
-    level_src    TEXT,                          -- 'stated' (the book says so), 'monsters' (estimated from its stat blocks); NULL: none
+    level_src    TEXT,                          -- 'stated' (the book says so), 'monsters' (estimated from its stat blocks), 'outline' (a checked outline); NULL: none
+    outline      INTEGER NOT NULL DEFAULT 0,    -- a checked outline (library_outlines.py) replaced the app's own chapter parse
+    outline_start INTEGER,                      -- the outline's start chapter (idx)
+    structure    TEXT,                          -- the outline's 'campaign' or 'anthology'
     updated_at   REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS chapters (
@@ -74,8 +79,13 @@ CREATE TABLE IF NOT EXISTS chapters (
     end_page   INTEGER NOT NULL,
     level_min  INTEGER,
     level_max  INTEGER,
-    level_src  TEXT,               -- 'stated' (the chapter says so) or 'estimated' (spread over the book's range); NULL: none
+    level_src  TEXT,               -- 'stated' (the chapter says so), 'estimated' (spread over the book's range) or 'outline'; NULL: none
+    playable   INTEGER,            -- from a checked outline: 1 playable, 0 not; NULL: the app decides (library_lookup.classify_matter)
     PRIMARY KEY (book_id, idx)
+);
+CREATE TABLE IF NOT EXISTS own_parse (   -- the app's own chapters of a book while a checked outline replaces them
+    book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+    data    TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS options (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -119,6 +129,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "level_src" not in cols:      # a book range's source: stated by the book, or estimated from its monsters
         conn.executescript("BEGIN; ALTER TABLE books ADD COLUMN level_src TEXT; "
                            "UPDATE books SET level_src='stated' WHERE level_min IS NOT NULL; COMMIT;")
+    for col, ddl in (("garbled_pages", "INTEGER NOT NULL DEFAULT 0"), ("garble_ver", "INTEGER NOT NULL DEFAULT 0")):
+        if col not in cols:          # an index made before the garbled-text check: its stored pages are checked once
+            conn.execute(f"ALTER TABLE books ADD COLUMN {col} {ddl}")
+    for col, ddl in (("outline", "INTEGER NOT NULL DEFAULT 0"), ("outline_start", "INTEGER"), ("structure", "TEXT")):
+        if col not in cols:          # an index made before checked outlines existed
+            conn.execute(f"ALTER TABLE books ADD COLUMN {col} {ddl}")
+    if "playable" not in {r["name"] for r in conn.execute("PRAGMA table_info(chapters)")}:
+        conn.execute("ALTER TABLE chapters ADD COLUMN playable INTEGER")
     if "level_src" not in {r["name"] for r in conn.execute("PRAGMA table_info(chapters)")}:
         # one transaction, so a stop in between cannot leave the column added and its backfill undone
         conn.executescript("BEGIN; ALTER TABLE chapters ADD COLUMN level_src TEXT; "      # a chapter level's source
@@ -141,6 +159,11 @@ def _connect(timeout: float = 30) -> Iterator[sqlite3.Connection]:
                 _migrate(conn)
                 conn.commit()
                 _migrated.add(key)
+    try:                             # a new or changed outlines file is applied here, from the stored index alone
+        library_outlines.sync(conn)
+    except sqlite3.Error as e:       # busy while indexing: the next connection tries again
+        conn.rollback()
+        log.warning("Applying the checked outlines failed (%s)", e.__class__.__name__)
     try:
         yield conn
         conn.commit()
@@ -159,6 +182,7 @@ def _drop_content(conn: sqlite3.Connection, book_id: int) -> None:
     conn.execute("DELETE FROM pages_fts WHERE rowid >= ? AND rowid < ?",
                  (_rowid(book_id, 0), _rowid(book_id + 1, 0)))
     conn.execute("DELETE FROM chapters WHERE book_id = ?", (book_id,))
+    conn.execute("DELETE FROM own_parse WHERE book_id = ?", (book_id,))
     conn.execute("DELETE FROM options WHERE book_id = ?", (book_id,))
 
 
@@ -176,6 +200,7 @@ def _wipe(conn: sqlite3.Connection) -> None:
     """Drop every book, chapter and page, and compact the file so the text is really gone."""
     conn.execute("DELETE FROM pages_fts")
     conn.execute("DELETE FROM chapters")
+    conn.execute("DELETE FROM own_parse")
     conn.execute("DELETE FROM options")
     conn.execute("DELETE FROM books")
     conn.execute("DELETE FROM meta")
@@ -442,7 +467,7 @@ def find_levels(text: str, strict: bool = False) -> tuple[int, int] | None:
 _WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
           "seventeen eighteen nineteen twenty").split()
 _NUM = (r"(?:\d{1,3}|[IVXLC]{1,6}|(?i:" + "|".join(_WORDS) + r"))")
-_HEADING = re.compile(r"^\W{0,3}(?:(?i:(chapter|part|episode|act))\s+(" + _NUM + r")|(?i:(appendix))\s+(" + _NUM
+_HEADING = re.compile(r"^\W{0,3}(?:(?i:(chapter|part|episode|act))(\s*)(" + _NUM + r")|(?i:(appendix))\s+(" + _NUM
                       + r"|[A-Z]))\b\s*[:.\-–—]?\s*([^\n]{0,70})$")
 HEAD_LINES = 5                  # how far down a page a chapter heading may sit (a running header comes first)
 MIN_CHAPTER_PAGES = 2
@@ -471,15 +496,18 @@ def _heading_at(lines: list[str], i: int):
     m = _HEADING.match(lines[i].strip())
     if not m:
         return None
-    rest = m.group(5).strip()
+    rest = m.group(6).strip()
+    glued = m.group(3) is not None and not m.group(2)
+    if glued and m.group(3).lower() in _WORDS and not m.group(3)[0].isupper():
+        return None                                  # "Partone" is not a heading; "PartI", "Chapter1", "ChapterOne" are
     if rest.endswith(".") and len(rest.split()) > 6:
         return None                                  # a sentence that happens to start with "Part 2 ..."
     if not rest and i + 1 < len(lines):              # "CHAPTER THREE" with the title on the next line
         nxt = lines[i + 1].strip()
         if nxt and len(nxt) <= 60 and not nxt.endswith(".") and not _HEADING.match(nxt):
             rest = nxt
-    kw = (m.group(1) or m.group(3)).lower()
-    raw = m.group(2) or m.group(4)
+    kw = (m.group(1) or m.group(4)).lower()
+    raw = m.group(3) or m.group(5)
     token = raw.capitalize() if raw.lower() in _WORDS else raw
     title = f"{kw.capitalize()} {token}" + (f": {rest}" if rest else "")
     return kw, _num_value(raw), title
@@ -578,6 +606,89 @@ def _page_text(doc, index: int) -> str:
         page.close()
 
 
+# --- garbled text layers ---------------------------------------------------------------------------------
+# A font with a custom encoding makes the PDF's text layer junk: symbols and random letters. Such a page is treated
+# like a page with no text layer: read by OCR when it is available, otherwise left blank and counted.
+
+GARBLE_VERSION = 1             # bump when is_garbled changes: indexed books' stored pages are checked once more
+GARBLE_MIN_CHARS = 80          # a shorter page is too little to judge
+GARBLE_ODD_SHARE = 0.2         # this share of non-space characters outside Latin letters, digits and ordinary punctuation
+GARBLE_MIN_WORDS = 25          # words (3+ characters with letters and no digits, not ALL CAPS) needed for the word tests
+GARBLE_RUN_LENGTH = 22          # an unbroken run of letters this long is not a word (the longest English words are shorter)
+GARBLE_RUN_SHARE = 0.4         # this share of a page's letters inside such runs: words glued together without spaces
+GARBLE_MIN_LETTERS = 120       # letters needed for the vowel test
+GARBLE_VOWEL_SHARE = 0.26      # below this share of vowels among the letters
+
+GARBLE_WEIRD_SHARE = 0.4       # ... of which this share look unlike any word
+GARBLE_COMMON_SHARE = 0.03     # ... and fewer than this share are everyday English words
+GARBLE_PAGES_SHARE = 0.3       # a book with this share of its pages garbled and not fixed by OCR is reported, not indexed
+_COMMON = frozenset("the and of to in is it you that was for on are with as his they at be this have from or one had "
+                    "by not but what all were when we there can an your which their said if do will each about how up "
+                    "out them then she many some so these would other into has more her two like him see time could no "
+                    "make than first been its who now people my made over did down only way find use may water long "
+                    "little very after words called just where most know get through back much before go good new "
+                    "write our me man too any day same right look think also around another came come work three".split())
+_ODD_OK = frozenset("""!"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~""")
+_VOWELS = frozenset("aeiouyAEIOUY\u00c0\u00c1\u00c2\u00c3\u00c4\u00c5\u00c6\u00c8\u00c9\u00ca\u00cb\u00cc\u00cd\u00ce\u00cf"
+                    "\u00d2\u00d3\u00d4\u00d5\u00d6\u00d8\u00d9\u00da\u00db\u00dc\u00e0\u00e1\u00e2\u00e3\u00e4\u00e5"
+                    "\u00e6\u00e8\u00e9\u00ea\u00eb\u00ec\u00ed\u00ee\u00ef\u00f2\u00f3\u00f4\u00f5\u00f6\u00f8\u00f9"
+                    "\u00fa\u00fb\u00fc")
+_WORDISH = re.compile(r"[^\W\d_]+")
+_LETTER_RUN = re.compile(r"[^\W\d_]+")
+_CONSONANTS6 = re.compile(r"[^aeiouyAEIOUY\W\d_]{6,}")
+
+
+def _odd_char(c: str) -> bool:
+    if c.isspace() or c in _ODD_OK or c.isdigit():
+        return False
+    o = ord(c)
+    if o < 128:
+        return not c.isalpha()                       # control characters; ASCII letters are fine
+    if (0x2000 <= o <= 0x22FF or 0xA0 <= o <= 0x24F or 0xFB00 <= o <= 0xFB06):
+        return False                                 # typographic punctuation, letterlike, arrows, maths, accented Latin, fi/fl
+    return o not in (0x2022, 0x25CF, 0x25A0, 0x25C6, 0x2756, 0x2014)   # bullets and dashes that books use as marks
+
+
+def is_garbled(text: str) -> bool:
+    """True when a page's text layer looks like junk, not language. Clean pages, tables and stat blocks (numbers,
+    ALL-CAPS labels such as STR or HP, short words, punctuation) are far from all three tests; a page is junk when
+    (1) at least GARBLE_ODD_SHARE of its non-space characters are symbols, control or private-use characters or
+    letters outside Latin; or (2) of at least GARBLE_MIN_WORDS words, GARBLE_WEIRD_SHARE look unlike words (no
+    vowel, six consonants in a row, a capital inside a lowercase run, or a symbol between letters) while fewer than
+    GARBLE_COMMON_SHARE are everyday English words; or (3) GARBLE_RUN_SHARE of the letters sit in unbroken runs of GARBLE_RUN_LENGTH or more (words glued together with no
+    spaces); or (4) there are at least GARBLE_MIN_LETTERS letters outside
+    ALL-CAPS words and under GARBLE_VOWEL_SHARE of them are vowels (English runs near 0.38, random letters 0.23; a catch for the
+    worst junk, the other tests carry the rest) and
+    fewer than GARBLE_COMMON_SHARE of the words are everyday ones."""
+    t = text.strip()
+    if len(t) < GARBLE_MIN_CHARS:
+        return False
+    chars = [c for c in t if not c.isspace()]
+    if sum(1 for c in chars if _odd_char(c)) / len(chars) >= GARBLE_ODD_SHARE:
+        return True
+    letters_all = sum(1 for c in chars if c.isalpha())
+    glued = sum(len(r) for r in _LETTER_RUN.findall(t) if len(r) >= GARBLE_RUN_LENGTH)
+    if letters_all >= 100 and glued / letters_all >= GARBLE_RUN_SHARE:
+        return True                      # "Youbeganyouradventuringcareer...": a layer with no spaces is as useless as junk
+    words: list[str] = []
+    for tok in t.split():
+        w = tok.strip(".,;:!?()\"'[]")
+        if len(w) >= 3 and any(c.isalpha() for c in w) and not any(c.isdigit() for c in w) and not w.isupper():
+            words.append(w)
+    if len(words) < GARBLE_MIN_WORDS:
+        return False
+    common = sum(1 for w in words if w.lower() in _COMMON) / len(words)
+    if common >= GARBLE_COMMON_SHARE:
+        return False
+    weird = sum(1 for w in words if not any(c in _VOWELS for c in w) or _CONSONANTS6.search(w)
+                or re.search(r"[a-z][A-Z]|[^\W\d_][^\w\s\-'/.][^\W\d_]", w))
+    if weird / len(words) >= GARBLE_WEIRD_SHARE:
+        return True
+    letters = [c for w in words for c in w if c.isalpha()]
+    return (len(letters) >= GARBLE_MIN_LETTERS
+            and sum(1 for c in letters if c in _VOWELS) / len(letters) < GARBLE_VOWEL_SHARE)
+
+
 _ocr_engine = None
 _ocr_lock = threading.Lock()
 _ocr_missing = False
@@ -650,9 +761,9 @@ WRAPPER_SHARE = 0.8           # one entry covering this much of the book (beside
 MAX_CHAPTERS = 60
 PLAUSIBLE_COUNT = (3, 40)
 PLAUSIBLE_MEDIAN = 3          # pages
-_KEYWORD_TITLE = re.compile(r"^\W{0,3}(?i:(?:chapter|part|episode|act|session|book|adventure|scene)\s+"
+_KEYWORD_TITLE = re.compile(r"^\W{0,3}(?i:(?:chapter|part|episode|act|session|book|adventure|scene)\s*"
                             r"(?:\d{1,3}|[IVXLC]{1,6}|(?i:" + "|".join(_WORDS) + r"))\b)")
-_PART_TITLE = re.compile(r"^\W{0,3}(?i:(?:part|book|act)\s+(?:\d{1,3}|[IVXLC]{1,6}|(?i:" + "|".join(_WORDS) + r"))\b)")
+_PART_TITLE = re.compile(r"^\W{0,3}(?i:(?:part|book|act)\s*(?:\d{1,3}|[IVXLC]{1,6}|(?i:" + "|".join(_WORDS) + r"))\b)")
 _NUMBERED_TITLE = re.compile(r"^\d{1,2}[.:)]?\s+[A-Za-z]")
 _NUMERIC_TITLE = re.compile(r"^(?:(?i:p|pg|page|pp)\.?\s*)?[\dIVXLC]{1,5}$")
 
@@ -888,7 +999,7 @@ def _sync_books(conn: sqlite3.Connection, root: Path) -> list[sqlite3.Row]:
         elif (row["size"], row["mtime_ns"]) != (st_size, st_mtime) or row["kind"] != kind:
             _drop_content(conn, row["id"])
             conn.execute("UPDATE books SET kind=?, size=?, mtime_ns=?, status=?, reason=?, pages=0, "
-                         "pages_done=0, blank_pages=0, ocr_pages=0, chapter_count=0, has_outline=0, options_done=0, "
+                         "pages_done=0, blank_pages=0, ocr_pages=0, garbled_pages=0, chapter_count=0, has_outline=0, outline=0, outline_start=NULL, structure=NULL, options_done=0, "
                          "level_min=NULL, level_max=NULL, level_src=NULL WHERE id=?",
                          (kind, st_size, st_mtime, "unreadable" if err else "pending", err, row["id"]))
     for row in conn.execute("SELECT id, rel_path FROM books").fetchall():
@@ -1064,7 +1175,7 @@ def _level_pass(conn: sqlite3.Connection, book_id: int, pages: int) -> tuple[int
 def _relevel_from_pages(conn: sqlite3.Connection, book: sqlite3.Row) -> None:
     """Redo an indexed book's chapter levels from its stored pages, leaving the chapters (their order, numbers,
     titles and pages) exactly as they are, so a campaign's current chapter still points at the same one."""
-    if book["kind"] == "adventure":
+    if book["kind"] == "adventure" and not book["outline"]:       # a checked outline's levels are not estimated again
         lv = _level_pass(conn, book["id"], book["pages"])
         conn.execute("UPDATE books SET level_min=?, level_max=? WHERE id=?",
                      (lv[0] if lv else None, lv[1] if lv else None, book["id"]))
@@ -1098,11 +1209,13 @@ def _finish_book(conn: sqlite3.Connection, book: sqlite3.Row, doc, pages: int, o
             if book["options_done"]:     # a rebuild keeps the options the book had (the caller undoes the delete)
                 raise
             conn.execute("DELETE FROM options WHERE book_id = ?", (book_id,))
-    conn.execute("UPDATE books SET status='indexed', reason=NULL, chapter_count=?, has_outline=?, level_min=?, "
-                 "level_max=?, options_done=?, options_ver=?, chapters_ver=?, updated_at=? WHERE id=?",
-                 (len(chapters), int(has_outline), book_lv[0] if book_lv else None,
+    conn.execute("UPDATE books SET garble_ver=?, status='indexed', reason=NULL, chapter_count=?, has_outline=?, level_min=?, "
+                 "level_max=?, options_done=?, options_ver=?, chapters_ver=?, updated_at=?, outline=0, outline_start=NULL, "
+                 "structure=NULL WHERE id=?",
+                 (GARBLE_VERSION, len(chapters), int(has_outline), book_lv[0] if book_lv else None,
                   book_lv[1] if book_lv else None, 1 if options else book["options_done"],
                   OPTIONS_VERSION if options else book["options_ver"], CHAPTERS_VERSION, time.time(), book_id))
+    library_outlines.apply_book(conn, book_id)      # a checked outline for this book replaces the parse just made
     conn.commit()
 
 
@@ -1162,9 +1275,10 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
             _mark_unreadable(conn, book_id, "The PDF has no pages.")
             return "unreadable"
         done, blank, ocr_done = book["pages_done"], book["blank_pages"], book["ocr_pages"]
+        garbled = book["garbled_pages"]
         if book["pages"] != pages:   # a half-done book from a different run of the file: start over
             _drop_content(conn, book_id)
-            done = blank = ocr_done = 0
+            done = blank = ocr_done = garbled = 0
         conn.execute("UPDATE books SET status='indexing', pages=?, ocr_pages=?, updated_at=? WHERE id=?",
                      (pages, ocr_done, time.time(), book_id))
         conn.commit()
@@ -1177,6 +1291,7 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
                 ocr_wanted.append(ocr_available() and _blank_share(doc, pages, stop) >= OCR_BOOK_RATIO)
             return ocr_wanted[0]
         ocr_failed = 0
+        garbled_left = 0             # garbled pages this run could not read by OCR (they are stored blank)
         while done < pages:
             if stop and stop():
                 return "stopped"
@@ -1184,7 +1299,20 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
             batch = []
             for i in range(done, end):
                 text = _clean(_safe_page_text(doc, i))
-                if len(text) < BLANK_PAGE_CHARS and use_ocr_now():
+                if is_garbled(text):             # a junk text layer counts as no text layer
+                    garbled += 1
+                    fixed = ""
+                    if ocr_available():
+                        try:
+                            fixed = _clean(_ocr_page(doc, i))
+                        except Exception:
+                            ocr_failed += 1
+                    if fixed and not is_garbled(fixed):
+                        ocr_done += 1
+                    else:
+                        garbled_left += 1
+                    text = fixed if fixed and not is_garbled(fixed) else ""
+                elif len(text) < BLANK_PAGE_CHARS and use_ocr_now():
                     if batch and stop and stop():     # OCR is slow: keep what's read, stop between pages
                         break
                     try:
@@ -1200,12 +1328,15 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
                 batch.append((_rowid(book_id, i + 1), text))
             conn.executemany("INSERT OR REPLACE INTO pages_fts (rowid, text) VALUES (?, ?)", batch)
             done += len(batch)
-            conn.execute("UPDATE books SET pages_done=?, blank_pages=?, ocr_pages=?, updated_at=? WHERE id=?",
-                         (done, blank, ocr_done, time.time(), book_id))
+            conn.execute("UPDATE books SET pages_done=?, blank_pages=?, ocr_pages=?, garbled_pages=?, updated_at=? "
+                         "WHERE id=?", (done, blank, ocr_done, garbled, time.time(), book_id))
             conn.commit()
             _progress.update(current_page=done)
             if done >= min(pages, EARLY_SCAN_PAGES) and blank >= done:
                 break    # nothing but blank pages so far: scanned, no point reading on
+        if garbled_left and (garbled_left >= GARBLE_PAGES_SHARE * pages or blank / max(done, 1) >= SCANNED_RATIO):
+            _mark_unreadable(conn, book_id, _garbled_reason(garbled_left, ocr_failed), pages)
+            return "unreadable"
         if pages and blank / max(done, 1) >= SCANNED_RATIO:
             if not use_ocr_now():
                 if ocr_available():
@@ -1232,6 +1363,67 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
         return "unreadable"
     finally:
         doc.close()
+
+
+def _garbled_reason(left: int, ocr_failed: int) -> str:
+    if not ocr_available():
+        return (f"Garbled text: {left} page{'s' if left != 1 else ''} have a broken text layer. "
+                "Install OCR (rapidocr-onnxruntime), then re-index.")
+    if ocr_failed:
+        return (f"Garbled text, and OCR failed on {ocr_failed} page{'s' if ocr_failed != 1 else ''} "
+                "(the OCR engine is unavailable or broke). Check rapidocr-onnxruntime, then re-index.")
+    return f"Garbled text: OCR found no readable text on {left} page{'s' if left != 1 else ''}."
+
+
+def _recheck_garbled(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
+                     stop: Callable[[], bool] | None = None) -> None:
+    """One-time check of an already indexed book's stored pages for junk text (the text is tested first, so a
+    clean book costs no PDF read). Junk pages are read again by OCR from the PDF when it is available, else
+    blanked and counted; a book mostly junk is reported like an unreadable one. Resumable: a page fixed or
+    blanked no longer tests as junk, and the book is stamped only when the pass is complete."""
+    book_id = book["id"]
+    bad = [p for p, t in _page_texts(conn, book_id, 1, book["pages"]) if is_garbled(t)]
+    if not bad:
+        conn.execute("UPDATE books SET garble_ver=? WHERE id=?", (GARBLE_VERSION, book_id))
+        conn.commit()
+        return
+    doc = None
+    fixed = failed = left = 0
+    try:
+        if ocr_available():
+            try:
+                doc = _open_pdf(_long(root / book["rel_path"]))
+            except Unreadable:
+                doc = None
+        for n, page in enumerate(bad):
+            if stop and stop():
+                break
+            text = ""
+            if doc is not None:
+                try:
+                    text = _clean(_ocr_page(doc, page - 1))
+                except Exception:
+                    failed += 1
+            if text and not is_garbled(text):
+                fixed += 1
+            else:
+                text, left = "", left + 1
+            conn.execute("DELETE FROM pages_fts WHERE rowid=?", (_rowid(book_id, page),))
+            conn.execute("INSERT INTO pages_fts (rowid, text) VALUES (?, ?)", (_rowid(book_id, page), text))
+            conn.execute("UPDATE books SET ocr_pages=ocr_pages+?, garbled_pages=garbled_pages+1, "
+                         "blank_pages=blank_pages+? WHERE id=?", (1 if text else 0, 0 if text else 1, book_id))
+            conn.commit()
+        else:
+            if left and left >= GARBLE_PAGES_SHARE * book["pages"]:
+                _mark_unreadable(conn, book_id, _garbled_reason(left, failed), book["pages"])
+            else:
+                conn.execute("UPDATE books SET garble_ver=? WHERE id=?", (GARBLE_VERSION, book_id))
+                conn.commit()
+                _rebuild_from_pages(conn, root, conn.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone(),
+                                    False)           # chapters and levels again from the repaired pages
+    finally:
+        if doc is not None:
+            doc.close()
 
 
 def _rebuild_from_pages(conn: sqlite3.Connection, root: Path, book: sqlite3.Row, options: bool) -> None:
@@ -1299,11 +1491,15 @@ def index_library(root: Path | str | None = None, *, reindex: bool = False, only
                                      "WHERE id=?", (fixed[b["rel_path"]], b["id"]))
                         continue
                     conn.execute("UPDATE books SET status='pending', reason=NULL, pages=0, pages_done=0, "
-                                 "blank_pages=0, ocr_pages=0, chapter_count=0, has_outline=0, options_done=0, "
+                                 "blank_pages=0, ocr_pages=0, garbled_pages=0, chapter_count=0, has_outline=0, outline=0, outline_start=NULL, structure=NULL, options_done=0, "
                                  "level_min=NULL, level_max=NULL, level_src=NULL WHERE id=?", (b["id"],))
             conn.commit()
             books = conn.execute("SELECT * FROM books ORDER BY rel_path").fetchall()
         for b in books:
+            if (b["status"] == "indexed" and b["garble_ver"] < GARBLE_VERSION
+                    and (only is None or b["rel_path"] == only) and not stopper()):
+                _recheck_garbled(conn, root, b, stopper)             # stored pages made before the junk-text check
+                b = conn.execute("SELECT * FROM books WHERE id=?", (b["id"],)).fetchone()
             if b["status"] == "indexed" and (only is None or b["rel_path"] == only) and not stopper():
                 if b["kind"] == "guidebook" and (not b["options_done"] or b["options_ver"] < OPTIONS_VERSION):
                     _extract_options_again(conn, root, b)        # indexed before options existed, or by an older rule
@@ -1422,10 +1618,12 @@ def _lookup_guard() -> dict:
 def _playable_count(conn: sqlite3.Connection, book: sqlite3.Row) -> int:
     """The book's chapters without its front and back matter (the count the New-campaign dialog shows too)."""
     from . import library_lookup
-    rows = conn.execute("SELECT title, start_page, end_page FROM chapters WHERE book_id=? ORDER BY idx",
+    rows = conn.execute("SELECT title, start_page, end_page, playable FROM chapters WHERE book_id=? ORDER BY idx",
                         (book["id"],)).fetchall()
     if not rows:
         return book["chapter_count"]
+    if book["outline"]:
+        return sum(1 for r in rows if r["playable"])
     kinds = library_lookup.classify_matter([dict(r) for r in rows])
     return sum(1 for k in kinds if k is None)
 
@@ -1443,9 +1641,10 @@ def status() -> dict:
                 books.append({
                     "path": r["rel_path"], "title": r["title"], "kind": r["kind"], "status": r["status"],
                     "reason": r["reason"], "pages": r["pages"], "pages_done": r["pages_done"],
-                    "ocr_pages": r["ocr_pages"], "ocr": r["ocr_pages"] > 0 and r["status"] == "indexed",
+                    "ocr_pages": r["ocr_pages"], "garbled_pages": r["garbled_pages"], "ocr": r["ocr_pages"] > 0 and r["status"] == "indexed",
                     "options": conn.execute("SELECT COUNT(*) FROM options WHERE book_id=?", (r["id"],)).fetchone()[0],
                     "chapters": _playable_count(conn, r), "has_outline": bool(r["has_outline"]),
+                    "checked_outline": bool(r["outline"]),
                     "level_min": r["level_min"], "level_max": r["level_max"], "level_src": r["level_src"],
                     "chapters_stated": conn.execute("SELECT COUNT(*) FROM chapters WHERE book_id=? AND level_src='stated'",
                                                     (r["id"],)).fetchone()[0],
@@ -1463,6 +1662,7 @@ def status() -> dict:
         "path_exists": bool(path) and Path(path).is_dir(),
         "folders": folder_counts(path) if path and Path(path).is_dir() else {},
         "books": books,
+        "outlines": sum(1 for b in books if b["checked_outline"]),
         "total": total,
         "done": done,
         "indexed": sum(1 for b in books if b["status"] == "indexed"),

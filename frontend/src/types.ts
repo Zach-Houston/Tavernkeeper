@@ -552,6 +552,8 @@ export interface LibraryBook {
   pages: number;
   pages_done: number;
   ocr_pages: number;
+  /** pages whose text layer was junk (a broken font encoding): read by OCR, else left blank */
+  garbled_pages?: number;
   ocr: boolean;
   chapters: number;
   /** options found in a guidebook (races, subclasses, spells, feats) */
@@ -564,6 +566,8 @@ export interface LibraryBook {
   /** chapters that state their own level, and chapters given an estimated one (spread over the book's range) */
   chapters_stated?: number;
   chapters_estimated?: number;
+  /** the chapters and levels come from a checked outline, not the app's own parse */
+  checked_outline?: boolean;
 }
 
 export interface LibraryStatus {
@@ -573,6 +577,8 @@ export interface LibraryStatus {
   path_exists: boolean;
   folders: Record<string, number>;
   books: LibraryBook[];
+  /** how many books use a checked outline */
+  outlines?: number;
   total: number;
   done: number;
   indexed: number;

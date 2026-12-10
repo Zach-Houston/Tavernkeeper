@@ -173,7 +173,7 @@ export function NewCampaignDialog({
               Start at chapter
               <select value={startChapter ?? ""} disabled={busy} onChange={(e) => setChapter(parseInt(e.target.value, 10))}>
                 {realChapters.map((c, i) => (
-                  <option key={c.chapter} value={c.chapter} title={c.level_src === "estimated" ? "estimated from the adventure's range" : undefined}>
+                  <option key={c.chapter} value={c.chapter} title={c.level_src === "estimated" ? "estimated from the adventure's range" : c.level_src === "outline" ? "from a checked outline" : undefined}>
                     {i + 1}. {c.title}
                     {c.level_min != null ? ` (${c.level_max != null && c.level_max !== c.level_min ? `levels ${c.level_min}-${c.level_max}` : `level ${c.level_min}`}${c.level_src === "estimated" ? " (est.)" : ""})` : ""}
                   </option>

@@ -484,15 +484,16 @@ def _catch_up(chapter: int) -> str:
             "already dealt with. Recap them if the player asks.")
 
 
-def adventure_or_error(path: str, chapter: int | None = None) -> tuple[dict, list[dict], dict]:
+def adventure_or_error(path: str, chapter: int | None = None, level: int | None = None) -> tuple[dict, list[dict], dict]:
     """(book, outline, chapter entry) of an indexed adventure, or ValueError with the reason. No `chapter`
-    means the first real chapter (not the cover, credits or contents)."""
+    means where a story starts: the first real chapter (not the cover, credits or contents), or a checked outline's
+    start (an anthology's: the chapter that fits `level`)."""
     book = next((b for b in lk.books(ADVENTURE_KIND) if b["path"] == path), None)
     if book is None:
         raise ValueError("That adventure isn't in your library index (any more). Index the library in Settings.")
     outline = lk.chapter_outline(path)
     if chapter is None:
-        chapter = lk.first_content(outline)
+        chapter = lk.first_content(outline, level)
     target = next((c for c in outline if c["chapter"] == chapter), None)
     if target is None:
         raise ValueError("That chapter isn't in the adventure.")
@@ -503,7 +504,7 @@ async def generate(path: str, chapter: int | None, level: int, name: str | None)
     """Stream progress, then {"type": "campaign"}: the world, plot, NPCs and opening written from the
     chosen chapter's first pages."""
     try:
-        book, outline, target = adventure_or_error(path, chapter)
+        book, outline, target = adventure_or_error(path, chapter, level)
     except ValueError as e:      # the book left the index between the endpoint's check and this stream
         raise ollama.OllamaError(str(e)) from e
     chapter = target["chapter"]
@@ -519,7 +520,7 @@ async def generate(path: str, chapter: int | None, level: int, name: str | None)
     user = (f'Adventure: "{book["title"]}". Chapter {chapter}: "{target["title"]}".\n'
             + "\n\n".join(f"[page {p['page']}] {p['text']}" for p in passages))
     extra = {"template_id": "library", "adventure": new_record(book, chapter, target["title"], target["start_page"])}
-    if chapter > (lk.first_content(outline) or 1):
+    if chapter > (lk.first_content(outline, level) or 1):
         extra["journal"] = _catch_up(chapter)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     async for event in generator.generate("", level, name, messages=messages, extra=extra,
@@ -558,7 +559,7 @@ class FromLibraryIn(BaseModel):
 def from_library(body: FromLibraryIn) -> StreamingResponse:
     """Design a campaign from one chapter of a library adventure. Streams progress, then the campaign."""
     try:
-        adventure_or_error(body.book, body.chapter)
+        adventure_or_error(body.book, body.chapter, body.level)
     except ValueError as e:
         raise HTTPException(400, str(e))
     allowed = lk.library_allowed()

@@ -87,6 +87,9 @@ export function LibrarySection() {
             &#9679; {lib.indexed} of {lib.total} books ready
           </span>
         )}
+        {lib && (
+          <span className="small muted"> &middot; Outlines: {lib.outlines} {lib.outlines === 1 ? "book" : "books"} checked</span>
+        )}
       </div>
       <label>
         Library folder
@@ -192,7 +195,9 @@ export function LibrarySection() {
                       {b.ocr && b.ocr_pages * 2 >= b.pages && <>indexed (OCR) &middot; </>}
                       {b.path.split("/")[0]}/ &middot; {b.pages} pages
                       {b.ocr_pages > 0 && b.ocr_pages * 2 < b.pages ? ` (${b.ocr_pages} read by OCR)` : ""}
+                      {(b.garbled_pages ?? 0) > 0 && <> &middot; {b.garbled_pages} garbled {b.garbled_pages === 1 ? "page" : "pages"}{b.ocr_pages > 0 ? " (read by OCR where it could)" : " (left blank: install OCR to read them)"}</>}
                       {b.chapters > 0 && <> &middot; {b.chapters} {b.chapters === 1 ? "chapter" : "chapters"}</>}
+                      {b.kind === "adventure" && <> &middot; {b.checked_outline ? "checked outline" : "app's parse"}</>}
                       {(b.options ?? 0) > 0 && <> &middot; {b.options} {b.options === 1 ? "option" : "options"} for the wizard and level-up</>}
                       {levels(b) && <> &middot; {levels(b)}{b.level_src === "monsters" ? " (est. from its monsters)" : ""}{statedNote(b)}</>}
                     </span>

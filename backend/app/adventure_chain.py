@@ -228,22 +228,25 @@ def entry_chapter(path: str, level: int) -> dict | None:
     outline, content, info = _outline(path)
     if not outline:
         return None
-    first_lo, first_hi = cl._chapter_levels(info, content[0]["chapter"]) if content else (None, None)
+    # the chapter a story starts at: a checked outline's start (for an anthology, the one that fits the level)
+    start_no = lk.first_content(outline, level)
+    start = next((c for c in content if c["chapter"] == start_no), content[0]) if content else None
+    first_lo, first_hi = cl._chapter_levels(info, start["chapter"]) if content else (None, None)
     # the hero starts at the first playable chapter unless they are above its upper level (small gaps are left
     # to encounter scaling); only then is a later chapter whose range holds the level chosen
     first_top = first_lo if first_hi is None else first_hi
-    if first_lo is not None and content and cl._chapter_source(info, content[0]["chapter"]) == "estimated":
+    if first_lo is not None and content and cl._chapter_source(info, start["chapter"]) == "estimated":
         first_top += 1          # an estimate is a guess: one level above it is still the start (encounters scale)
     start_ok = first_lo is not None and first_lo <= level <= first_top      # a hero below the book does not fit it
     for ch in content:
         lo, hi = cl._chapter_levels(info, ch["chapter"])
-        if (start_ok and ch is content[0]) or (not start_ok and _fits(lo, hi, level)):
-            return {"chapter": ch["chapter"], "chapter_title": ch["title"], "first": ch is content[0],
+        if (start_ok and ch is start) or (not start_ok and _fits(lo, hi, level)):
+            return {"chapter": ch["chapter"], "chapter_title": ch["title"], "first": ch is start,
                     "levels": _levels_text(lo, hi), "chapters": len(content), "lo": lo, "hi": hi, "unknown": False,
                     "est": cl._chapter_source(info, ch["chapter"]) == "estimated"}
     if content and all(cl._chapter_levels(info, ch["chapter"])[0] is None for ch in content):
         # no level stated anywhere: offered last, from its opening, tagged "level not stated"
-        return {"chapter": content[0]["chapter"], "chapter_title": content[0]["title"], "first": True, "levels": None,
+        return {"chapter": start["chapter"], "chapter_title": start["title"], "first": True, "levels": None,
                 "chapters": len(content), "lo": None, "hi": None, "unknown": True}
     return None
 

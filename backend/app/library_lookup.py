@@ -102,7 +102,7 @@ def _chapters(conn: sqlite3.Connection, book_id: int) -> list:
     if b is None:
         return []
     return [{"idx": 1, "title": b["title"], "start_page": 1, "end_page": max(b["pages"], 1),
-             "level_min": None, "level_max": None}]
+             "level_min": None, "level_max": None, "playable": None}]
 
 
 # --- front and back matter -----------------------------------------------------------------
@@ -155,9 +155,27 @@ def classify_matter(entries: list[dict]) -> list[str | None]:
     return kinds
 
 
-def first_content(outline: list[dict]) -> int | None:
-    """The number of the first entry that is a real chapter (None for an empty outline)."""
-    return next((c["chapter"] for c in outline if not c.get("matter")), None)
+def outline_matter(playable: list[bool]) -> list[str | None]:
+    """A checked outline's own call: a chapter flagged not playable is front matter before the first playable
+    chapter and back matter after it."""
+    first = next((i for i, p in enumerate(playable) if p), 0)
+    return [None if p else ("front" if i < first else "back") for i, p in enumerate(playable)]
+
+
+def first_content(outline: list[dict], level: int | None = None) -> int | None:
+    """The number of the chapter a story starts at (None for an empty outline). With a checked outline it is the
+    outline's start chapter; for an anthology (independent adventures) it is the playable chapter whose range
+    fits `level`, the lowest one otherwise. Without one, the first entry that is a real chapter."""
+    real = [c for c in outline if not c.get("matter")]
+    if real and real[0].get("structure") == "anthology":
+        fit = next((c for c in real if c.get("level_min") is not None and level is not None
+                    and c["level_min"] <= level <= (c.get("level_max") or c["level_min"])), None)
+        if fit is None:
+            fit = min((c for c in real), key=lambda c: (c.get("level_min") is None, c.get("level_min") or 0,
+                                                       c["chapter"]))
+        return fit["chapter"]
+    start = next((c["chapter"] for c in real if c.get("start")), None)
+    return start if start is not None else (real[0]["chapter"] if real else None)
 
 
 def _chapter(chapters: list[sqlite3.Row], chapter: int | str | None) -> sqlite3.Row | None:
@@ -182,7 +200,8 @@ def books(kind: str | None = None) -> list[dict]:
                             + " ORDER BY rel_path", (kind,) if kind else ()).fetchall()
     return [{"path": r["rel_path"], "title": r["title"], "kind": r["kind"], "pages": r["pages"],
              "level_min": r["level_min"], "level_max": r["level_max"],
-             "level_src": r["level_src"] if "level_src" in r.keys() else None} for r in rows]
+             "level_src": r["level_src"] if "level_src" in r.keys() else None,
+             "checked_outline": bool(r["outline"])} for r in rows]
 
 
 def chapter_outline(book: str | int) -> list[dict]:
@@ -194,10 +213,16 @@ def chapter_outline(book: str | int) -> list[dict]:
         b = _book(conn, book)
         if b is None:
             return []
+        rows = _chapters(conn, b["id"])
         entries = [{"chapter": c["idx"], "title": c["title"], "start_page": c["start_page"],
-                    "end_page": c["end_page"]} for c in _chapters(conn, b["id"])]
-    for e, kind in zip(entries, classify_matter(entries)):
-        e["matter"] = kind
+                    "end_page": c["end_page"]} for c in rows]
+        checked = bool(b["outline"]) and all(c["playable"] is not None for c in rows)
+        kinds = outline_matter([bool(c["playable"]) for c in rows]) if checked else classify_matter(entries)
+        for e, c, kind in zip(entries, rows, kinds):
+            e["matter"] = kind
+            if checked:
+                e.update(structure=b["structure"], level_min=c["level_min"], level_max=c["level_max"],
+                         start=c["idx"] == b["outline_start"])
     return entries
 
 
