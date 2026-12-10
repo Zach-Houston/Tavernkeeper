@@ -186,6 +186,16 @@ class Outcome:
     @property
     def dm_rolls(self) -> list[dict]:
         """Roll results the app made for the DM's [[roll]] tags."""
+        return [d for d in self._dm_roll_records if "roll" in d and not d.get("refused") and not d.get("crit_repeat")]
+
+    @property
+    def dm_refusals(self) -> list[dict]:
+        """DM [[roll]] tags the app did not roll (no dice, total 0, a `summary` saying why): refused by the grid
+        (out of reach or range) or a repeat of a critical hit whose dice the app already doubled."""
+        return [d for d in self._dm_roll_records if d.get("refused") or d.get("crit_repeat") or "roll" not in d]
+
+    @property
+    def _dm_roll_records(self) -> list[dict]:
         return [m["data"] for m in self.messages if m["role"] == "roll" and m["data"].get("by") == "dm"]
 
     @property
