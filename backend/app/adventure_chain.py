@@ -239,7 +239,8 @@ def entry_chapter(path: str, level: int) -> dict | None:
         lo, hi = cl._chapter_levels(info, ch["chapter"])
         if (start_ok and ch is content[0]) or (not start_ok and _fits(lo, hi, level)):
             return {"chapter": ch["chapter"], "chapter_title": ch["title"], "first": ch is content[0],
-                    "levels": _levels_text(lo, hi), "chapters": len(content), "lo": lo, "hi": hi, "unknown": False}
+                    "levels": _levels_text(lo, hi), "chapters": len(content), "lo": lo, "hi": hi, "unknown": False,
+                    "est": cl._chapter_source(info, ch["chapter"]) == "estimated"}
     if content and all(cl._chapter_levels(info, ch["chapter"])[0] is None for ch in content):
         # no level stated anywhere: offered last, from its opening, tagged "level not stated"
         return {"chapter": content[0]["chapter"], "chapter_title": content[0]["title"], "first": True, "levels": None,
@@ -255,7 +256,8 @@ def _card_for(path: str, title: str, chapter: int, chapter_title: str, kind: str
     jump = is_jump(here, there)
     return {"id": "", "kind": kind, "book": path, "title": title, "chapter": chapter, "chapter_title": chapter_title,
             "chapter_page": page_of(path, chapter), "level_unknown": False,
-            "levels": _levels_text(lo, hi), "chapters": len(content), "entry": None,
+            "levels": _levels_text(lo, hi), "levels_est": cl._chapter_source(info, chapter) == "estimated",
+            "chapters": len(content), "entry": None,
             "jump": jump, "world": "jump" if jump else "same", "world_title": there.get("title", ""),
             "side_quest": len(content) <= SIDE_QUEST_CHAPTERS, "hook": "", "disabled": ""}
 
@@ -296,6 +298,7 @@ def build_cards(campaign: dict, record: dict, settings: dict | None = None) -> t
         card = _card_for(b["path"], b["title"], entry["chapter"], entry["chapter_title"], "adventure", here)
         card["entry"] = None if entry["first"] else entry["chapter"]
         card["levels"] = entry["levels"]
+        card["levels_est"] = bool(entry.get("est"))
         card["level_unknown"] = entry["unknown"]
         # then same world first
         ranked.append(((rank[0], card["jump"], *rank[1:]), card))
@@ -500,9 +503,8 @@ def level_note(info: dict, chapter: int, level: int) -> str:
         return f"The hero is level {level}. This chapter states no level range."
     rng = f"level {lo}" if hi in (None, lo) else f"levels {lo}-{hi}"
     if cl._chapter_source(info, chapter) == "estimated":
-        if str(info.get("level_src")).startswith("monsters"):
-            low = ", low-level monsters only" if info.get("level_src") == "monsters-low" else ""
-            base = (f"This chapter is written for {rng} (estimated from the adventure's monsters{low}, a range of "
+        if info.get("level_src") == "monsters":
+            base = (f"This chapter is written for {rng} (estimated from the adventure's monsters, a range of "
                     f"{_range_text(info)}); the hero is level {level}.")
         else:
             base = (f"This chapter is written for {rng} (estimated from the adventure's range of "

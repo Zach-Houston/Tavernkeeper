@@ -44,7 +44,7 @@ export function NextCards({ offers, busy, onChoose, onDismiss, onRetryHooks }: P
             {c.hook ? <div className="next-hook">“{c.hook}”</div> : waiting ? <div className="next-hook muted">The DM is thinking of a hook…</div> : null}
             <div className="next-tags">
               <span className={`next-world ${c.world}`}>{c.world === "jump" ? "World jump" : "Same world"}</span>
-              {c.kind !== "road" && c.levels && <span className="next-fit">levels {c.levels}</span>}
+              {c.kind !== "road" && c.levels && <span className="next-fit" title={c.levels_est ? "Estimated: the adventure doesn't state its levels" : undefined}>levels {c.levels}{c.levels_est ? " (est.)" : ""}</span>}
               {c.kind !== "road" && c.level_unknown && <span className="next-fit" title="The adventure doesn't say which levels it is for">level not stated</span>}
               {c.entry != null && <span className="next-fit up" title="The chapters before it are treated as already dealt with">enter at ch. {c.entry}</span>}
               {c.side_quest && <span className="next-fit">side quest</span>}

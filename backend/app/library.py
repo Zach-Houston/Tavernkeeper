@@ -18,7 +18,6 @@ optional: without the package a scanned book is reported as unreadable, as befor
 
 from __future__ import annotations
 
-import functools
 import logging
 import math
 import os
@@ -64,7 +63,7 @@ CREATE TABLE IF NOT EXISTS books (
     options_ver  INTEGER NOT NULL DEFAULT 0,   -- OPTIONS_VERSION a guidebook's options were last built with
     level_min    INTEGER,
     level_max    INTEGER,
-    level_src    TEXT,                          -- 'stated' (the book says so), 'monsters' (estimated from its stat blocks) or 'monsters-low' (from the bundled bestiary: low-level monsters only); NULL: none
+    level_src    TEXT,                          -- 'stated' (the book says so), 'monsters' (estimated from its stat blocks); NULL: none
     updated_at   REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS chapters (
@@ -644,7 +643,7 @@ def _ocr_page(doc, index: int) -> str:
 # is chosen; an outline that can't give chapters falls back to headings in the page text.
 
 OPTIONS_VERSION = 3           # bump when the guidebook option rules change: indexed guidebooks' options are rebuilt once
-CHAPTERS_VERSION = 4          # bump when the chapter rules change: indexed books are rebuilt from their stored pages
+CHAPTERS_VERSION = 5          # bump when the chapter rules change: indexed books are rebuilt from their stored pages
 LEVELS_ONLY_FROM = 2           # an index at this chapters version up to CHAPTERS_VERSION-1 needs only its levels redone
                                # (no PDF, same chapters)
 WRAPPER_SHARE = 0.8           # one entry covering this much of the book (besides its siblings) is a wrapper
@@ -890,7 +889,7 @@ def _sync_books(conn: sqlite3.Connection, root: Path) -> list[sqlite3.Row]:
             _drop_content(conn, row["id"])
             conn.execute("UPDATE books SET kind=?, size=?, mtime_ns=?, status=?, reason=?, pages=0, "
                          "pages_done=0, blank_pages=0, ocr_pages=0, chapter_count=0, has_outline=0, options_done=0, "
-                         "level_min=NULL, level_max=NULL WHERE id=?",
+                         "level_min=NULL, level_max=NULL, level_src=NULL WHERE id=?",
                          (kind, st_size, st_mtime, "unreadable" if err else "pending", err, row["id"]))
     for row in conn.execute("SELECT id, rel_path FROM books").fetchall():
         if row["rel_path"] not in seen:
@@ -959,8 +958,6 @@ def _spread(n: int, lo: int, hi: int, stated: dict[int, int]) -> list[int]:
     return out
 
 
-MONSTER_MIN_MENTIONS = 5       # fallback: at least this many mentions of bundled SRD monsters...
-MONSTER_MIN_KINDS = 2          # ...of at least this many kinds before its monsters are trusted for a range
 MONSTER_MAX_SPAN = 4           # the estimated range is at most this many levels wide
 
 
@@ -972,26 +969,8 @@ def _cr_value(cr) -> float:
     return float(s)
 
 
-@functools.lru_cache(maxsize=1)
-def _monster_pattern() -> tuple[re.Pattern, list[str]]:
-    """One regex over every SRD monster name (spaces may be line breaks, plurals count: spiders, wolves) and the
-    lower-case names in group order, so a match's group number says which monster it was."""
-    from . import content
-    names = sorted({m["name"].lower() for m in content.monsters().values()}, key=len, reverse=True)
-
-    def one(n: str) -> str:
-        words = [re.escape(w) for w in n.split()]
-        last = words[-1]
-        words[-1] = (last[:-1] + r"(?:f|ves)(?:s)?") if n.endswith("f") else last + r"(?:e?s)?"
-        return r"\s+".join(words)
-
-    # longest names first, so "dire wolf" is one dire wolf and not also a wolf
-    return re.compile(r"\b(?:" + "|".join(f"({one(n)})" for n in names) + r")\b", re.I), names
-
-
-_CHALLENGE = re.compile(r"\bChallenge\s+(\d{1,2}(?:\s*/\s*\d)?)\s*\(\s*[\d,.]+\s*XP", re.I)
+_CHALLENGE = re.compile(r"\bChallenge\s*(\d{1,2}(?:\s*/\s*\d)?)\s*\(\s*[\d,.]+\s*XP", re.I)   # PDF text may run "Challenge3 (700XP)" together
 MONSTER_MIN_BLOCKS = 5         # stat blocks ("Challenge N (X XP)") needed to trust the book's own monsters
-BESTIARY_MAX_LEVEL = 4         # the bundled bestiary tops out at CR 3: its estimate is trusted only up to this level
 
 
 def _percentile_range(ranked: list[tuple[float, int]]) -> tuple[int, int]:
@@ -1023,16 +1002,9 @@ def monster_levels(texts: Iterable[str]) -> tuple[int, int, str] | None:
     adventure's monsters are easier than its toughest, so the range runs from the 25th to the 90th percentile of
     the challenge ratings, each rounded up (a CR 1/4 monster is a level 1 foe), plus one level at the top. It is
     clamped to 1-20 and narrowed around the median to MONSTER_MAX_SPAN levels (at most four wide).
-    1. Source "monsters": the book's own stat blocks, every "Challenge N (X XP)" line (fractions too) counting
-       once. Needs at least MONSTER_MIN_BLOCKS of them.
-    2. Fallback, source "monsters-low": with fewer stat blocks, the mentions of the bundled SRD bestiary's
-       monsters (at least 5 mentions of at least 2 kinds). That bestiary only reaches CR 3, so it is trusted only
-       when the estimate stays at or below BESTIARY_MAX_LEVEL ("low-level monsters only").
-    Otherwise None: the adventure keeps "no range"."""
-    from . import content
-    cr_by_name = {m["name"].lower(): _cr_value(m["cr"]) for m in content.monsters().values()}
-    pattern, names = _monster_pattern()
-    counts: dict[str, int] = {}
+    Source "monsters": the book's own stat blocks, every "Challenge N (X XP)" line (fractions too, spacing as the
+    PDF gives it) counting once. Needs at least MONSTER_MIN_BLOCKS of them, else None: the adventure keeps "no
+    range" (ordinary words such as "guard" or "wolf" are never taken for stat blocks)."""
     blocks: dict[float, int] = {}
     for text in texts:
         for m in _CHALLENGE.finditer(text):
@@ -1042,15 +1014,8 @@ def monster_levels(texts: Iterable[str]) -> tuple[int, int, str] | None:
                 continue
             if cr <= 30:
                 blocks[cr] = blocks.get(cr, 0) + 1
-        for m in pattern.finditer(text):
-            name = names[m.lastindex - 1]
-            counts[name] = counts.get(name, 0) + 1
     if sum(blocks.values()) >= MONSTER_MIN_BLOCKS:
         return (*_percentile_range(list(blocks.items())), "monsters")
-    if sum(counts.values()) >= MONSTER_MIN_MENTIONS and len(counts) >= MONSTER_MIN_KINDS:
-        lo, hi = _percentile_range([(cr_by_name[n], c) for n, c in counts.items()])
-        if hi <= BESTIARY_MAX_LEVEL:
-            return lo, hi, "monsters-low"
     return None
 
 
@@ -1059,7 +1024,7 @@ def _level_pass(conn: sqlite3.Connection, book_id: int, pages: int) -> tuple[int
     touched): each chapter's stated level range, else (when the adventure has a range) its expected level,
     estimated by spreading the range over the playable chapters in order around the stated ones. Returns the
     adventure's own range: the front pages' statement, else the union of the chapters' stated ranges, else one
-    estimated from the SRD monsters its pages use (`monster_levels`; the book's `level_src` says which)."""
+    estimated from the Challenge lines its pages hold (`monster_levels`; the book's `level_src` says which)."""
     from . import library_lookup
     rows = conn.execute("SELECT idx, title, start_page, end_page FROM chapters WHERE book_id=? ORDER BY idx",
                         (book_id,)).fetchall()

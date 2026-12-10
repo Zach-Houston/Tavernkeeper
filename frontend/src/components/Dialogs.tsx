@@ -162,7 +162,7 @@ export function NewCampaignDialog({
                 <strong>{a.title}</strong>
                 <span>
                   {a.chapters.filter((c) => !c.matter).length} {a.chapters.filter((c) => !c.matter).length === 1 ? "chapter" : "chapters"} · {a.pages} pages
-                  {a.level_min != null && ` · ${a.level_max != null && a.level_max !== a.level_min ? `levels ${a.level_min}-${a.level_max}` : `level ${a.level_min}`}${a.level_src?.startsWith("monsters") ? " (est.)" : ""}`}
+                  {a.level_min != null && ` · ${a.level_max != null && a.level_max !== a.level_min ? `levels ${a.level_min}-${a.level_max}` : `level ${a.level_min}`}${a.level_src === "monsters" ? " (est.)" : ""}`}
                 </span>
               </button>
             ))}

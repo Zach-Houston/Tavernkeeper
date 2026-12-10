@@ -195,11 +195,14 @@ def _chapter_levels(info: dict, chapter: int) -> tuple:
 
 def _chapter_source(info: dict, chapter: int) -> str | None:
     """Where `_chapter_levels` got the chapter's levels: 'stated', 'estimated' (spread over the adventure's
-    range), 'book' (the adventure's own range) or None."""
+    range, or the range the adventure's monsters gave: its chapter has none of its own), 'book' (the adventure's
+    own stated range) or None."""
     ch = next((c for c in info.get("chapters", []) if c["chapter"] == chapter), None)
     if ch and ch.get("level_min") is not None:
         return ch.get("level_src") or "stated"
-    return "book" if info.get("level_min") is not None else None
+    if info.get("level_min") is None:
+        return None
+    return "estimated" if info.get("level_src") == "monsters" else "book"
 
 
 def turn_block(campaign: dict, history: list[dict], settings: dict | None = None) -> dict | None:
@@ -589,7 +592,7 @@ def adventure_status(campaign_id: int) -> dict:
     allowed = lk.library_allowed()
     return {"active": True, "title": adv["title"], "chapter": adv["chapter"], "chapter_title": adv["chapter_title"],
             "chapters": len(_content(outline)), "available": bool(outline),
-            "level_min": lo, "level_max": hi,
+            "level_min": lo, "level_max": hi, "level_est": _chapter_source(info, adv["chapter"]) == "estimated",
             "used": adv.get("used") or [], "note": adv.get("note") or "", "lookup_allowed": bool(allowed),
             "reason": allowed.reason, "finished_adventures": adv.get("finished_adventures") or [], "lore": lore,
             **chain.status_extra(adv)}

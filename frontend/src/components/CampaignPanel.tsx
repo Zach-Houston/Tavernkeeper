@@ -281,11 +281,12 @@ function AdventureBlock({ campaign, onChainChange }: { campaign: Campaign; onCha
   }
   const levels = info.level_min == null ? "" : info.level_max == null || info.level_max === info.level_min
     ? ` · level ${info.level_min}` : ` · levels ${info.level_min}-${info.level_max}`;
+  const levelsText = levels && info.level_est ? `${levels} (est.)` : levels;
   return (
     <div className="adventure-block">
       <strong>Adventure: {info.title}</strong>
       {info.available ? (
-        <span>Chapter {info.chapter} of {info.chapters} · {info.chapter_title}{levels}</span>
+        <span>Chapter {info.chapter} of {info.chapters} · {info.chapter_title}{levelsText}</span>
       ) : (
         <small className="muted">
           This book is no longer in your library index. The DM runs on the campaign notes until it is indexed again.
