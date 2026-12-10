@@ -25,6 +25,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS books (
     blank_pages  INTEGER NOT NULL DEFAULT 0,
     ocr_pages    INTEGER NOT NULL DEFAULT 0,   -- pages whose text came from OCR
     garbled_pages INTEGER NOT NULL DEFAULT 0,  -- pages whose text layer was junk (see is_garbled): OCR'd, else left blank
+    garbled_left INTEGER NOT NULL DEFAULT 0,   -- of those, pages still junk (blank, or kept as stored): counted across runs for the 30% rule
     garble_ver   INTEGER NOT NULL DEFAULT 0,   -- GARBLE_VERSION the stored pages were last checked with
     chapter_count INTEGER NOT NULL DEFAULT 0,
     has_outline  INTEGER NOT NULL DEFAULT 0,
@@ -129,7 +131,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "level_src" not in cols:      # a book range's source: stated by the book, or estimated from its monsters
         conn.executescript("BEGIN; ALTER TABLE books ADD COLUMN level_src TEXT; "
                            "UPDATE books SET level_src='stated' WHERE level_min IS NOT NULL; COMMIT;")
-    for col, ddl in (("garbled_pages", "INTEGER NOT NULL DEFAULT 0"), ("garble_ver", "INTEGER NOT NULL DEFAULT 0")):
+    for col, ddl in (("garbled_pages", "INTEGER NOT NULL DEFAULT 0"), ("garble_ver", "INTEGER NOT NULL DEFAULT 0"),
+                     ("garbled_left", "INTEGER NOT NULL DEFAULT 0")):
         if col not in cols:          # an index made before the garbled-text check: its stored pages are checked once
             conn.execute(f"ALTER TABLE books ADD COLUMN {col} {ddl}")
     for col, ddl in (("outline", "INTEGER NOT NULL DEFAULT 0"), ("outline_start", "INTEGER"), ("structure", "TEXT")):
@@ -616,7 +619,9 @@ GARBLE_ODD_SHARE = 0.2         # this share of non-space characters outside Lati
 GARBLE_MIN_WORDS = 25          # words (3+ characters with letters and no digits, not ALL CAPS) needed for the word tests
 GARBLE_RUN_LENGTH = 15          # an unbroken run of letters this long is rarely a word
 GARBLE_RUN_SHARE = 0.2         # this share of a page's letters inside such runs: words glued together without spaces (clean pages sit near 0.00-0.01)
-GARBLE_MIN_LETTERS = 120       # letters needed for the vowel test
+GARBLE_NOVOWEL_MIN_WORDS = 30  # words of 3+ letters needed for the no-vowel test
+GARBLE_NOVOWEL_SHARE = 0.15    # this share of them with no vowel (a e i o u y, either case): junk pseudo-words
+GARBLE_MIN_LETTERS = 120      # letters needed for the vowel test
 GARBLE_VOWEL_SHARE = 0.26      # below this share of vowels among the letters
 
 GARBLE_WEIRD_SHARE = 0.4       # ... of which this share look unlike any word
@@ -638,22 +643,48 @@ _LETTER_RUN = re.compile(r"[^\W\d_]+")
 _CONSONANTS6 = re.compile(r"[^aeiouyAEIOUY\W\d_]{6,}")
 
 
+_LATIN_END = 0x250
+
+
 def _odd_char(c: str) -> bool:
-    if c.isspace() or c in _ODD_OK or c.isdigit():
-        return False
+    """A character only a broken encoding produces: private-use, control, unassigned, surrogate or replacement.
+    Other scripts (Greek, Cyrillic, CJK, accented Latin) and the box-drawing, checkbox and arrow glyphs that
+    handouts and tables use are ordinary."""
+    return c == "\ufffd" or unicodedata.category(c) in ("Co", "Cc", "Cs", "Cn") and not c.isspace()
+
+
+def _symbol_char(c: str) -> bool:
+    """A symbol or punctuation mark that is neither ASCII, typographic (U+2000-206F), nor in the arrows/maths/
+    box/geometric/dingbat blocks (U+2190-2BFF); runs of these are what a broken Latin-1 mapping looks like."""
     o = ord(c)
-    if o < 128:
-        return not c.isalpha()                       # control characters; ASCII letters are fine
-    if (0x2000 <= o <= 0x22FF or 0xA0 <= o <= 0x24F or 0xFB00 <= o <= 0xFB06):
-        return False                                 # typographic punctuation, letterlike, arrows, maths, accented Latin, fi/fl
-    return o not in (0x2022, 0x25CF, 0x25A0, 0x25C6, 0x2756, 0x2014)   # bullets and dashes that books use as marks
+    if o < 128 or 0x2000 <= o <= 0x206F or 0x2190 <= o <= 0x2BFF or c.isalnum():
+        return False
+    return unicodedata.category(c)[0] in "SPM"
+
+
+def _odd_count(chars: list[str]) -> int:
+    n = sum(1 for c in chars if _odd_char(c))
+    run = 0
+    for c in chars + [" "]:
+        if _symbol_char(c):
+            run += 1
+            continue
+        if run >= 3:
+            n += run
+        run = 0
+    return n
+
+
+def _is_latin(c: str) -> bool:
+    o = ord(c)
+    return o < _LATIN_END or 0x1E00 <= o <= 0x1EFF or 0xFB00 <= o <= 0xFB06
 
 
 def is_garbled(text: str) -> bool:
     """True when a page's text layer looks like junk, not language. Clean pages, tables and stat blocks (numbers,
     ALL-CAPS labels such as STR or HP, short words, punctuation) are far from all three tests; a page is junk when
-    (1) at least GARBLE_ODD_SHARE of its non-space characters are symbols, control or private-use characters or
-    letters outside Latin; or (2) of at least GARBLE_MIN_WORDS words, GARBLE_WEIRD_SHARE look unlike words (no
+    (1) at least GARBLE_ODD_SHARE of its non-space characters are control, private-use or replacement characters or
+    runs of unusual symbols (other scripts and table or handout glyphs do not count); or (2) of at least GARBLE_MIN_WORDS words, GARBLE_WEIRD_SHARE look unlike words (no
     vowel, six consonants in a row, a capital inside a lowercase run, or a symbol between letters) while fewer than
     GARBLE_COMMON_SHARE are everyday English words; or (3) GARBLE_RUN_SHARE of the letters sit in unbroken runs of GARBLE_RUN_LENGTH or more (at least 200 letters) (words glued together with no
     spaces); or (4) there are at least GARBLE_MIN_LETTERS letters outside
@@ -664,12 +695,18 @@ def is_garbled(text: str) -> bool:
     if len(t) < GARBLE_MIN_CHARS:
         return False
     chars = [c for c in t if not c.isspace()]
-    if sum(1 for c in chars if _odd_char(c)) / len(chars) >= GARBLE_ODD_SHARE:
+    if _odd_count(chars) / len(chars) >= GARBLE_ODD_SHARE:
         return True
     letters_all = sum(1 for c in chars if c.isalpha())
+    if letters_all and sum(1 for c in chars if c.isalpha() and _is_latin(c)) / letters_all < 0.8:
+        return False                     # a page written in one real script (Greek, Cyrillic, CJK ...): the English-shaped word tests don't apply
     glued = sum(len(r) for r in _LETTER_RUN.findall(t) if len(r) >= GARBLE_RUN_LENGTH)
     if letters_all >= 200 and glued / letters_all >= GARBLE_RUN_SHARE:
         return True                      # "Youbeganyouradventuringcareer...": a layer with no spaces is as useless as junk
+    allw = [w for w in (tok.strip(".,;:!?()\"'[]") for tok in t.split()) if len(w) >= 3 and w.isalpha()]
+    if (len(allw) >= GARBLE_NOVOWEL_MIN_WORDS
+            and sum(1 for w in allw if not any(unicodedata.normalize("NFD", c)[0] in "aeiouyAEIOUY" for c in w)) / len(allw) >= GARBLE_NOVOWEL_SHARE):
+        return True                      # capital consonant-only pseudo-words ("PMPFE EFKP"): clean books sit at 0.05 or less
     words: list[str] = []
     for tok in t.split():
         w = tok.strip(".,;:!?()\"'[]")
@@ -761,9 +798,25 @@ WRAPPER_SHARE = 0.8           # one entry covering this much of the book (beside
 MAX_CHAPTERS = 60
 PLAUSIBLE_COUNT = (3, 40)
 PLAUSIBLE_MEDIAN = 3          # pages
-_KEYWORD_TITLE = re.compile(r"^\W{0,3}(?i:(?:chapter|part|episode|act|session|book|adventure|scene)\s*"
-                            r"(?:\d{1,3}|[IVXLC]{1,6}|(?i:" + "|".join(_WORDS) + r"))\b)")
-_PART_TITLE = re.compile(r"^\W{0,3}(?i:(?:part|book|act)\s*(?:\d{1,3}|[IVXLC]{1,6}|(?i:" + "|".join(_WORDS) + r"))\b)")
+class _TitleRe:
+    """A heading regex whose match() also refuses a glued lowercase number word ("Bookone", "Sceneten"): the
+    same guard as _heading_at ("ChapterOne", "PartI" and "Chapter1" are fine)."""
+
+    def __init__(self, keywords: str):
+        self._re = re.compile(r"^\W{0,3}(?i:(?:" + keywords + r")(\s*)(?:\d{1,3}|[IVXLC]{1,6}|((?i:" + "|".join(_WORDS) + r")))\b)")
+
+    def match(self, text: str):
+        m = self._re.match(text)
+        if m is None:
+            return None
+        word = m.group(2)
+        if word and not m.group(1) and not word[0].isupper():
+            return None
+        return m
+
+
+_KEYWORD_TITLE = _TitleRe("chapter|part|episode|act|session|book|adventure|scene")
+_PART_TITLE = _TitleRe("part|book|act")
 _NUMBERED_TITLE = re.compile(r"^\d{1,2}[.:)]?\s+[A-Za-z]")
 _NUMERIC_TITLE = re.compile(r"^(?:(?i:p|pg|page|pp)\.?\s*)?[\dIVXLC]{1,5}$")
 
@@ -999,7 +1052,7 @@ def _sync_books(conn: sqlite3.Connection, root: Path) -> list[sqlite3.Row]:
         elif (row["size"], row["mtime_ns"]) != (st_size, st_mtime) or row["kind"] != kind:
             _drop_content(conn, row["id"])
             conn.execute("UPDATE books SET kind=?, size=?, mtime_ns=?, status=?, reason=?, pages=0, "
-                         "pages_done=0, blank_pages=0, ocr_pages=0, garbled_pages=0, chapter_count=0, has_outline=0, outline=0, outline_start=NULL, structure=NULL, options_done=0, "
+                         "pages_done=0, blank_pages=0, ocr_pages=0, garbled_pages=0, garbled_left=0, chapter_count=0, has_outline=0, outline=0, outline_start=NULL, structure=NULL, options_done=0, "
                          "level_min=NULL, level_max=NULL, level_src=NULL WHERE id=?",
                          (kind, st_size, st_mtime, "unreadable" if err else "pending", err, row["id"]))
     for row in conn.execute("SELECT id, rel_path FROM books").fetchall():
@@ -1275,10 +1328,10 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
             _mark_unreadable(conn, book_id, "The PDF has no pages.")
             return "unreadable"
         done, blank, ocr_done = book["pages_done"], book["blank_pages"], book["ocr_pages"]
-        garbled = book["garbled_pages"]
+        garbled, garbled_left = book["garbled_pages"], book["garbled_left"]   # garbled_left: counted across runs
         if book["pages"] != pages:   # a half-done book from a different run of the file: start over
             _drop_content(conn, book_id)
-            done = blank = ocr_done = garbled = 0
+            done = blank = ocr_done = garbled = garbled_left = 0
         conn.execute("UPDATE books SET status='indexing', pages=?, ocr_pages=?, updated_at=? WHERE id=?",
                      (pages, ocr_done, time.time(), book_id))
         conn.commit()
@@ -1291,7 +1344,6 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
                 ocr_wanted.append(ocr_available() and _blank_share(doc, pages, stop) >= OCR_BOOK_RATIO)
             return ocr_wanted[0]
         ocr_failed = 0
-        garbled_left = 0             # garbled pages this run could not read by OCR (they are stored blank)
         while done < pages:
             if stop and stop():
                 return "stopped"
@@ -1303,6 +1355,9 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
                     garbled += 1
                     fixed = ""
                     if ocr_available():
+                        if batch and stop and stop():     # OCR is slow: keep what's read, stop between pages
+                            garbled -= 1
+                            break
                         try:
                             fixed = _clean(_ocr_page(doc, i))
                         except Exception:
@@ -1328,8 +1383,8 @@ def index_book(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
                 batch.append((_rowid(book_id, i + 1), text))
             conn.executemany("INSERT OR REPLACE INTO pages_fts (rowid, text) VALUES (?, ?)", batch)
             done += len(batch)
-            conn.execute("UPDATE books SET pages_done=?, blank_pages=?, ocr_pages=?, garbled_pages=?, updated_at=? "
-                         "WHERE id=?", (done, blank, ocr_done, garbled, time.time(), book_id))
+            conn.execute("UPDATE books SET pages_done=?, blank_pages=?, ocr_pages=?, garbled_pages=?, garbled_left=?, "
+                         "updated_at=? WHERE id=?", (done, blank, ocr_done, garbled, garbled_left, time.time(), book_id))
             conn.commit()
             _progress.update(current_page=done)
             if done >= min(pages, EARLY_SCAN_PAGES) and blank >= done:
@@ -1378,47 +1433,48 @@ def _garbled_reason(left: int, ocr_failed: int) -> str:
 def _recheck_garbled(conn: sqlite3.Connection, root: Path, book: sqlite3.Row,
                      stop: Callable[[], bool] | None = None) -> None:
     """One-time check of an already indexed book's stored pages for junk text (the text is tested first, so a
-    clean book costs no PDF read). Junk pages are read again by OCR from the PDF when it is available, else
-    blanked and counted; a book mostly junk is reported like an unreadable one. Resumable: a page fixed or
-    blanked no longer tests as junk, and the book is stamped only when the pass is complete."""
+    clean book costs no PDF read). It never destroys text: a junk page is replaced only by OCR text that is itself
+    readable; otherwise the stored text stays and the page is counted in `garbled_left` (the book shows
+    "garbled pages, install OCR"; it is never marked unreadable from this check alone). Resumable: a fixed page no
+    longer tests as junk, the count is rebuilt from the stored pages, and the book is stamped only when the pass is
+    complete."""
     book_id = book["id"]
     bad = [p for p, t in _page_texts(conn, book_id, 1, book["pages"]) if is_garbled(t)]
     if not bad:
-        conn.execute("UPDATE books SET garble_ver=? WHERE id=?", (GARBLE_VERSION, book_id))
+        conn.execute("UPDATE books SET garble_ver=?, garbled_left=0 WHERE id=?", (GARBLE_VERSION, book_id))
         conn.commit()
         return
+    conn.execute("UPDATE books SET garbled_left=? WHERE id=?", (len(bad), book_id))
+    conn.commit()
     doc = None
-    fixed = failed = left = 0
+    fixed = 0
+    complete = True
     try:
         if ocr_available():
             try:
                 doc = _open_pdf(_long(root / book["rel_path"]))
             except Unreadable:
                 doc = None
-        for n, page in enumerate(bad):
+        for page in bad if doc is not None else []:
             if stop and stop():
+                complete = False
                 break
-            text = ""
-            if doc is not None:
-                try:
-                    text = _clean(_ocr_page(doc, page - 1))
-                except Exception:
-                    failed += 1
+            try:
+                text = _clean(_ocr_page(doc, page - 1))
+            except Exception:
+                continue
             if text and not is_garbled(text):
+                conn.execute("DELETE FROM pages_fts WHERE rowid=?", (_rowid(book_id, page),))
+                conn.execute("INSERT INTO pages_fts (rowid, text) VALUES (?, ?)", (_rowid(book_id, page), text))
                 fixed += 1
-            else:
-                text, left = "", left + 1
-            conn.execute("DELETE FROM pages_fts WHERE rowid=?", (_rowid(book_id, page),))
-            conn.execute("INSERT INTO pages_fts (rowid, text) VALUES (?, ?)", (_rowid(book_id, page), text))
-            conn.execute("UPDATE books SET ocr_pages=ocr_pages+?, garbled_pages=garbled_pages+1, "
-                         "blank_pages=blank_pages+? WHERE id=?", (1 if text else 0, 0 if text else 1, book_id))
-            conn.commit()
-        else:
-            if left and left >= GARBLE_PAGES_SHARE * book["pages"]:
-                _mark_unreadable(conn, book_id, _garbled_reason(left, failed), book["pages"])
-            else:
-                conn.execute("UPDATE books SET garble_ver=? WHERE id=?", (GARBLE_VERSION, book_id))
+                conn.execute("UPDATE books SET ocr_pages=ocr_pages+1, garbled_pages=garbled_pages+1, garbled_left=? "
+                             "WHERE id=?", (len(bad) - fixed, book_id))
                 conn.commit()
+        if complete:
+            conn.execute("UPDATE books SET garble_ver=?, garbled_pages=garbled_pages+?, garbled_left=? WHERE id=?",
+                         (GARBLE_VERSION, len(bad) - fixed, len(bad) - fixed, book_id))
+            conn.commit()
+            if fixed:
                 _rebuild_from_pages(conn, root, conn.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone(),
                                     False)           # chapters and levels again from the repaired pages
     finally:
@@ -1491,7 +1547,7 @@ def index_library(root: Path | str | None = None, *, reindex: bool = False, only
                                      "WHERE id=?", (fixed[b["rel_path"]], b["id"]))
                         continue
                     conn.execute("UPDATE books SET status='pending', reason=NULL, pages=0, pages_done=0, "
-                                 "blank_pages=0, ocr_pages=0, garbled_pages=0, chapter_count=0, has_outline=0, outline=0, outline_start=NULL, structure=NULL, options_done=0, "
+                                 "blank_pages=0, ocr_pages=0, garbled_pages=0, garbled_left=0, chapter_count=0, has_outline=0, outline=0, outline_start=NULL, structure=NULL, options_done=0, "
                                  "level_min=NULL, level_max=NULL, level_src=NULL WHERE id=?", (b["id"],))
             conn.commit()
             books = conn.execute("SELECT * FROM books ORDER BY rel_path").fetchall()
@@ -1641,7 +1697,7 @@ def status() -> dict:
                 books.append({
                     "path": r["rel_path"], "title": r["title"], "kind": r["kind"], "status": r["status"],
                     "reason": r["reason"], "pages": r["pages"], "pages_done": r["pages_done"],
-                    "ocr_pages": r["ocr_pages"], "garbled_pages": r["garbled_pages"], "ocr": r["ocr_pages"] > 0 and r["status"] == "indexed",
+                    "ocr_pages": r["ocr_pages"], "garbled_pages": r["garbled_pages"], "garbled_left": r["garbled_left"], "ocr": r["ocr_pages"] > 0 and r["status"] == "indexed",
                     "options": conn.execute("SELECT COUNT(*) FROM options WHERE book_id=?", (r["id"],)).fetchone()[0],
                     "chapters": _playable_count(conn, r), "has_outline": bool(r["has_outline"]),
                     "checked_outline": bool(r["outline"]),

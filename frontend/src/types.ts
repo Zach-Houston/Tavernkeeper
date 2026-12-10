@@ -556,6 +556,8 @@ export interface LibraryBook {
   ocr_pages: number;
   /** pages whose text layer was junk (a broken font encoding): read by OCR, else left blank */
   garbled_pages?: number;
+  /** of those, pages still junk (blank, or kept as stored when OCR is missing) */
+  garbled_left?: number;
   ocr: boolean;
   chapters: number;
   /** options found in a guidebook (races, subclasses, spells, feats) */

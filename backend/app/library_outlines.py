@@ -141,8 +141,8 @@ def _unapply(conn: sqlite3.Connection, book_id: int) -> None:
     row = conn.execute("SELECT data FROM own_parse WHERE book_id=?", (book_id,)).fetchone()
     conn.execute("DELETE FROM chapters WHERE book_id=?", (book_id,))
     if row is None:
-        conn.execute("UPDATE books SET outline=0, outline_start=NULL, structure=NULL, chapters_ver=0, level_src=NULL "
-                     "WHERE id=?", (book_id,))
+        conn.execute("UPDATE books SET outline=0, outline_start=NULL, structure=NULL, chapters_ver=0, level_min=NULL, "
+                     "level_max=NULL, level_src=NULL WHERE id=?", (book_id,))
         return
     d = json.loads(row["data"])
     for c in d["chapters"]:
@@ -165,6 +165,11 @@ def _apply(conn: sqlite3.Connection, book: sqlite3.Row, entry: dict) -> None:
                                                 "level_src", "playable")} for r in rows],
                 "book": {k: book[k] for k in ("level_min", "level_max", "level_src", "chapter_count")}}
         conn.execute("INSERT OR REPLACE INTO own_parse (book_id, data) VALUES (?,?)", (book_id, json.dumps(keep)))
+        own = keep["book"]
+    else:                                         # already applied: the book's range falls back to the app's own
+        row = conn.execute("SELECT data FROM own_parse WHERE book_id=?", (book_id,)).fetchone()
+        own = json.loads(row["data"])["book"] if row is not None else {"level_min": None, "level_max": None,
+                                                                      "level_src": None}
     conn.execute("DELETE FROM chapters WHERE book_id=?", (book_id,))
     for c in entry["chapters"]:
         has = c["level_min"] is not None
@@ -172,12 +177,12 @@ def _apply(conn: sqlite3.Connection, book: sqlite3.Row, entry: dict) -> None:
                      "playable) VALUES (?,?,?,?,?,?,?,?,?)",
                      (book_id, c["idx"], c["title"], c["start_page"], c["end_page"], c["level_min"], c["level_max"],
                       OUTLINE_SRC if has else None, 1 if c["playable"] else 0))
-    has_range = 1 if entry["level_min"] is not None else 0
-    conn.execute("UPDATE books SET outline=1, outline_start=?, structure=?, chapter_count=?, "
-                 "level_min=CASE WHEN ? THEN ? ELSE level_min END, level_max=CASE WHEN ? THEN ? ELSE level_max END, "
-                 "level_src=CASE WHEN ? THEN ? ELSE level_src END WHERE id=?",
-                 (entry["start_chapter"], entry["structure"], len(entry["chapters"]), has_range, entry["level_min"],
-                  has_range, entry["level_max"], has_range, OUTLINE_SRC, book_id))
+    has_range = entry["level_min"] is not None
+    lo, hi, src = ((entry["level_min"], entry["level_max"], OUTLINE_SRC) if has_range
+                   else (own["level_min"], own["level_max"], own["level_src"]))
+    conn.execute("UPDATE books SET outline=1, outline_start=?, structure=?, chapter_count=?, level_min=?, level_max=?, "
+                 "level_src=? WHERE id=?",
+                 (entry["start_chapter"], entry["structure"], len(entry["chapters"]), lo, hi, src, book_id))
 
 
 def _matches(book: sqlite3.Row, entries: dict[str, dict]) -> dict | None:
