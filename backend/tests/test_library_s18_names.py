@@ -42,6 +42,14 @@ def test_library_bridge_names_takes_the_old_chapter_text_only_to_rank_not_to_add
     assert out.index("Orlo") < out.index("Marta") and "Hendrik" not in out
 
 
+def test_library_new_adventure_names_need_a_mid_sentence_capital():
+    opening = "Quillan waits. Brenna watches the gate. The guards fear Brenna and meet Quillan near Crownwatch Keep."
+    out = chain.bridge_names({"kind": "adventure", "title": "T"}, True, "", opening)
+    assert "Brenna" in out and "Crownwatch" in out
+    only_opener = chain.bridge_names({"kind": "adventure"}, True, "", "Zephra nods. Zephra leaves. Zephra waits.")
+    assert "Zephra" not in only_opener
+
+
 def test_library_bridge_names_for_a_road_has_only_the_old_story_and_is_empty_with_nothing_to_name():
     out = chain.bridge_names({"kind": "road"}, True, "people: Marta", "Brenna waits at Crownwatch.")
     assert "Marta" in out and "Brenna" not in out and "new adventure" not in out

@@ -102,7 +102,9 @@ def start(client, chapter=1, **kw) -> dict:
 
 
 def play(client, cid, text="I look around"):
-    return events(client.post(f"/api/campaigns/{cid}/turn", json={"text": text}))
+    out = events(client.post(f"/api/campaigns/{cid}/turn", json={"text": text}))
+    client.get(f"/api/campaigns/{cid}/settled")      # the turn's background notebook update is done
+    return out
 
 
 def last_user(request: list[dict]) -> str:

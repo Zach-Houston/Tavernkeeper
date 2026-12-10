@@ -611,7 +611,7 @@ def bridge_names(bridge: dict, allowed: bool, recap: str, opening: str, old_chap
     if old:
         lines.append("- from the story that just ended, at least one of these, spelled exactly so: " + ", ".join(old) + ".")
     if bridge.get("kind") in ("adventure", "return"):
-        new = cl.passage_names(opening, BRIDGE_NEW_NAMES) if opening else []
+        new = cl.passage_names(opening, BRIDGE_NEW_NAMES, mid_only=True) if opening else []
         title = bridge.get("title") if allowed else ""
         if new:
             lines.append("- in the new adventure, at least one of these, spelled exactly so: " + ", ".join(new)
