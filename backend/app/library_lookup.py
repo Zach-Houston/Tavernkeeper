@@ -414,3 +414,22 @@ def chapter_start(book: str | int, chapter: int | str, *, max_passages: int = 3,
                         "page": r["rowid"] - b["id"] * library.PAGE_ROWID_SPAN, "scope": "chapter",
                         "score": 0.0, "text": excerpt})
     return out
+
+
+CHAPTER_TEXT_PAGES = 60
+
+
+def chapter_text(book: str | int, chapter: int | str, *, settings: dict | None = None) -> str:
+    """All the text of one chapter (its first CHAPTER_TEXT_PAGES pages), for the app to compare names against: it is
+    read at request time, never shown, quoted or stored. '' when lookup is off or the chapter is not in the index."""
+    if not library_allowed(settings) or not library.index_path().exists():
+        return ""
+    with _connect() as conn:
+        b = _book(conn, book)
+        cur = _chapter(_chapters(conn, b["id"]), chapter) if b is not None else None
+        if b is None or cur is None:
+            return ""
+        rows = conn.execute("SELECT text FROM pages_fts WHERE rowid >= ? AND rowid <= ? ORDER BY rowid LIMIT ?",
+                            (library._rowid(b["id"], cur["start_page"]), library._rowid(b["id"], cur["end_page"]),
+                             CHAPTER_TEXT_PAGES)).fetchall()
+    return "\n".join(r["text"] or "" for r in rows)

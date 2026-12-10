@@ -266,6 +266,9 @@ async def play_whats_next(sc: LibScenario, env: Env, o: LibOutcome) -> None:
         o.facts["new_range"] = _range(card["book"], card["chapter"])
         o.facts["new_names"] = ls._top(ls.chapter_names(_book_id(card["book"]), _chapter(card["book"], card["chapter"])))             + ls.title_names(card["title"], card["chapter_title"])
     mark, base = len(env.captured), _last_id(cid)
+    recap = adventure_chain.old_story_recap(db.get_campaign(cid), db.list_messages(cid))
+    o.facts["recap_names"] = len(campaign_library.passage_names(recap, 20))
+    o.contexts["recap_names"] = " ".join(campaign_library.passage_names(recap, 20))
     await _drain(engine.run_dm(cid), o)
     o.contexts["bridge"] = env.context_after(mark, ls.BRIDGE_MARK)
     _collect(cid, base, o)
@@ -421,6 +424,25 @@ def diagnose(o: LibOutcome, kind: str) -> None:
         f["d_bridge_new_names"] = len(ls.names_in(ctx, new_names))
         f["d_reply_old_names"] = len(ls.names_in(reply, names))
         f["d_reply_new_names"] = len(ls.names_in(reply, new_names))
+        line_old, line_new = _closing_lists(ctx)
+        f["d_line_old"] = len(line_old)
+        f["d_line_old_in_checker"] = len(ls.names_in(" ".join(line_old), names))
+        f["d_line_old_in_record"] = len(ls.names_in(" ".join(line_old), (o.contexts.get("recap_names") or "").split()))
+        f["d_reply_on_line_old"] = len(ls.names_in(reply, line_old))
+        f["d_line_new"] = len(line_new)
+        f["d_reply_on_line_new"] = len(ls.names_in(reply, line_new))
+        # diagnostic only (the pass rule stays the checker's): the reply names something from the campaign's own record
+        f["d_reply_record_names"] = len(ls.names_in(reply, (o.contexts.get("recap_names") or "").split()))
+
+
+def _closing_lists(ctx: str) -> tuple[list[str], list[str]]:
+    """The names on the bridge's closing line: (old story's, new adventure's), read from the DM's context."""
+    out: list[list[str]] = [[], []]
+    for ln in ctx.splitlines():
+        m = re.match(r"- (from the story that just ended|in the new adventure), at least one of these, spelled exactly so: ([^.\n(]*)", ln)
+        if m:
+            out[0 if m.group(1).startswith("from") else 1] = [n.strip() for n in m.group(2).split(",") if n.strip()]
+    return out[0], out[1]
 
 
 def facts_of(o: LibOutcome) -> dict:

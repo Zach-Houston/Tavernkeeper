@@ -79,6 +79,7 @@ def dm(monkeypatch):
 def play(client, cid, text):
     resp = client.post(f"/api/campaigns/{cid}/turn", json={"text": text})
     assert resp.status_code == 200, resp.text
+    client.get(f"/api/campaigns/{cid}/settled")      # the turn's background notebook update is done
     return resp
 
 

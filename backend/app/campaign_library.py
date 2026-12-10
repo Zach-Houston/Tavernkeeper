@@ -257,14 +257,17 @@ if the and but for not you your she her him his its our yet nor than whom whose 
 """.split())
 
 
-def passage_names(text: str, limit: int = 8) -> list[str]:
+def passage_names(text: str, limit: int = 8, mid_only: bool = False) -> list[str]:
     """The proper names a passage uses, most frequent first: capitalised words of four letters or more (a sentence's
     first word only when it is not an ordinary one), never appear in lower case in the text, and are not a
     stat-block or heading word.
+    `mid_only` keeps only words seen capitalised inside a sentence (a word that only ever opens a sentence may be an
+    ordinary word).
     Generic: read from whatever text the DM was given this turn, nothing is stored."""
     text = re.sub(r"\[[^\]]*\]", " ", text or "")
     lower: set[str] = set()
     caps: dict[str, int] = {}
+    mid: set[str] = set()
     for m in _NAME_TOKEN.finditer(text):
         w = re.sub(r"['’]s$", "", m.group().strip("'’-"))
         if w.islower():
@@ -272,9 +275,11 @@ def passage_names(text: str, limit: int = 8) -> list[str]:
         elif len(w) >= 4 and w[0].isupper() and w[1:].islower():
             before = text[:m.start()].rstrip()
             opener = not before or before[-1] in ".!?:;\"“”•*|#"
+            if not opener:
+                mid.add(w)
             if not opener or w.lower() not in _OPENERS:       # a sentence opener counts unless it is an ordinary word
                 caps[w] = caps.get(w, 0) + 1
-    names = [w for w in caps if w not in lower and w.lower() not in _NAME_SKIP and w.lower().rstrip("s") not in _NAME_SKIP]
+    names = [w for w in caps if (not mid_only or w in mid) and w not in lower and w.lower() not in _NAME_SKIP and w.lower().rstrip("s") not in _NAME_SKIP]
     return sorted(names, key=lambda w: (-caps[w], w))[:limit]
 
 
