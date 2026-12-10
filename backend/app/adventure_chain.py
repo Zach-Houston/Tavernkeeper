@@ -580,11 +580,33 @@ BRIDGE_OLD_NAMES = 4
 BRIDGE_NEW_NAMES = 4
 
 
-def bridge_names(bridge: dict, allowed: bool, recap: str, opening: str) -> str:
+def old_story_names(recap: str, old_chapter: str = "") -> list[str]:
+    """The old story's names for the bridge's closing line: the names the story used (the recap) that the old
+    adventure's current chapter also has first, then the recap's other names. Never ordinary words. `old_chapter` is
+    that chapter's text from the index (request time only, '' while lookup is off)."""
+    used = cl.passage_names(re.sub(r"^the last place was\s*", "", recap or "", flags=re.I), 16)
+    if old_chapter:
+        known = set(cl.passage_names(old_chapter, 200))
+        used = [n for n in used if n in known] + [n for n in used if n not in known]
+    return used[:BRIDGE_OLD_NAMES]
+
+
+def _old_chapter_text(rec: dict, allowed: bool, settings: dict | None) -> str:
+    fin = (rec.get("finished_adventures") or [])[-1:]
+    if not (allowed and fin and fin[0].get("book") and fin[0].get("chapter")):
+        return ""
+    try:
+        return lk.chapter_text(fin[0]["book"], fin[0]["chapter"], settings=settings)
+    except Exception:       # a busy index: the recap's own names stand
+        log.warning("old chapter unavailable for the bridge", exc_info=True)
+        return ""
+
+
+def bridge_names(bridge: dict, allowed: bool, recap: str, opening: str, old_chapter: str = "") -> str:
     """The closing line of the bridge block: the names the bridge reply must use, read from this turn's own text
     (the old story's recap, the new adventure's opening passages, its title while the library is allowed): nothing
     stored. It sits after the passages so it is the last thing the DM reads."""
-    old = cl.passage_names(re.sub(r"^the last place was\s*", "", recap or "", flags=re.I), BRIDGE_OLD_NAMES)
+    old = old_story_names(recap, old_chapter)
     lines = ["Your bridge must name:"]
     if old:
         lines.append("- from the story that just ended, at least one of these, spelled exactly so: " + ", ".join(old) + ".")
@@ -609,17 +631,20 @@ def extend_block(block: dict | None, campaign: dict, history: list[dict], settin
         return block
     allowed = bool(lk.library_allowed(settings))
     parts: list[str] = []
+    closing = ""
     bridge = rec.get("bridge")
     if bridge:
-        parts.append(_bridge_text(rec, bridge, allowed, hero_level(campaign), old_story_recap(campaign, history)))
+        recap = old_story_recap(campaign, history)
+        parts.append(_bridge_text(rec, bridge, allowed, hero_level(campaign), recap))
         opening: list[str] = []
         if allowed and bridge.get("book"):
             for p in lk.chapter_start(bridge["book"], bridge["chapter"], max_passages=BRIDGE_PASSAGES, max_words=140,
                                       max_tokens=600, settings=settings):
                 parts.append(f"[page {p['page']}] {p['text']}")
                 opening.append(p["text"])
-        # last in the block, after the passages: the freshest text the DM reads is the one it follows
-        parts.append(bridge_names(bridge, allowed, old_story_recap(campaign, history), "\n".join(opening)))
+        # kept apart: engine.library_turn_text puts it after the lore and guidebook text, so it is the last thing
+        # the DM reads on a bridge turn
+        closing = bridge_names(bridge, allowed, recap, "\n".join(opening), _old_chapter_text(rec, allowed, settings))
     elif allowed and rec.get("finished_adventures") and not cl.following(rec):
         parts.append("## Finished adventures\nThe hero has finished these published adventures: "
                      + "; ".join(f["title"] for f in rec["finished_adventures"][:12] if f.get("title"))
@@ -628,9 +653,10 @@ def extend_block(block: dict | None, campaign: dict, history: list[dict], settin
         return block
     parts = [p for p in parts if p]
     text = parts[0] + ("\n" + "\n".join(parts[1:]) if bridge and len(parts) > 1 else "")
+    extra = {"closing": closing} if closing else {}
     if block is None:
-        return {"text": text, "used": [], "state": "none"}
-    return {**block, "text": block["text"] + "\n\n" + text}
+        return {"text": text, "used": [], "state": "none", **extra}
+    return {**block, "text": block["text"] + "\n\n" + text, **extra}
 
 
 # --- status for the Campaign tab -----------------------------------------------------------------------------

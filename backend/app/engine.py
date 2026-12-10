@@ -550,8 +550,10 @@ def _library_parts(campaign: dict, history: list[dict], settings: dict | None) -
 
 def library_turn_text(campaign: dict, history: list[dict], block: dict | None, settings: dict | None = None) -> str:
     """The library parts of this turn's newest message: the adventure block, then a passage for any guidebook
-    option of the hero's the player's message names. Never stored, never in the stable prompt."""
-    return "\n\n".join(t for t in (block["text"] if block else "", guidebook.turn_text(campaign, history, settings)) if t)
+    option of the hero's the player's message names, then (on a bridge turn) the bridge's closing names line, so
+    it is the last thing the DM reads. Never stored, never in the stable prompt."""
+    return "\n\n".join(t for t in (block["text"] if block else "", guidebook.turn_text(campaign, history, settings),
+                                    (block or {}).get("closing", "")) if t)
 
 
 def prepare_request(campaign: dict, history: list[dict], num_ctx: int,
