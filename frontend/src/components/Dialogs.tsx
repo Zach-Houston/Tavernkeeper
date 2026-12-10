@@ -49,6 +49,7 @@ export function NewCampaignDialog({
   const advanced = useRef(false);
   const [building, setBuilding] = useState(false);          // the character wizard is open
   const [hero, setHero] = useState<Character | null>(null); // the built hero (kept so a failed create can be retried)
+  const [leveled, setLeveled] = useState<Character | null>(null); // that hero levelled up to the starting level (used only while it still matches)
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ label: string; step: number }[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -81,8 +82,16 @@ export function NewCampaignDialog({
   const defaultLevel = fromLibrary ? Math.min(20, Math.max(1, realChapters.find((c) => c.chapter === startChapter)?.level_min ?? chosen?.level_min ?? 1)) : 1;
   const level = startLevel ?? defaultLevel;
   useEffect(() => setStartLevel(null), [selected, book, chapter]);   // a new pick brings its own default
+  useEffect(() => { setHero(null); setLeveled(null); }, [book, chapter]);   // the built hero belonged to the old pick's premise
 
-  const choose = (id: string) => { setSelected(id); setHero(null); };
+  const choose = (id: string) => { setSelected(id); setHero(null); setLeveled(null); };
+  /** Create the campaign with the hero as the form stands now: level it first when it is below the starting level. */
+  const go = () => {
+    if (!hero) { setBuilding(true); return; }
+    if (leveled && leveled.level === level) void create(leveled);
+    else if (hero.level < level) setDraft(hero);
+    else void create(hero);
+  };
   const template = templates.find((t) => t.id === selected);
   /** What the hero is starting, for the backstory suggestion. */
   const premiseFor = () =>
@@ -118,7 +127,7 @@ export function NewCampaignDialog({
     }
   };
 
-  if (draft) {
+  if (draft && draft.level < level) {
     // walk the unsaved hero up to the starting level with the real level-up dialog, one level at a time
     const next = draft.level + 1;
     return (
@@ -133,14 +142,14 @@ export function NewCampaignDialog({
           const out = await api.draftLevelUp(draft, choices);
           if (out.ok) {
             advanced.current = true;
-            if (out.character.level >= level) { setDraft(null); setHero(out.character); void create(out.character); }
+            if (out.character.level >= level) { setDraft(null); setLeveled(out.character); void create(out.character); }
             else setDraft(out.character);
           }
           return { ok: out.ok, text: out.text, message: null, character: out.character };
         }}
         onClose={() => {
           if (advanced.current) { advanced.current = false; return; }
-          setDraft(null);       // cancelled: back to the New campaign dialog
+          setDraft(null);       // cancelled: back to the New campaign dialog, the built hero kept
         }}
       />
     );
@@ -155,8 +164,9 @@ export function NewCampaignDialog({
         onClose={() => setBuilding(false)}
         onDone={async (c) => {
           setBuilding(false);
-          if (level > 1) { setHero(null); setDraft(c); return; }   // level it up first (the dialog creates the campaign at the end)
           setHero(c);
+          setLeveled(null);
+          if (c.level < level) { setDraft(c); return; }   // level it up first (the dialog creates the campaign at the end)
           void create(c);
         }}
       />
@@ -310,7 +320,7 @@ export function NewCampaignDialog({
           className="primary"
           disabled={!selected || busy || (fromLibrary ? !chosen || lookupOff : generating && premise.trim().length < 3)}
           title={fromLibrary && lookupOff ? lib?.reason : undefined}
-          onClick={() => (hero ? create(hero) : setBuilding(true))}
+          onClick={go}
         >
           {busy ? (generating ? "Generating…" : "Creating…") : hero ? "Try again" : "Next: build your character"}
         </button>

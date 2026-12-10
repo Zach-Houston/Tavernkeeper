@@ -195,7 +195,7 @@ export function LibrarySection() {
                       {b.ocr && b.ocr_pages * 2 >= b.pages && <>indexed (OCR) &middot; </>}
                       {b.path.split("/")[0]}/ &middot; {b.pages} pages
                       {b.ocr_pages > 0 && b.ocr_pages * 2 < b.pages ? ` (${b.ocr_pages} read by OCR)` : ""}
-                      {(b.garbled_pages ?? 0) > 0 && <> &middot; {b.garbled_pages} garbled {b.garbled_pages === 1 ? "page" : "pages"}{b.ocr_pages > 0 ? " (read by OCR where it could)" : " (left blank: install OCR to read them)"}</>}
+                      {(b.garbled_pages ?? 0) > 0 && <> &middot; {b.garbled_pages} garbled {b.garbled_pages === 1 ? "page" : "pages"}{(b.garbled_left ?? 0) > 0 ? ` (${b.garbled_left} still unreadable: install OCR to read them)` : b.ocr_pages > 0 ? " (read by OCR)" : ""}</>}
                       {b.chapters > 0 && <> &middot; {b.chapters} {b.chapters === 1 ? "chapter" : "chapters"}</>}
                       {b.kind === "adventure" && <> &middot; {b.checked_outline ? "checked outline" : "app's parse"}</>}
                       {(b.options ?? 0) > 0 && <> &middot; {b.options} {b.options === 1 ? "option" : "options"} for the wizard and level-up</>}

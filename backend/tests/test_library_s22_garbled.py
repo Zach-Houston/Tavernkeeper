@@ -32,7 +32,7 @@ GARBLED = [
     junk(2, "abcdefghijklmnopqrstuvwxyz", 60),
     junk(3, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", 50),
     junk(4, "�\x03\x07ab~", 30),
-    junk(5, "АБЖЩ▒□¬¶†", 30),
+    junk(5, "АБЖЩ¬¶", 30),
 ]
 
 
@@ -125,7 +125,7 @@ def test_library_garbled_an_already_indexed_book_is_rechecked_once_from_its_stor
     library.index_library(root)
     b, txt = stored(rel)
     assert b["garble_ver"] == library.GARBLE_VERSION and b["garbled_pages"] == 1 and b["status"] == "indexed"
-    assert txt[3] == ""
+    assert txt[3] == GARBLED[0] and b["garbled_left"] == 1      # kept as stored (no OCR): counted, never blanked
     library.index_library(root)              # once only
     assert info_of(rel)["garbled_pages"] == 1
 

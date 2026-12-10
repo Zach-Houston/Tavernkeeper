@@ -65,19 +65,50 @@ def parse_hero(data: dict | None) -> Character | None:
         raise ValueError("The character needs a name.")
     if len(hero.backstory) > MAX_BACKSTORY:
         raise ValueError(f"The backstory is too long (at most {MAX_BACKSTORY} characters).")
+    _check_hero_sheet(hero)
     return hero
 
 
+MAX_NAME = 80
+
+
+def _check_hero_sheet(hero: Character) -> None:
+    """What the wizard's output always satisfies: a sane name, ability scores 1-30 for all six abilities, positive
+    HP, and a race and class the app knows (or a guidebook race the sheet records, which the DM adjudicates)."""
+    from . import builder
+    if len(hero.name) > MAX_NAME:
+        raise ValueError(f"The character's name is too long (at most {MAX_NAME} characters).")
+    abil = hero.abilities
+    if (set(abil) != {"strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"}
+            or not all(isinstance(v, int) and 1 <= v <= 30 for v in abil.values())):
+        raise ValueError("The character's ability scores must be whole numbers from 1 to 30.")
+    if hero.max_hp < 1 or hero.hp < 1 or hero.hp > hero.max_hp:
+        raise ValueError("The character needs hit points above zero (and no more than the maximum).")
+    known_races = {r["name"].lower() for r in builder.races().values()} | set(builder.races())
+    lib_race = any(o.kind == "race" and o.name.lower() == hero.race.lower() for o in hero.library_options)
+    race = hero.race.strip().lower()     # "Elf", "Dwarf" and "Halfling" are the base names of the SRD subraces
+    if not any(race == k or k.endswith(" " + race) for k in known_races) and not lib_race:
+        raise ValueError(f"The race '{hero.race}' isn't one the app knows (an SRD race or a guidebook race).")
+    known_classes = {c["name"].lower() for c in builder.classes().values()} | set(builder.classes())
+    if hero.char_class.lower() not in known_classes:
+        raise ValueError(f"The class '{hero.char_class}' isn't one the app knows.")
+
+
+_TITLES = frozenset("sir lady lord dame the old master mistress captain king queen prince princess dr mr mrs ms miss "
+                    "father mother brother sister saint st madam madame lieutenant sergeant commander".split())
+
+
 def _swap_name(text: str, old: str, new: str) -> str:
-    """Replace the old hero's full name, then their first name, with the new hero's name (whole words only)."""
+    """Replace the old hero's full name, or else their first name, with the new hero's name, whole words only and in
+    one pass (the new name is never searched again). A first word that is a title ("Sir", "Lady") is left alone."""
     if not text or not old.strip() or old == new:
         return text
     short = new.split()[0] if len(new.split()) <= 2 else new
-    text = re.sub(rf"(?<!\w){re.escape(old)}(?!\w)", lambda m: new, text)
     first = old.split()[0]
-    if first != old and len(first) > 2:
-        text = re.sub(rf"(?<!\w){re.escape(first)}(?!\w)", lambda m: short, text)
-    return text
+    parts = [re.escape(old)]
+    if first != old and len(first) > 2 and first.lower().rstrip(".") not in _TITLES:
+        parts.append(re.escape(first))
+    return re.sub(rf"(?<!\w)(?:{'|'.join(parts)})(?!\w)", lambda m: new if m.group(0) == old else short, text)
 
 
 _HERO_TEXT_FIELDS = ("description", "setting", "dm_notes", "opening", "notebook", "codex")
