@@ -164,7 +164,7 @@ export function NewCampaignDialog({
               >
                 <strong>{a.title}</strong>
                 <span>
-                  {a.chapters.filter((c) => !c.matter).length} chapters · {a.pages} pages
+                  {a.chapters.filter((c) => !c.matter).length} {a.chapters.filter((c) => !c.matter).length === 1 ? "chapter" : "chapters"} · {a.pages} pages
                   {a.level_min != null && ` · ${a.level_max != null && a.level_max !== a.level_min ? `levels ${a.level_min}-${a.level_max}` : `level ${a.level_min}`}`}
                 </span>
               </button>
@@ -176,9 +176,9 @@ export function NewCampaignDialog({
               Start at chapter
               <select value={startChapter ?? ""} disabled={busy} onChange={(e) => setChapter(parseInt(e.target.value, 10))}>
                 {realChapters.map((c, i) => (
-                  <option key={c.chapter} value={c.chapter}>
+                  <option key={c.chapter} value={c.chapter} title={c.level_src === "estimated" ? "estimated from the adventure's range" : undefined}>
                     {i + 1}. {c.title}
-                    {c.level_min != null ? ` (${c.level_max != null && c.level_max !== c.level_min ? `levels ${c.level_min}-${c.level_max}` : `level ${c.level_min}`})` : ""}
+                    {c.level_min != null ? ` (${c.level_max != null && c.level_max !== c.level_min ? `levels ${c.level_min}-${c.level_max}` : `level ${c.level_min}`}${c.level_src === "estimated" ? " (est.)" : ""})` : ""}
                   </option>
                 ))}
               </select>

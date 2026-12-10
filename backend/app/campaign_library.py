@@ -531,6 +531,7 @@ def adventures() -> dict:
         outline = {c["chapter"]: c for c in lk.chapter_outline(b["path"])}
         out.append({**b, "chapters": [
             {**c, "level_min": _chapter_levels(info, c["chapter"])[0], "level_max": _chapter_levels(info, c["chapter"])[1],
+             "level_src": _chapter_source(info, c["chapter"]),
              "start_page": outline.get(c["chapter"], {}).get("start_page"),
              "end_page": outline.get(c["chapter"], {}).get("end_page"),
              "matter": outline.get(c["chapter"], {}).get("matter")} for c in info.get("chapters", [])],

@@ -277,8 +277,11 @@ def _lore_block(ranked: list[tuple[str, bool]], settings: dict | None, covered: 
     # last in the block (so last in the turn's message): the freshest text the DM reads is the one it follows
     where = ", ".join(used_names)
     tail = ("\nOther names these passages use: " + ", ".join(names) + ".") if names else ""
-    tail += (f"\nIn this reply, name {where} and use at least {'two' if len(names) > 1 else 'one'} of the names given "
-             "above, in your own words; invent no other names for what the passages name.")
+    if names:
+        tail += (f"\nIn this reply, name {where} and use at least {'two' if len(names) > 1 else 'one'} of the names "
+                 "given above, in your own words; invent no other names for what the passages name.")
+    else:
+        tail += f"\nIn this reply, name {where} in your own words; invent no other names for what the passages name."
     return {"text": INSTRUCTION + "\n" + "\n".join(parts) + tail, "used": used}
 
 
