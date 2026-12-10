@@ -59,6 +59,10 @@ interface Props {
   onClose: () => void;
   /** A DM turn or another sheet write is running: Confirm waits so it can't build on a sheet about to change. */
   locked?: boolean;
+  /** A hero that is not saved yet (the New campaign dialog's starting level): the plan comes from here instead of the campaign. */
+  loadInfo?: () => Promise<LevelUpInfo>;
+  /** Shown under the title, e.g. "Starting level 5: level 3 of 5". */
+  note?: string;
 }
 
 /** The specs a fetched plan puts in front of the player for this mode. */
@@ -107,7 +111,7 @@ function prunePicks(p: Picks, specs: Record<string, LevelUpSpec>): Picks {
   };
 }
 
-export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, locked = false }: Props) {
+export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, locked = false, loadInfo, note }: Props) {
   const [info, setInfo] = useState<LevelUpInfo | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [step, setStep] = useState(0);
@@ -119,9 +123,9 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
   const resolving = mode === "resolve";
 
   /** Fetch the plan again; the picks that are still legal against it stay, the rest go. */
+  const fetchInfo = () => (loadInfo ? loadInfo() : api.levelUpInfo(campaignId));
   const reload = () =>
-    api
-      .levelUpInfo(campaignId)
+    fetchInfo()
       .then((i) => {
         setInfo(i);
         setLoadError(null);
@@ -133,8 +137,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
   const sheetKey = JSON.stringify(character);
   useEffect(() => {
     let live = true;
-    api
-      .levelUpInfo(campaignId)
+    fetchInfo()
       .then((i) => {
         if (!live) return;
         setInfo(i);
@@ -309,6 +312,7 @@ export function LevelUpDialog({ campaignId, character, mode, onSubmit, onClose, 
           <h3>{title}</h3>
           <button className="link" onClick={tryClose} aria-label="Close">✕</button>
         </div>
+        {note && <p className="muted small">{note}</p>}
         {loadError && <div className="error">{loadError}</div>}
         {!info && !loadError && <p className="muted">Loading…</p>}
         {info && !ready && (
