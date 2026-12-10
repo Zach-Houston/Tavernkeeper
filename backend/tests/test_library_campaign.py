@@ -444,11 +444,11 @@ def test_library_campaign_generate_reports_a_book_that_vanished_as_an_error_even
     real = campaign_library.adventure_or_error
     calls = {"n": 0}
 
-    def vanishing(path, chapter=None):
+    def vanishing(path, chapter=None, level=None):
         calls["n"] += 1
         if calls["n"] > 1:
             raise ValueError("That adventure isn't in your library index (any more). Index the library in Settings.")
-        return real(path, chapter)
+        return real(path, chapter, level)
 
     monkeypatch.setattr(campaign_library, "adventure_or_error", vanishing)
     evs = events(client.post("/api/campaigns/from-library", json={"book": BOOK, "level": 3}))
