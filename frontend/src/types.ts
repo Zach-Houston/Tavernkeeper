@@ -268,7 +268,7 @@ export interface Campaign {
 
 export interface LibraryAdventure {
   path: string; title: string; pages: number; level_min: number | null; level_max: number | null;
-  /** where the book's range comes from: "stated" by the book, or "monsters" (estimated from its monsters) */
+  /** where the book's range comes from: "stated" by the book, "monsters" (estimated from its Challenge lines) or null (none) */
   level_src?: string | null;
   /** `matter` marks front or back matter (cover, credits, index...): not a chapter you can start at. */
   chapters: { chapter: number; title: string; start_page: number | null; end_page: number | null; level_min: number | null; level_max: number | null; level_src?: string | null; matter?: "front" | "back" | null }[];
@@ -286,6 +286,8 @@ export interface NextCard {
   side_quest: boolean; hook: string; disabled: string;
   /** The adventure states no level anywhere: offered last, tagged "level not stated". */
   level_unknown?: boolean;
+  /** the levels are an estimate (the adventure states none) */
+  levels_est?: boolean;
 }
 export type NextOffers =
   | { open: false; lookup_allowed: boolean; reason: string }
@@ -297,7 +299,7 @@ export type AdventureStatus =
   | ({ active: false; lore?: LoreUsed[] } & ChainStatus)
   | ({
       active: true; title: string; chapter: number; chapter_title: string; chapters: number; available: boolean;
-      level_min: number | null; level_max: number | null; note: string; lookup_allowed: boolean; reason: string;
+      level_min: number | null; level_max: number | null; level_est?: boolean; note: string; lookup_allowed: boolean; reason: string;
       used: { chapter: number; title: string; page: number }[];
       lore?: LoreUsed[];
     } & ChainStatus);
@@ -557,6 +559,7 @@ export interface LibraryBook {
   has_outline: boolean;
   level_min: number | null;
   level_max: number | null;
+  /** "stated" by the book, "monsters" (estimated from its Challenge lines) or null (none) */
   level_src?: string | null;
   /** chapters that state their own level, and chapters given an estimated one (spread over the book's range) */
   chapters_stated?: number;
