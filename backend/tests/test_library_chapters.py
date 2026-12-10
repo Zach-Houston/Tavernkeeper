@@ -251,7 +251,7 @@ def test_library_chapters_levels_come_from_the_whole_chapter_and_fill_the_book_r
         (0, "Chapter 1: The Edge", 13), (0, "Chapter 2: The Middle", 24), (0, "Chapter 3: The Heart", 36)]))
     library.index_library(root)
     ch = chapters(rel)
-    assert [(c["level_min"], c["level_max"]) for c in ch] == [(2, 3), (6, 6), (None, None)]
+    assert [(c["level_min"], c["level_max"]) for c in ch] == [(2, 3), (6, 6), (6, 6)]   # the last chapter states none: estimated
     b = book(rel)
     assert (b["level_min"], b["level_max"]) == (2, 6)                # the union of the chapters' ranges
 

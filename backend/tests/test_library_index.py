@@ -134,7 +134,7 @@ def test_library_index_finds_adventure_and_chapter_levels(idx, library_dir):
     ch = chapters("campaigns/lantern_keeper.pdf")
     assert (ch[1]["level_min"], ch[1]["level_max"]) == (4, 4)
     assert ch[0]["level_min"] == 2 and ch[0]["level_max"] == 5
-    assert ch[2]["level_min"] is None           # unknown stays null
+    assert ch[2]["level_min"] == 5 and ch[2]["level_src"] == "estimated"   # none stated: estimated from the book range
     # settings and guidebooks carry no level range
     assert rows()["settings/harbour_lands.pdf"]["level_min"] is None
 

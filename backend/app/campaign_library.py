@@ -193,6 +193,15 @@ def _chapter_levels(info: dict, chapter: int) -> tuple:
     return info.get("level_min"), info.get("level_max")
 
 
+def _chapter_source(info: dict, chapter: int) -> str | None:
+    """Where `_chapter_levels` got the chapter's levels: 'stated', 'estimated' (spread over the adventure's
+    range), 'book' (the adventure's own range) or None."""
+    ch = next((c for c in info.get("chapters", []) if c["chapter"] == chapter), None)
+    if ch and ch.get("level_min") is not None:
+        return ch.get("level_src") or "stated"
+    return "book" if info.get("level_min") is not None else None
+
+
 def turn_block(campaign: dict, history: list[dict], settings: dict | None = None) -> dict | None:
     """The per-turn library block: the adventure's passages (if any) plus setting-book lore for the places in
     play (`setting_lore`, a "lore" key of titles and pages; works for campaigns with no adventure too)."""

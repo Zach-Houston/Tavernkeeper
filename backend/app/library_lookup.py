@@ -210,7 +210,9 @@ def level_info(book: str | int) -> dict | None:
             return None
         return {"title": b["title"], "kind": b["kind"], "level_min": b["level_min"], "level_max": b["level_max"],
                 "chapters": [{"chapter": c["idx"], "title": c["title"], "level_min": c["level_min"],
-                              "level_max": c["level_max"]} for c in _chapters(conn, b["id"])]}
+                              "level_max": c["level_max"],
+                              "level_src": c["level_src"] if "level_src" in c.keys() else None}
+                             for c in _chapters(conn, b["id"])]}
 
 
 # --- query building ---------------------------------------------------------------------------

@@ -74,7 +74,7 @@ def test_library_lookup_outline_is_titles_and_pages_without_text(lib):
 def test_library_lookup_level_info_per_book_and_chapter(lib):
     info = lk.level_info(BOOK)
     assert (info["level_min"], info["level_max"]) == (3, 5)
-    assert [(c["level_min"], c["level_max"]) for c in info["chapters"]] == [(3, 5), (4, 4), (None, None)]
+    assert [(c["level_min"], c["level_max"]) for c in info["chapters"]] == [(3, 5), (4, 4), (5, 5)]   # no level of its own: estimated
     assert lk.level_info("nothing") is None
 
 
