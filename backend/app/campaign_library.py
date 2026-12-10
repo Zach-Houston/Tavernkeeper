@@ -225,6 +225,81 @@ def _adventure_block(campaign: dict, history: list[dict], settings: dict | None 
                 "state": adv.get("state") or "ok"}
 
 
+_NAME_TOKEN = re.compile(r"[A-Za-z][A-Za-z'’-]*")
+_NAME_SKIP = set("""
+armor class hit points speed challenge rating damage melee ranged weapon attack actions action reactions reaction
+skills senses languages perception passive saving throws strength dexterity constitution intelligence wisdom charisma
+proficiency bonus initiative advantage disadvantage turn round range reach target hit
+chapter part page area room appendix table sidebar map figure introduction contents summary background hook
+encounter treasure monster creature trap development tactics feature
+dungeon master dungeons dragons player players character characters dm gm pc pcs npc npcs
+january february march april june july august september october november december
+monday tuesday wednesday thursday friday saturday sunday
+""".split())
+
+
+_OPENERS = set("""
+that with this they then there when where what while after before once each some many most other from into upon over
+under here such both only even also still however though because since until their these those were have been will
+would could should about every never always often sometimes within without between around through during against along
+across behind beyond inside outside again another anyone anything everyone nothing someone something should must
+if the and but for not you your she her him his its our yet nor than whom whose which whether either neither
+""".split())
+
+
+def passage_names(text: str, limit: int = 8) -> list[str]:
+    """The proper names a passage uses, most frequent first: capitalised words of four letters or more (a sentence's
+    first word only when it is not an ordinary one), never appear in lower case in the text, and are not a
+    stat-block or heading word.
+    Generic: read from whatever text the DM was given this turn, nothing is stored."""
+    text = re.sub(r"\[[^\]]*\]", " ", text or "")
+    lower: set[str] = set()
+    caps: dict[str, int] = {}
+    for m in _NAME_TOKEN.finditer(text):
+        w = re.sub(r"['’]s$", "", m.group().strip("'’-"))
+        if w.islower():
+            lower.add(w)
+        elif len(w) >= 4 and w[0].isupper() and w[1:].islower():
+            before = text[:m.start()].rstrip()
+            opener = not before or before[-1] in ".!?:;\"“”•*|#"
+            if not opener or w.lower() not in _OPENERS:       # a sentence opener counts unless it is an ordinary word
+                caps[w] = caps.get(w, 0) + 1
+    names = [w for w in caps if w not in lower and w.lower() not in _NAME_SKIP and w.lower().rstrip("s") not in _NAME_SKIP]
+    return sorted(names, key=lambda w: (-caps[w], w))[:limit]
+
+
+CLOSING_PAGES = 3         # passages this close to a chapter's last page mean the chapter is nearly played out
+
+
+def names_chapter(title: str, message: str) -> bool:
+    """Does the player's message name this chapter by its title? Every significant word of the title (four letters
+    or more, no stat-block or ordinary word), or all but one for a title of four or more such words, occurs in the
+    message as a whole word. A title with no significant word never matches."""
+    words = [w.lower() for w in _NAME_TOKEN.findall(re.sub(r"^\s*(?:chapter|part|section|area)?\s*[\dIVXLC]+\s*[.:)\-–—]\s*", "", title or "", flags=re.I))
+             if len(w) >= 4 and w.lower() not in _NAME_SKIP and w.lower() not in _OPENERS]
+    if not words:
+        return False
+    have = {w.lower() for w in _NAME_TOKEN.findall(message or "")}
+    missing = sum(1 for w in set(words) if w not in have)
+    return missing <= (1 if len(set(words)) >= 4 else 0)
+
+
+def _move_cue(nxt: dict, cur: dict, passages: list[dict], latest: str = "") -> str:
+    """The chapter-move cue: the next chapter's number (the one [[chapter N]] takes) and when to write it."""
+    n = nxt["chapter"]
+    cue = (f'Next chapter: [{n}] "{nxt["title"][:60]}". Decide before you write: does this turn bring the hero into '
+           f'it (they reach a place that belongs to it, this chapter\'s business is done, or the player says they go '
+           f'on to it)? If yes, the first line of your reply is [[chapter {n}]] on its own, then narrate from the new '
+           f'chapter. If not, write no chapter tag. The app moves the chapter only when it reads this tag; without '
+           f'it you keep getting this chapter\'s passages.')
+    if passages and max(p["page"] for p in passages) >= cur["end_page"] - CLOSING_PAGES:
+        cue += " The passages above come from this chapter's closing pages: it is nearly played out."
+    if names_chapter(nxt["title"], latest):
+        cue += (f' The player\'s message names this chapter: the story goes there now, so begin your reply with '
+                f'[[chapter {n}]].')
+    return cue
+
+
 def _turn_block(campaign: dict, history: list[dict], adv: dict, head: str, settings: dict | None) -> dict:
     outline = lk.chapter_outline(adv["book"])
     if not outline:
@@ -246,6 +321,7 @@ def _turn_block(campaign: dict, history: list[dict], adv: dict, head: str, setti
              chain.level_note(info, cur["chapter"], chain.hero_level(campaign)),
              "Chapters (write the number in brackets in [[chapter N]]; it can differ from the number in a chapter's "
              "own title): " + _outline_line(outline) + ". Move on with [[chapter N]] when the story gets there."]
+    nxt = next((c for c in content if c["chapter"] > cur["chapter"]), None)
     if cur is content[-1]:
         lines.append("This is the adventure's last chapter: when the adventure is truly over, write [[adventure end]] "
                      "(on a later turn than any [[chapter N]]).")
@@ -258,8 +334,14 @@ def _turn_block(campaign: dict, history: list[dict], adv: dict, head: str, setti
         lines.append("Reference passages for this chapter's current place and people (for you alone: follow "
                      "their plot, locations and encounters, narrate in your own words, never read them out):")
         lines += [f"[page {p['page']}] {p['text']}" for p in passages]
+        if names := passage_names("\n".join(p["text"] for p in passages)):
+            lines.append("Names these passages use: " + ", ".join(names) + ". Use the adventure's own names for the "
+                         "places and people you bring into the scene (at least one of them), not invented stand-ins.")
     else:
         lines.append("No passage matched this turn: run on the campaign notes and the notebook.")
+    if nxt is not None:      # last, so it is the freshest thing the DM reads
+        latest = next((m["content"] for m in reversed(history) if m["role"] == "player"), "")
+        lines.append(_move_cue(nxt, cur, passages, latest))
     used = [{"chapter": p["chapter"], "title": p["chapter_title"], "page": p["page"]} for p in passages]
     # `passages` is only the reference passages (what setting lore checks, so a place named in a chapter title
     # of the outline is not taken as "already covered")

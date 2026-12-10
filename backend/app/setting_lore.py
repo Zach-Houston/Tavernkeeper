@@ -201,8 +201,10 @@ def _short(title: str) -> str:
 # --- the per-turn block ------------------------------------------------------------------------------------
 
 INSTRUCTION = ("## Setting lore (this turn)\n"
-               "The player's setting books cover these places. Stay consistent with the setting's established "
-               "lore for them. The passages are background for you alone: narrate in your own words, never read "
+               "The player's setting books cover these places (each passage starts with the place's name). Stay "
+               "consistent with the setting's established lore for them: when the place comes up, answer from its "
+               "passage and name the place and at least one of the people, places or things the passage names. The "
+               "passages are background for you alone: narrate in your own words, never read "
                "or quote them aloud. The campaign's own facts (the notebook, and what has already happened at the "
                "table) win over the books wherever they conflict.")
 
@@ -265,7 +267,13 @@ def _lore_block(ranked: list[tuple[str, bool]], settings: dict | None, covered: 
             used.append({"book": _short(hit["book"]), "title": p["chapter_title"] or "", "page": p["page"]})
     if not parts:
         return None
-    return {"text": INSTRUCTION + "\n" + "\n".join(parts), "used": used}
+    from . import campaign_library       # local: that module imports this one
+    place_words = {w.lower() for n, _ in ranked for w in _words(n)}
+    names = [n for n in campaign_library.passage_names("\n".join(re.sub(r"^\[[^\]]*\]", "", p) for p in parts), 10)
+             if n.lower() not in place_words][:5]
+    tail = ("\nOther names these passages use: " + ", ".join(names) + ". When the player asks about the place, "
+            "name it and at least one of these in your answer.") if names else ""
+    return {"text": INSTRUCTION + "\n" + "\n".join(parts) + tail, "used": used}
 
 
 def add_to(block: dict | None, campaign: dict, history: list[dict], settings: dict | None = None) -> dict | None:

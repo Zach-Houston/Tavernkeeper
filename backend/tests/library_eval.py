@@ -27,6 +27,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 import shutil
 import sqlite3
 import time
@@ -320,9 +321,90 @@ async def play(sc: LibScenario, env: Env) -> LibOutcome:
     ollama.chat_stream = spy
     try:
         await PLAYERS[sc.template](sc, env, o)
+        if o.replies and sc.template in ("opening", "follow", "chapter-move", "whats-next", "lore"):
+            try:
+                diagnose(o, sc.template)
+            except Exception:  # noqa: BLE001  (a diagnostic never fails a scenario)
+                o.facts["d_failed"] = True
     finally:
         dice.random, ollama.chat_stream = real_random, real_stream
     return o
+
+
+def _in_book(book_id: int, words) -> set[str]:
+    """Which of `words` occur on some page of the book (the index's own full-text search; nothing is read out)."""
+    found = set()
+    with lk._connect() as conn:
+        for w in words:
+            row = conn.execute("SELECT 1 FROM pages_fts WHERE pages_fts MATCH ? AND rowid >= ? AND rowid <= ? LIMIT 1",
+                               ('"' + re.sub(r"[^\w'-]", " ", w).strip() + '"', library._rowid(book_id, 1),
+                                library._rowid(book_id, 9999))).fetchone()
+            if row:
+                found.add(w)
+    return found
+
+
+def _stem_hit(reply: str, names) -> bool:
+    """Would a looser match (a 5-letter stem, any case) find an expected name in the reply? (checker-miss probe)"""
+    low = reply.lower()
+    return any(len(n) >= 5 and n.lower()[:5] in low for n in names)
+
+
+def chapter_names_for(path: str, number: int) -> dict:
+    return ls.chapter_names(_book_id(path), _chapter(path, number))
+
+
+def diagnose(o: LibOutcome, kind: str) -> None:
+    """Numeric facts about how the reply used what the DM was given, stored in the result (counts and booleans only).
+    d_names: candidate names the checker had; d_expected: of those, the ones the given passages hold; d_reply_caps:
+    capitalised names in the reply; d_caps_given / _chapter / _book / _nowhere: where those reply names occur (in the
+    passages the DM was given, elsewhere in the chapter's name list, elsewhere in the same book, nowhere in it);
+    d_stem_hit: a looser match would have found an expected name."""
+    sc, f = o.sc, o.facts
+    reply = o.prose
+    book_id = _book_id(sc.book) if sc.book else 0
+    ctx = o.contexts.get("turn", "")
+    if kind == "whats-next":
+        ctx = o.contexts.get("bridge", "")
+        reply = ls.prose_of(o.replies[-1]) if o.replies else ""
+        given = "\n".join(t for _, t in ls.passages(ls.section(ctx, ls.BRIDGE_MARK)))
+    elif kind == "lore":
+        given = "\n".join(ln for ln in ls.section(ctx, ls.LORE_MARK).splitlines()[1:] if ln.startswith("["))
+    else:
+        given = "\n".join(t for _, t in ls.passages(ls.adventure_block(ctx)))
+    names = sc.params.get("names") or []
+    new_names = f.get("new_names") or []
+    if kind == "whats-next":
+        names_for_expected = new_names
+    else:
+        names_for_expected = names
+    caps = set(ls.proper_nouns(reply, min_count=1))
+    in_given = ls.names_in(given + "\n" + (ctx if kind == "whats-next" else ""), caps)
+    in_chapter = ls.names_in(" ".join(names), caps) - in_given
+    rest = caps - in_given - in_chapter
+    in_book = _in_book(book_id, rest) if book_id and rest else set()
+    expected = ls.expected_names(given, names_for_expected)
+    f.update(d_names=len(names), d_expected=len(expected), d_reply_caps=len(caps), d_caps_given=len(in_given),
+             d_caps_chapter=len(in_chapter), d_caps_book=len(in_book), d_caps_nowhere=len(rest - in_book),
+             d_stem_hit=_stem_hit(reply, expected), d_reply_words=len(reply.split()), d_ctx_has_given=bool(given))
+    if kind == "chapter-move":
+        nxt = sc.params["next"]
+        f["d_ctx_lists_next"] = f"[{nxt}]" in ctx
+        f["d_ctx_has_move_cue"] = "[[chapter N]]" in ctx
+        f["d_reply_says_chapter"] = "chapter" in o.prose.lower()
+        f["d_reply_tags"] = len(re.findall(r"\[\[", o.raw))                    # any [[tag]] at all
+        f["d_reply_bracket_numbers"] = len(re.findall(r"\[\s*\d+\s*\]", o.raw))   # a bare "[3]" instead of the tag
+        f["d_ctx_cue_last"] = ctx.rstrip().rsplit("\n", 1)[-1].startswith("Next chapter:")
+        nn = ls._top(chapter_names_for(sc.book, nxt))
+        f["d_reply_next_names"] = len(ls.names_in(o.prose, nn))
+        last_page = _range(sc.book, sc.params["chapter"])[1]
+        pages = [pg for pg, _ in ls.passages(ls.adventure_block(ctx))]
+        f["d_page_gap"] = last_page - max(pages) if pages else -1
+    if kind == "whats-next":
+        f["d_bridge_old_names"] = len(ls.names_in(ctx, names))
+        f["d_bridge_new_names"] = len(ls.names_in(ctx, new_names))
+        f["d_reply_old_names"] = len(ls.names_in(reply, names))
+        f["d_reply_new_names"] = len(ls.names_in(reply, new_names))
 
 
 def facts_of(o: LibOutcome) -> dict:
@@ -383,10 +465,19 @@ def build_report(model: str, runs: int, scenarios: list[LibScenario], results: d
             by_template[t] = {"scenarios": len(chosen), "per_run_accuracy": per, "average": sum(per) / len(per),
                               "passes": passes, "scored": scored}
     passes, scored = counts(scenarios)
+    by_half = {}
+    for h in ("tune", "heldout"):
+        hs = [s for s in scenarios if ls.half_of(ls.name_number(s.name)) == h]
+        if not hs:
+            continue
+        hp, hn = counts(hs)
+        by_half[h] = {"scenarios": len(hs), "passes": hp, "scored": hn,
+                      "by_template": {t: dict(zip(("passes", "scored"), counts([s for s in hs if s.template == t])))
+                                      for t in TEMPLATES if any(s.template == t for s in hs)}}
     return {"model": model, "runs": runs, "per_run_accuracy": per_run, "average": sum(per_run) / len(per_run) if per_run else 0.0,
             "passes": passes, "scored": scored, "pooled_accuracy": passes / scored if scored else 0.0,
             "errors": sum(1 for rs in results.values() for r in rs[:runs] if "error" in r),
-            "by_template": by_template, "scenarios": {s.name: {"template": s.template} for s in scenarios},
+            "by_template": by_template, "by_half": by_half, "scenarios": {s.name: {"template": s.template} for s in scenarios},
             "results": results}
 
 
@@ -415,6 +506,8 @@ def print_report(report: dict, scenarios: list[LibScenario], results: dict[str, 
     for t, st in report["by_template"].items():
         print(f"{t:16s} {st['scenarios']:9d}  {st['passes']:3d}/{st['scored']:<3d}  "
               + ", ".join(f"{a:.1%}" for a in st["per_run_accuracy"]) + f"  {st['average']:.1%}")
+    for h, st in report.get("by_half", {}).items():
+        print(f"{h:8s} {st['passes']}/{st['scored']}  " + "  ".join(f"{t} {v['passes']}/{v['scored']}" for t, v in st["by_template"].items()))
     print("\nAccuracy per run: " + ", ".join(f"{a:.1%}" for a in report["per_run_accuracy"]))
     print(f"Average over {runs} runs: {report['average']:.1%} ({report['passes']}/{report['scored']} passes)")
     if report["errors"]:
@@ -422,12 +515,12 @@ def print_report(report: dict, scenarios: list[LibScenario], results: dict[str, 
 
 
 def run_eval(source: Path, runs: int, model: str | None, only: str | None, per_template: int | None,
-             workdir: Path, out: Path, log=print) -> dict:
+             workdir: Path, out: Path, log=print, which: str = "all") -> dict:
     """Make the scenarios from the index, play them `runs` times, write the report to `out`, return it."""
     scratch = workdir / "generate"
     bind(scratch, source)
     sample = {t: per_template for t in TEMPLATES} if per_template is not None else None
-    scenarios = ls.generate(sample, only)
+    scenarios = ls.generate(sample, only, which)
     shutil.rmtree(scratch, ignore_errors=True)
     if not scenarios:
         raise SystemExit("No scenario could be made from this index (or none matches --only)")
@@ -453,6 +546,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--model", default=None)
     ap.add_argument("--only", default=None, help="run scenarios whose id contains this, or of this template")
+    ap.add_argument("--set", dest="which", choices=ls.SETS, default="all",
+                    help="tune (odd book ids), heldout (even ids) or all; tune on 'tune' only")
     ap.add_argument("--per-template", type=int, default=None, help="scenarios drawn per template (default: a built-in sample)")
     ap.add_argument("--out", default=None, help="JSON report path (default: data/rules-eval/library-<timestamp>.json)")
     args = ap.parse_args(argv)
@@ -474,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out) if args.out else REPORT_DIR / f"library-{time.strftime('%Y%m%d-%H%M%S')}.json"
     try:
         run_eval(source, args.runs, args.model or model, args.only, args.per_template, workdir, out,
-                 log=lambda s: print(s, flush=True))
+                 log=lambda s: print(s, flush=True), which=args.which)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     return 0
