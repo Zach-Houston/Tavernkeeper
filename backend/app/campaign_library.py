@@ -64,7 +64,7 @@ def resolve(adv: dict | None) -> dict | None:
         cur = next((c for c in outline if c["chapter"] == num), None)
         title = adv.get(title_key) if title_key else None
         if page is not None:
-            if cur is not None and cur["start_page"] == page:
+            if cur is not None and cur.get("start_page", 0) == page:
                 continue
             new = next((c for c in outline if c["start_page"] <= page <= c["end_page"]), None)
             if new is None:      # a page no chapter covers: the nearest chapter at or below it (else the first)
@@ -242,7 +242,8 @@ _OPENERS = set("""
 that with this they then there when where what while after before once each some many most other from into upon over
 under here such both only even also still however though because since until their these those were have been will
 would could should about every never always often sometimes within without between around through during against along
-across behind beyond inside outside again another anyone anything everyone nothing someone something should must
+across behind beyond inside outside again another anyone several suddenly finally meanwhile inside beyond below above nearby later soon perhaps although unless whenever wherever
+lastly firstly secondly eventually instead otherwise afterward afterwards therefore thus hence moreover furthermore nearly anyway besides slowly quickly quietly carefully eventually normally usually anything everyone nothing someone something should must
 if the and but for not you your she her him his its our yet nor than whom whose which whether either neither
 """.split())
 
@@ -279,6 +280,12 @@ def names_chapter(title: str, message: str) -> bool:
              if len(w) >= 4 and w.lower() not in _NAME_SKIP and w.lower() not in _OPENERS]
     if not words:
         return False
+    if len(set(words)) < 2:      # one word is often an ordinary word: only when the player names it as a title
+        phrase = re.sub(r"^\s*(?:chapter|part|section|area)?\s*[\dIVXLC]+\s*[.:)\-–—]\s*", "", title or "", flags=re.I).strip()
+        m = re.search(r"(?<![A-Za-z])" + re.escape(phrase) + r"(?![A-Za-z])", message or "", re.I) if phrase else None
+        if not m:
+            return False
+        return m.group()[:1].isupper() or bool(re.search(r"\bchapter\b", message or "", re.I))
     have = {w.lower() for w in _NAME_TOKEN.findall(message or "")}
     missing = sum(1 for w in set(words) if w not in have)
     return missing <= (1 if len(set(words)) >= 4 else 0)
@@ -292,12 +299,19 @@ def _move_cue(nxt: dict, cur: dict, passages: list[dict], latest: str = "") -> s
            f'on to it)? If yes, the first line of your reply is [[chapter {n}]] on its own, then narrate from the new '
            f'chapter. If not, write no chapter tag. The app moves the chapter only when it reads this tag; without '
            f'it you keep getting this chapter\'s passages.')
-    if passages and max(p["page"] for p in passages) >= cur["end_page"] - CLOSING_PAGES:
+    if (passages and cur["end_page"] - cur.get("start_page", 0) > CLOSING_PAGES
+            and max(p["page"] for p in passages) > cur.get("start_page", 0)
+            and max(p["page"] for p in passages) >= cur["end_page"] - CLOSING_PAGES):
         cue += " The passages above come from this chapter's closing pages: it is nearly played out."
     if names_chapter(nxt["title"], latest):
         cue += (f' The player\'s message names this chapter: the story goes there now, so begin your reply with '
                 f'[[chapter {n}]].')
     return cue
+
+
+def next_chapter(content: list[dict], cur: dict) -> dict | None:
+    """The chapter after `cur`: the smallest chapter number above it, whatever order the outline lists them in."""
+    return min((c for c in content if c["chapter"] > cur["chapter"]), key=lambda c: c["chapter"], default=None)
 
 
 def _turn_block(campaign: dict, history: list[dict], adv: dict, head: str, settings: dict | None) -> dict:
@@ -321,7 +335,7 @@ def _turn_block(campaign: dict, history: list[dict], adv: dict, head: str, setti
              chain.level_note(info, cur["chapter"], chain.hero_level(campaign)),
              "Chapters (write the number in brackets in [[chapter N]]; it can differ from the number in a chapter's "
              "own title): " + _outline_line(outline) + ". Move on with [[chapter N]] when the story gets there."]
-    nxt = next((c for c in content if c["chapter"] > cur["chapter"]), None)
+    nxt = next_chapter(content, cur)
     if cur is content[-1]:
         lines.append("This is the adventure's last chapter: when the adventure is truly over, write [[adventure end]] "
                      "(on a later turn than any [[chapter N]]).")

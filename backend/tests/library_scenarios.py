@@ -439,14 +439,20 @@ def chapter_names(book_id: int, chapter: dict) -> dict[str, int]:
     return proper_nouns(_page_text(chapter["start_page"], chapter["end_page"], book_id))
 
 
-def half_of(number: int) -> str:
-    """The half of the split a book (or option) id belongs to: odd ids are tuned on, even ids are held out."""
-    return "tune" if number % 2 else "heldout"
+def half_of(book_id: int, ids) -> str:
+    """The half of the split a book belongs to: the distinct book ids of its kind, sorted, alternate tune, held-out,
+    tune, ... by position, so any index with two or more books gives two non-empty halves. Deterministic for an index."""
+    return "tune" if sorted(set(ids)).index(book_id) % 2 == 0 else "heldout"
 
 
 def name_number(name: str) -> int:
     """The id number inside a scenario name ('adv-07.opening' -> 7)."""
     return int(re.search(r"-(\d+)\.", name).group(1))
+
+
+def kind_ids(kind: str) -> list[int]:
+    """The ids of the indexed books of one kind (the books the split alternates over)."""
+    return [b["id"] for b in _book_rows(kind)]
 
 
 def spread(items: list, n: int) -> list:
@@ -569,8 +575,9 @@ _CHAPTER_WORD = re.compile(r"^\s*(?:chapter|part|section)\s+\w+\s*[:.–—-]\s*
 
 def gen_lore(n: int, which: str = "all") -> list[LibScenario]:
     cands = []
+    ids = kind_ids("setting")
     for b in _book_rows("setting"):
-        if which != "all" and half_of(b["id"]) != which:
+        if which != "all" and half_of(b["id"], ids) != which:
             continue
         for ch in lk.chapter_outline(b["rel_path"]):
             if ch.get("matter"):
@@ -595,10 +602,11 @@ def gen_lore(n: int, which: str = "all") -> list[LibScenario]:
 
 def gen_guidebook(n: int, which: str = "all") -> list[LibScenario]:
     by_kind: dict[str, list[dict]] = {}
+    ids = kind_ids("guidebook")
     with lk._connect() as conn:
-        for r in conn.execute("SELECT o.id, o.kind, o.name FROM options o JOIN books b ON b.id=o.book_id "
+        for r in conn.execute("SELECT o.id, o.kind, o.name, o.book_id FROM options o JOIN books b ON b.id=o.book_id "
                               "WHERE b.status='indexed' AND b.kind='guidebook' ORDER BY o.kind, o.id"):
-            if guidebook._named_in(r["name"], f"I use {r['name']} now.") and which in ("all", half_of(r["id"])):
+            if guidebook._named_in(r["name"], f"I use {r['name']} now.") and which in ("all", half_of(r["book_id"], ids)):
                 by_kind.setdefault(r["kind"], []).append(dict(r))
     picks: list[dict] = []
     kinds = [k for k in guidebook.KINDS if by_kind.get(k)]
@@ -615,18 +623,22 @@ def gen_guidebook(n: int, which: str = "all") -> list[LibScenario]:
 
 def generate(sample: dict[str, int] | None = None, only: str | None = None, which: str = "all") -> list[LibScenario]:
     """The scenarios for the index the app currently points at: a spread of each template's candidates, drawn
-    separately from the tuning half (odd book ids) and the held-out half (even ids) so a half's scenarios are the
-    same whichever set is asked for. `which`: 'tune', 'heldout' or 'all' (both)."""
+    separately from the tuning half and the held-out half (books of a kind alternate by sorted id) so a half's
+    scenarios are the same whichever set is asked for. Each scenario records its half in params["half"]. `which`: 'tune', 'heldout' or 'all' (both)."""
     want = {**SAMPLE, **(sample or {})}
     advs = _adventures()
     halves = [h for h in ("tune", "heldout") if which in ("all", h)]
     out: list[LibScenario] = []
+    adv_ids = [a["book"]["id"] for a in advs]
     for h in halves:
-        sub = [a for a in advs if half_of(a["book"]["id"]) == h]
+        sub = [a for a in advs if half_of(a["book"]["id"], adv_ids) == h]
+        start = len(out)
         out += gen_opening(sub, want["opening"])
         out += gen_follow(sub, want["follow"])
         out += gen_chapter_move(sub, want["chapter-move"])
         out += gen_whats_next(sub, want["whats-next"])
         out += gen_lore(want["lore"], h)
         out += gen_guidebook(want["guidebook"], h)
+        for sc in out[start:]:
+            sc.params["half"] = h
     return [s for s in out if not only or only in s.name or only == s.template]

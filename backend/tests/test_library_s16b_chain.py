@@ -36,3 +36,12 @@ def test_library_chain_a_road_bridge_still_closes_the_old_story_but_names_no_new
     text = last_user(dm.sent[-1])
     assert "Open the bridge by closing the story that just ended" in text
     assert "opening passage below" not in text
+
+
+def test_library_chain_the_recap_is_strictly_bounded_whatever_the_notebook_holds():
+    big = "Z" * 5000
+    camp = {"atlas": f"Location: {big}\nPresent: {big}; {big}; {big}; {big}\n",
+            "notebook": f"## NPC minds\n- {big}: {big}\n## Threads\n- {big}: {big}\n"}
+    hist = [{"role": "dm", "content": "End. " * 400, "data": {}}]
+    recap = chain.old_story_recap(camp, hist)
+    assert 0 < len(recap) <= chain.RECAP_TOTAL_CHARS

@@ -500,6 +500,8 @@ def level_note(info: dict, chapter: int, level: int) -> str:
 
 
 RECAP_CHARS = 420
+RECAP_PART_CHARS = 200      # a model-written place, cast or thread is cut to this
+RECAP_TOTAL_CHARS = 1200   # the whole recap
 
 
 def old_story_recap(campaign: dict, history: list[dict]) -> str:
@@ -520,9 +522,10 @@ def old_story_recap(campaign: dict, history: list[dict]) -> str:
         parts.append("threads: " + " | ".join(threads))
     last = next((m["content"] for m in reversed(history) if m["role"] == "dm" and not (m.get("data") or {}).get("referee")), "")
     last = " ".join(strip_tags(last).split())
+    parts = [p[:RECAP_PART_CHARS] for p in parts]
     if last:
         parts.append("the story ended: " + ("..." if len(last) > RECAP_CHARS else "") + last[-RECAP_CHARS:])
-    return "; ".join(parts)
+    return "; ".join(parts)[:RECAP_TOTAL_CHARS]
 
 
 def _bridge_text(record: dict, bridge: dict, allowed: bool, level: int, recap: str = "") -> str:
