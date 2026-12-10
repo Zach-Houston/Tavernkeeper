@@ -99,13 +99,11 @@ def index_path() -> Path:
     return Path(base) / "library.sqlite3"
 
 
-@contextmanager
-def _connect(timeout: float = 30) -> Iterator[sqlite3.Connection]:
-    path = index_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=timeout)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
+_migrated: set[str] = set()          # index files whose schema this process has already brought up to date
+_migrate_lock = threading.Lock()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(books)")}
     if "ocr_pages" not in cols:      # an index made before OCR existed
@@ -120,6 +118,24 @@ def _connect(timeout: float = 30) -> Iterator[sqlite3.Connection]:
         # one transaction, so a stop in between cannot leave the column added and its backfill undone
         conn.executescript("BEGIN; ALTER TABLE chapters ADD COLUMN level_src TEXT; "      # a chapter level's source
                            "UPDATE chapters SET level_src='stated' WHERE level_min IS NOT NULL; COMMIT;")
+
+
+@contextmanager
+def _connect(timeout: float = 30) -> Iterator[sqlite3.Connection]:
+    path = index_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    key = str(path)
+    if not path.exists():
+        _migrated.discard(key)       # a new or replaced file starts unmigrated
+    conn = sqlite3.connect(path, timeout=timeout)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    if key not in _migrated:         # once per process per index file, not on every read connection
+        with _migrate_lock:
+            if key not in _migrated:
+                _migrate(conn)
+                conn.commit()
+                _migrated.add(key)
     try:
         yield conn
         conn.commit()
@@ -165,6 +181,7 @@ def _wipe(conn: sqlite3.Connection) -> None:
 def reset_index() -> None:
     """Forget everything indexed: the file is removed, so no book text stays on disk."""
     base = index_path()
+    _migrated.discard(str(base))
     for suffix in ("", "-wal", "-shm", "-journal"):
         try:
             Path(str(base) + suffix).unlink()
@@ -1329,6 +1346,17 @@ def _lookup_guard() -> dict:
     return {"allowed": a.ok, "reason": a.reason}
 
 
+def _playable_count(conn: sqlite3.Connection, book: sqlite3.Row) -> int:
+    """The book's chapters without its front and back matter (the count the New-campaign dialog shows too)."""
+    from . import library_lookup
+    rows = conn.execute("SELECT title, start_page, end_page FROM chapters WHERE book_id=? ORDER BY idx",
+                        (book["id"],)).fetchall()
+    if not rows:
+        return book["chapter_count"]
+    kinds = library_lookup.classify_matter([dict(r) for r in rows])
+    return sum(1 for k in kinds if k is None)
+
+
 def status() -> dict:
     """Per-book results and progress. Never any book text, and no chapter titles."""
     path = get_path()
@@ -1344,7 +1372,7 @@ def status() -> dict:
                     "reason": r["reason"], "pages": r["pages"], "pages_done": r["pages_done"],
                     "ocr_pages": r["ocr_pages"], "ocr": r["ocr_pages"] > 0 and r["status"] == "indexed",
                     "options": conn.execute("SELECT COUNT(*) FROM options WHERE book_id=?", (r["id"],)).fetchone()[0],
-                    "chapters": r["chapter_count"], "has_outline": bool(r["has_outline"]),
+                    "chapters": _playable_count(conn, r), "has_outline": bool(r["has_outline"]),
                     "level_min": r["level_min"], "level_max": r["level_max"],
                     "chapters_stated": conn.execute("SELECT COUNT(*) FROM chapters WHERE book_id=? AND level_src='stated'",
                                                     (r["id"],)).fetchone()[0],

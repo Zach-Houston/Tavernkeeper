@@ -173,6 +173,8 @@ export default function App() {
           if (stopped || !idle.current || gen !== writeGen.current) return;
           lastRev.current = { id: currentId, rev: revision };
           setCurrent((c) => (c?.id === fresh.id && JSON.stringify(c) !== JSON.stringify(fresh) ? fresh : c));
+          // an outside change (another tab, the API: a rewind, a regenerate) also moves the chat, not only the sheet
+          if (seen && seen.id === currentId) setChatReload((n) => n + 1);
           refreshList().catch(() => undefined);
         }
       } catch {
@@ -322,7 +324,6 @@ export default function App() {
       {dialog === "new" && (
         <NewCampaignDialog
           onClose={() => setDialog(null)}
-          onOpenSettings={() => setDialog("settings")}
           onCreated={async (c) => {
             await refreshList();
             setCurrent(c);

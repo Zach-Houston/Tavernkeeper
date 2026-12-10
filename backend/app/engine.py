@@ -518,13 +518,18 @@ def load_prompt_snapshot(campaign_id: int) -> dict | None:
 
 
 async def prepare_request_async(campaign: dict, history: list[dict], num_ctx: int,
-                                settings: dict | None = None) -> list[dict]:
+                                settings: dict | None = None, library: bool = True) -> list[dict]:
     """prepare_request, with semantic recall scores when the newest message still needs its update
     (that's the only time recall runs; the result is stored, so later turns render identically).
-    `settings` are the ones the request itself goes out with: the library lookup guard uses these, not a fresh read."""
+    `settings` are the ones the request itself goes out with: the library lookup guard uses these, not a fresh read.
+    `library=False` skips the library reads: the referee only wants the stored state update, and the library text is
+    appended to the newest message at the end (the allowance is fixed), so it never changes what is stored."""
     settings = settings if settings is not None else db.get_settings()
     # sqlite reads and writes for the library parts (adventure, lore, guidebook passage) run off the event loop
-    block, library_text = await asyncio.to_thread(_library_parts, campaign, history, settings)
+    if library:
+        block, library_text = await asyncio.to_thread(_library_parts, campaign, history, settings)
+    else:
+        block, library_text = None, ""
     last = history[-1] if history else None
     semantic = None
     if last is not None and last["role"] != "dm" and not last["data"].get("ctx"):
@@ -534,7 +539,8 @@ async def prepare_request_async(campaign: dict, history: list[dict], num_ctx: in
         except Exception:  # semantic recall is a bonus; never fail a turn over it
             log.exception("Semantic recall failed")
     messages = prepare_request(campaign, history, num_ctx, semantic, settings, block=block, library_text=library_text)
-    await asyncio.to_thread(campaign_library.record_used, campaign, block, max((m["id"] for m in history), default=0))
+    if library:
+        await asyncio.to_thread(campaign_library.record_used, campaign, block, max((m["id"] for m in history), default=0))
     return messages
 
 
@@ -752,7 +758,7 @@ async def _referee(campaign_id: int) -> tuple[dict | None, list[dict]]:
     num_ctx = int(db.get_settings()["num_ctx"])
     # Store the state update on the player's message first, so the referee's request and the DM's
     # request that may follow render the conversation identically (one cached prompt for both).
-    await prepare_request_async(campaign, history, num_ctx)
+    await prepare_request_async(campaign, history, num_ctx, library=False)   # the DM's request reads the library
     try:
         ruling, declared_action = await referee.rule(db.get_campaign(campaign_id), db.list_messages(campaign_id),
                                                      load_prompt_snapshot(campaign_id))

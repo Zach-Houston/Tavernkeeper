@@ -482,3 +482,52 @@ def test_library_campaign_history_window_is_the_same_for_every_request(client, d
     plain = {**campaign, "adventure": None}
     assert prompts.history_budget(plain, num_ctx, history) - prompts.history_budget(campaign, num_ctx, history) \
         >= prompts.ADVENTURE_ALLOWANCE_TOKENS
+
+
+# --- final review fixes -------------------------------------------------------------------------------------------
+
+def test_library_status_counts_only_playable_chapters(client, dm, root):
+    add_front_matter_book(root)
+    books = {b["path"]: b for b in library.status()["books"]}
+    assert books[FRONT]["chapters"] == 2          # not the cover, credits, contents and appendix
+
+
+def test_library_bridge_turn_survives_a_locked_index(client, dm, root, monkeypatch):
+    import sqlite3
+    from app import adventure_chain
+
+    hit = []
+
+    def locked(*a, **k):
+        hit.append(1)
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(lk, "chapter_start", locked)
+    monkeypatch.setattr(lk, "library_allowed", lambda settings=None: True)
+    campaign = {"adventure": {"book": BOOK, "bridge": {"book": BOOK, "chapter": 2, "title": "The Drowned Stair"}}}
+    out = adventure_chain.extend_block(None, campaign, [], None)
+    assert hit                                      # the lookup ran and raised
+    assert out is None or isinstance(out, dict)    # no passages, no exception
+    if out:
+        assert "[page " not in out["text"]
+
+
+def test_library_schema_is_migrated_once_per_process_and_again_after_a_reset(client, dm, root, monkeypatch):
+    calls = []
+    real = library._migrate
+    monkeypatch.setattr(library, "_migrate", lambda conn: (calls.append(1), real(conn))[1])
+    library._migrated.clear()
+    for _ in range(3):
+        with library._connect():
+            pass
+    assert len(calls) == 1
+    library.reset_index()
+    with library._connect():
+        pass
+    assert len(calls) == 2                          # a new index file is migrated again
+    index = library.index_path()
+    with library._connect():
+        pass
+    index.unlink()                                  # a file replaced behind our back
+    with library._connect():
+        pass
+    assert len(calls) == 3
