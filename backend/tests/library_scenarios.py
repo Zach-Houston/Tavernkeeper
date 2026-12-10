@@ -23,9 +23,10 @@ Verdict = tuple[bool, str]
 TEMPLATES = ("opening", "follow", "chapter-move", "whats-next", "lore", "guidebook")
 # How many scenarios of each template to draw from the index (spread evenly over the books that qualify).
 # Per half (see SETS): the tuning half and the held-out half are each sampled this many times.
-SAMPLE = {"opening": 6, "follow": 6, "chapter-move": 6, "whats-next": 5, "lore": 4, "guidebook": 3}
+SAMPLE = {"opening": 6, "follow": 6, "chapter-move": 6, "whats-next": 5, "lore": 5, "guidebook": 3}
 SETS = ("tune", "heldout", "all")
-LORE_PER_BOOK = 2           # setting chapters used as places, per setting book
+LORE_PER_BOOK = 4           # setting chapters used as places, per setting book
+LORE_FORMS = ("asks", "in")   # how the party brings up a setting place: asks about it, or stands in it
 CHAPTER_PAGES = 30          # pages of a chapter read to find its names
 MIN_NAMES = 3               # a chapter with fewer proper nouns than this can't be name-checked
 SLACK = 12                  # tokens/words a cap may be exceeded by (the "..." marks an excerpt adds)
@@ -595,9 +596,10 @@ def gen_lore(n: int, which: str = "all") -> list[LibScenario]:
                 cands.append((b, title, names, sum(1 for c in cands if c[0] is b)))
                 if sum(1 for c in cands if c[0] is b) >= LORE_PER_BOOK:
                     break
+    # the question takes two forms, alternating: the party asks about the place, or is in it (the scene names it)
     return [LibScenario(_tag(b["id"], "lore").replace("adv-", "set-") + ("" if k == 0 else f"-{k}"), "lore", b["rel_path"],
-                        {"place": title, "asked": title, "names": names})
-            for b, title, names, k in spread(cands, n)]
+                        {"place": title, "asked": title, "names": names, "form": LORE_FORMS[i % len(LORE_FORMS)]})
+            for i, (b, title, names, k) in enumerate(spread(cands, n))]
 
 
 def gen_guidebook(n: int, which: str = "all") -> list[LibScenario]:

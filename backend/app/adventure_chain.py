@@ -576,6 +576,31 @@ def _bridge_text(record: dict, bridge: dict, allowed: bool, level: int, recap: s
             "has already set it. Then carry on playing.")
 
 
+BRIDGE_OLD_NAMES = 4
+BRIDGE_NEW_NAMES = 4
+
+
+def bridge_names(bridge: dict, allowed: bool, recap: str, opening: str) -> str:
+    """The closing line of the bridge block: the names the bridge reply must use, read from this turn's own text
+    (the old story's recap, the new adventure's opening passages, its title while the library is allowed): nothing
+    stored. It sits after the passages so it is the last thing the DM reads."""
+    old = cl.passage_names(re.sub(r"^the last place was\s*", "", recap or "", flags=re.I), BRIDGE_OLD_NAMES)
+    lines = ["Your bridge must name:"]
+    if old:
+        lines.append("- from the story that just ended, at least one of these, spelled exactly so: " + ", ".join(old) + ".")
+    if bridge.get("kind") in ("adventure", "return"):
+        new = cl.passage_names(opening, BRIDGE_NEW_NAMES) if opening else []
+        title = bridge.get("title") if allowed else ""
+        if new:
+            lines.append("- in the new adventure, at least one of these, spelled exactly so: " + ", ".join(new)
+                         + (f" (or its title, \"{title}\")" if title else "") + ".")
+        elif title:
+            lines.append(f"- the new adventure, by its title: \"{title}\".")
+    if len(lines) == 1:
+        return ""
+    return "\n".join(lines) + "\nInvent no other names for them."
+
+
 def extend_block(block: dict | None, campaign: dict, history: list[dict], settings: dict | None = None) -> dict | None:
     """The per-turn block plus the chaining text: the bridge instruction (with the opening passages of the
     new adventure's chapter, only while library lookup is allowed) and the finished adventures' titles."""
@@ -587,16 +612,21 @@ def extend_block(block: dict | None, campaign: dict, history: list[dict], settin
     bridge = rec.get("bridge")
     if bridge:
         parts.append(_bridge_text(rec, bridge, allowed, hero_level(campaign), old_story_recap(campaign, history)))
+        opening: list[str] = []
         if allowed and bridge.get("book"):
             for p in lk.chapter_start(bridge["book"], bridge["chapter"], max_passages=BRIDGE_PASSAGES, max_words=140,
                                       max_tokens=600, settings=settings):
                 parts.append(f"[page {p['page']}] {p['text']}")
+                opening.append(p["text"])
+        # last in the block, after the passages: the freshest text the DM reads is the one it follows
+        parts.append(bridge_names(bridge, allowed, old_story_recap(campaign, history), "\n".join(opening)))
     elif allowed and rec.get("finished_adventures") and not cl.following(rec):
         parts.append("## Finished adventures\nThe hero has finished these published adventures: "
                      + "; ".join(f["title"] for f in rec["finished_adventures"][:12] if f.get("title"))
                      + ". Never replay or retell them as new.")
     if not parts:
         return block
+    parts = [p for p in parts if p]
     text = parts[0] + ("\n" + "\n".join(parts[1:]) if bridge and len(parts) > 1 else "")
     if block is None:
         return {"text": text, "used": [], "state": "none"}

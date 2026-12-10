@@ -201,12 +201,13 @@ def _short(title: str) -> str:
 # --- the per-turn block ------------------------------------------------------------------------------------
 
 INSTRUCTION = ("## Setting lore (this turn)\n"
-               "The player's setting books cover these places (each passage starts with the place's name). Stay "
-               "consistent with the setting's established lore for them: when the place comes up, answer from its "
-               "passage and name the place and at least one of the people, places or things the passage names. The "
-               "passages are background for you alone: narrate in your own words, never read "
-               "or quote them aloud. The campaign's own facts (the notebook, and what has already happened at the "
-               "table) win over the books wherever they conflict.")
+               "The player's setting books cover these places (each passage starts with the place's name). This is the "
+               "setting's established lore: when the party is in one of these places or asks about it, build your "
+               "answer on its passage, with the people, places and things the passage names, by the names it gives "
+               "them. Never invent a name for something the passage names, and never rename the place: name the place "
+               "and at least one of those names. Write a full answer, not a one-liner. The passages are background for "
+               "you alone: narrate in your own words, never read or quote them aloud. The campaign's own facts (the "
+               "notebook, and what has already happened at the table) win over the books wherever they conflict.")
 
 
 def lore_block(campaign: dict, history: list[dict], settings: dict | None = None, covered: str = "") -> dict | None:
@@ -233,6 +234,7 @@ def _already_in(name: str, covered: str) -> bool:
 def _lore_block(ranked: list[tuple[str, bool]], settings: dict | None, covered: str) -> dict | None:
     parts: list[str] = []
     used: list[dict] = []
+    used_names: list[str] = []
     seen_pages: set[tuple[str, int]] = set()
     budget = LORE_TOKENS
     with lk._connect() as conn:
@@ -264,6 +266,7 @@ def _lore_block(ranked: list[tuple[str, bool]], settings: dict | None, covered: 
             done.append(k)
             budget -= lk._tokens(p["text"])
             parts.append(f"[{name} – page {p['page']}] {p['text']}")
+            used_names.append(name)
             used.append({"book": _short(hit["book"]), "title": p["chapter_title"] or "", "page": p["page"]})
     if not parts:
         return None
@@ -271,8 +274,11 @@ def _lore_block(ranked: list[tuple[str, bool]], settings: dict | None, covered: 
     place_words = {w.lower() for n, _ in ranked for w in _words(n)}
     names = [n for n in campaign_library.passage_names("\n".join(re.sub(r"^\[[^\]]*\]", "", p) for p in parts), 10)
              if n.lower() not in place_words][:5]
-    tail = ("\nOther names these passages use: " + ", ".join(names) + ". When the player asks about the place, "
-            "name it and at least one of these in your answer.") if names else ""
+    # last in the block (so last in the turn's message): the freshest text the DM reads is the one it follows
+    where = ", ".join(used_names)
+    tail = ("\nOther names these passages use: " + ", ".join(names) + ".") if names else ""
+    tail += (f"\nIn this reply, name {where} and use at least {'two' if len(names) > 1 else 'one'} of the names given "
+             "above, in your own words; invent no other names for what the passages name.")
     return {"text": INSTRUCTION + "\n" + "\n".join(parts) + tail, "used": used}
 
 
