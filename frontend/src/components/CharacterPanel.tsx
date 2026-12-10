@@ -324,8 +324,15 @@ export function CharacterPanel({ campaignId, onLevelUp, character, onSave, onShe
       {c.languages.length > 0 && <p className="muted">Languages: {c.languages.join(", ")}</p>}
       {c.backstory && (
         <>
-          <h4>Backstory</h4>
-          <p className="backstory">{c.backstory}</p>
+          <h4>Backstory{c.background ? ` · ${c.background}` : ""}</h4>
+          {c.backstory.length > 300 ? (
+            <details className="backstory-long">
+              <summary>{c.backstory.slice(0, 140).trim()}… <span className="muted small">(show all)</span></summary>
+              <p className="backstory">{c.backstory}</p>
+            </details>
+          ) : (
+            <p className="backstory">{c.backstory}</p>
+          )}
         </>
       )}
     </div>

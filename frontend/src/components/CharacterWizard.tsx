@@ -4,8 +4,11 @@ import type { Character, CreationData, GuidebookOption, SrdClass, SrdRace, SrdSp
 import { DmBadge, DmNotice, LibraryPick, SourceFilter, SourceTag, matchesSource, useGuidebook } from "./GuidebookOptions";
 
 type Method = "standard" | "pointbuy" | "roll";
-const STEPS = ["Race", "Class", "Abilities", "Skills", "Spells", "Details", "Review"] as const;
+const STEPS = ["Race", "Class", "Abilities", "Skills", "Spells", "Details", "Backstory", "Review"] as const;
 type Step = (typeof STEPS)[number];
+/** Keeping the hero a story was written for: only the name, alignment and backstory can change. */
+const KEEP_STEPS: Step[] = ["Details", "Backstory", "Review"];
+const MAX_BACKSTORY = 2000;
 
 const mod = (n: number) => Math.floor((n - 10) / 2);
 const fmt = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
@@ -20,11 +23,21 @@ function roll4d6(): number {
 interface Props {
   onClose: () => void;
   onDone: (c: Character) => Promise<void>;
+  /** A story written around its own hero: the wizard offers to keep, change or replace them. */
+  heroTemplate?: { name: string; hero: Character };
+  /** What the new character is for (the campaign's or adventure's premise), shown to "Suggest one". */
+  premise?: string;
+  doneLabel?: string;
 }
 
-export function CharacterWizard({ onClose, onDone }: Props) {
+export function CharacterWizard({ onClose, onDone, heroTemplate, premise = "", doneLabel = "Use this character" }: Props) {
   const [data, setData] = useState<CreationData | null>(null);
   const [step, setStep] = useState<Step>("Race");
+  const [intro, setIntro] = useState(!!heroTemplate);   // the "hero this story was written for" screen
+  const [keep, setKeep] = useState(false);               // keep that hero as written
+  const [suggesting, setSuggesting] = useState(false);
+  const [suggestion, setSuggestion] = useState<string | null>(null);
+  const [suggestError, setSuggestError] = useState<string | null>(null);
   const [srdRace, setSrdRace] = useState<SrdRace | null>(null);
   // a race from a guidebook: the app models none of it, so the player picks the ability increases and the speed
   const [libRace, setLibRace] = useState<GuidebookOption | null>(null);
@@ -94,12 +107,84 @@ export function CharacterWizard({ onClose, onDone }: Props) {
   const preparedCount = casting ? Math.max(1, mod(finalScores[casting.ability] ?? 10) + 1) : 0;
   const spellTarget = casting ? (casting.spellbook ?? (casting.prepared ? preparedCount : casting.known ?? 0)) : 0;
   const hasSpellStep = !!casting || !!race?.bonus_cantrip;
-  const steps = STEPS.filter((s) => s !== "Spells" || hasSpellStep);
+  const steps: readonly Step[] = keep ? KEEP_STEPS : STEPS.filter((s) => s !== "Spells" || hasSpellStep);
 
   if (!data) {
     return (
       <Shell onClose={onClose} title="Create a character">
         {error ? <div className="error-banner">{error}</div> : <p className="muted">Loading the rules…</p>}
+      </Shell>
+    );
+  }
+
+  // --- the hero a story was written for ---
+  const hero = heroTemplate?.hero;
+  const keepHero = () => {
+    if (!hero) return;
+    setName(hero.name); setAlignment(hero.alignment ?? ""); setBackstory(hero.backstory ?? "");
+    setKeep(true); setIntro(false); setStep("Details");
+  };
+  const scratch = () => { setKeep(false); setIntro(false); setStep("Race"); };
+  /** Open the full wizard with the written hero's choices filled in as far as they can be read back from the sheet. */
+  const changeHero = () => {
+    if (!hero) return;
+    const r = data.races.find((x) => x.name.toLowerCase() === hero.race.toLowerCase()) ?? data.races.find((x) => x.race?.toLowerCase() === hero.race.toLowerCase()) ?? null;
+    const c = data.classes.find((x) => x.name.toLowerCase() === hero.class.toLowerCase()) ?? null;
+    setKeep(false); setIntro(false); setStep("Race");
+    setName(hero.name); setAlignment(hero.alignment ?? ""); setBackstory(hero.backstory ?? ""); setBackground(hero.background ?? "");
+    setSrdRace(r); setCls(c);
+    if (r && !r.choose_bonuses) {
+      const base = Object.fromEntries(data.abilities.map((a) => [a, (hero.abilities[a as keyof typeof hero.abilities] ?? 8) - (r.bonuses[a] ?? 0)]));
+      const cost = Object.values(base).reduce((s, v) => s + (data.point_buy.costs[String(v)] ?? 99), 0);
+      if (cost <= data.point_buy.budget) { setMethod("pointbuy"); setScores(base); }
+    }
+    if (c) {
+      const have = hero.skill_proficiencies ?? [];
+      const allowed = c.skills === "any" ? Object.keys(data.skills) : c.skills;
+      const picked = have.filter((s) => allowed.includes(s)).slice(0, c.skill_count);
+      setSkills(picked);
+      setBgSkills(have.filter((s) => !picked.includes(s) && !(r?.skills ?? []).includes(s)).slice(0, 2));
+      if (c.fighting_styles) {
+        const key = Object.keys(c.fighting_styles).find((k) => (hero.features ?? []).some((f) => f.toLowerCase().startsWith(`fighting style (${c.fighting_styles![k].replace(/^Fighting Style \(([^)]+)\).*/, "$1").toLowerCase()})`)));
+        if (key) setStyle(key);
+      }
+    }
+  };
+
+  const suggest = async () => {
+    setSuggesting(true); setSuggestError(null);
+    try {
+      const { backstory: text } = await api.suggestBackstory({
+        race: keep ? hero?.race ?? "" : race?.name ?? "", class: keep ? hero?.class ?? "" : cls?.name ?? "",
+        background: keep ? hero?.background ?? "" : background, name, alignment, premise, current: backstory,
+      });
+      if (backstory.trim()) setSuggestion(text); else setBackstory(text.slice(0, MAX_BACKSTORY));
+    } catch (e) {
+      setSuggestError(`${(e as Error).message}. You can still write the backstory yourself.`);
+    } finally {
+      setSuggesting(false);
+    }
+  };
+
+  if (intro && hero) {
+    return (
+      <Shell onClose={onClose} title="Create your character">
+        <div className="wizard-body">
+          <div className="hero-banner">
+            <strong>The hero this story was written for</strong>
+            <div>{hero.name}, level {hero.level} {hero.race} {hero.class}{hero.background && ` (${hero.background})`}</div>
+            {hero.backstory && <p className="backstory">{hero.backstory}</p>}
+          </div>
+          <p className="muted small">
+            {heroTemplate!.name} is written around {hero.name}. Keep them, change anything, or build your own hero from scratch: the story is adjusted to match.
+          </p>
+        </div>
+        <div className="form-actions">
+          <button onClick={onClose}>Cancel</button>
+          <button onClick={scratch}>Start from scratch</button>
+          <button onClick={changeHero}>Change anything</button>
+          <button className="primary" onClick={keepHero}>Keep {hero.name}</button>
+        </div>
       </Shell>
     );
   }
@@ -173,7 +258,9 @@ export function CharacterWizard({ onClose, onDone }: Props) {
 
   const go = async (next: Step) => {
     setError(null);
-    if (next === "Review") {
+    if (next === "Review" && keep && hero) {
+      setPreview({ ...hero, name: name.trim(), alignment, backstory: backstory.trim() });
+    } else if (next === "Review") {
       try {
         setPreview(await api.buildCharacter(choices()));
       } catch (e) {
@@ -454,9 +541,30 @@ export function CharacterWizard({ onClose, onDone }: Props) {
           <>
             <label>Name<input value={name} autoFocus onChange={(e) => setName(e.target.value)} /></label>
             <label>Alignment<input value={alignment} placeholder="e.g. Neutral Good" onChange={(e) => setAlignment(e.target.value)} /></label>
-            <label>Backstory <small className="muted">The DM reads this, so hooks you write here can show up in the story.</small>
-              <textarea rows={5} value={backstory} onChange={(e) => setBackstory(e.target.value)} />
+          </>
+        )}
+
+        {step === "Backstory" && (
+          <>
+            <label>Backstory <small className="muted">Optional. A few sentences: where you come from, what shaped you, what you want. The DM reads this, so hooks you write here can show up in the story.</small>
+              <textarea className="backstory-box" rows={7} maxLength={MAX_BACKSTORY} value={backstory} autoFocus
+                placeholder="e.g. Raised in a river town, you left after the flood took your family's ferry. You carry your father's lantern and want to know who cut the mooring ropes."
+                onChange={(e) => setBackstory(e.target.value)} />
             </label>
+            <div className="small muted">{backstory.length}/{MAX_BACKSTORY}</div>
+            <div>
+              <button onClick={suggest} disabled={suggesting}>{suggesting ? "Asking the model…" : "Suggest one"}</button>{" "}
+              <small className="muted">Asks your local model for a short draft from your race, class and background{premise ? " and the campaign" : ""}. You can edit it.</small>
+            </div>
+            {suggestError && <div className="error-banner">{suggestError}</div>}
+            {suggestion && (
+              <div className="hero-banner">
+                <strong>Suggested</strong>
+                <p className="backstory">{suggestion}</p>
+                <button onClick={() => { setBackstory(suggestion.slice(0, MAX_BACKSTORY)); setSuggestion(null); }}>Replace mine with this</button>{" "}
+                <button onClick={() => setSuggestion(null)}>Discard</button>
+              </div>
+            )}
           </>
         )}
 
@@ -495,13 +603,13 @@ export function CharacterWizard({ onClose, onDone }: Props) {
 
       {(error || (blocker && step !== "Review")) && <div className={error ? "error-banner" : "muted small"}>{error || blocker}</div>}
       <div className="form-actions">
-        <button onClick={idx === 0 ? onClose : () => go(steps[idx - 1])}>{idx === 0 ? "Cancel" : "Back"}</button>
+        <button onClick={idx === 0 ? (keep ? () => { setKeep(false); setIntro(true); } : onClose) : () => go(steps[idx - 1])}>{idx === 0 ? (keep ? "Back" : "Cancel") : "Back"}</button>
         {step === "Review" ? (
           <button className="primary" disabled={!preview || saving} onClick={async () => {
             setSaving(true);
             try { await onDone(preview!); } catch (e) { setError(String((e as Error).message)); } finally { setSaving(false); }
           }}>
-            Use this character
+            {doneLabel}
           </button>
         ) : (
           <button className="primary" disabled={!!blocker} onClick={() => go(steps[idx + 1])}>Next</button>

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, streamFromLibrary, streamGenerate } from "../api";
+import { CharacterWizard } from "./CharacterWizard";
 import { LibrarySection } from "./LibrarySection";
-import type { AdventureList, Campaign, GenerateEvent, CampaignSummary, Settings, Status, Template } from "../types";
+import type { AdventureList, Campaign, Character, GenerateEvent, CampaignSummary, Settings, Status, Template } from "../types";
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   useEffect(() => {
@@ -42,7 +43,9 @@ export function NewCampaignDialog({
   const [selected, setSelected] = useState<string>("");
   const [name, setName] = useState("");
   const [premise, setPremise] = useState("");
-  const [level, setLevel] = useState(1);
+  const level = 1;                                          // the wizard builds a level 1 hero
+  const [building, setBuilding] = useState(false);          // the character wizard is open
+  const [hero, setHero] = useState<Character | null>(null); // the built hero (kept so a failed create can be retried)
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ label: string; step: number }[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -72,12 +75,20 @@ export function NewCampaignDialog({
   const startChapter = chapter ?? chosen?.first_chapter ?? realChapters[0]?.chapter ?? null;
   const lookupOff = lib != null && !lib.lookup_allowed;
 
-  const create = async () => {
+  const choose = (id: string) => { setSelected(id); setHero(null); };
+  const template = templates.find((t) => t.id === selected);
+  /** What the hero is starting, for the backstory suggestion. */
+  const premiseFor = () =>
+    selected === GENERATE ? premise.trim()
+      : fromLibrary ? [chosen?.title, realChapters.find((c) => c.chapter === startChapter)?.title].filter(Boolean).join(": ")
+        : template?.id === "blank" ? "" : [template?.name, template?.description].filter(Boolean).join(". ");
+
+  const create = async (character: Character) => {
     setBusy(true);
     setError(null);
     try {
       if (!generating) {
-        onCreated(await api.createCampaign(selected, name || undefined));
+        onCreated(await api.createCampaign(selected, name || undefined, character));
         return;
       }
       setProgress([]);
@@ -89,8 +100,8 @@ export function NewCampaignDialog({
           else if (e.type === "campaign") created = e.campaign;
           else if (e.type === "error") setError(e.error);
       };
-      if (fromLibrary) await streamFromLibrary({ book, chapter: startChapter ?? undefined, level, name: name || undefined }, onEvent, ctrl.signal);
-      else await streamGenerate({ premise, level, name: name || undefined }, onEvent, ctrl.signal);
+      if (fromLibrary) await streamFromLibrary({ book, chapter: startChapter ?? undefined, level, name: name || undefined, character }, onEvent, ctrl.signal);
+      else await streamGenerate({ premise, level, name: name || undefined, character }, onEvent, ctrl.signal);
       if (created) onCreated(created);
     } catch (e) {
       if ((e as Error).name !== "AbortError") setError(String((e as Error).message));
@@ -100,12 +111,24 @@ export function NewCampaignDialog({
     }
   };
 
+  if (building) {
+    return (
+      <CharacterWizard
+        heroTemplate={template?.hero ? { name: template.name, hero: template.hero } : undefined}
+        premise={premiseFor()}
+        doneLabel="Create campaign"
+        onClose={() => setBuilding(false)}
+        onDone={async (c) => { setHero(c); setBuilding(false); void create(c); }}
+      />
+    );
+  }
+
   return (
     <Modal title="New campaign" onClose={onClose}>
       <div className="templates">
         <button
           className={`template generate ${generating ? "selected" : ""}`}
-          onClick={() => setSelected(GENERATE)}
+          onClick={() => choose(GENERATE)}
           disabled={busy}
         >
           <strong>✨ Generate from a premise</strong>
@@ -118,7 +141,7 @@ export function NewCampaignDialog({
           className={`template generate ${fromLibrary ? "selected" : ""}`}
           onClick={() => {
             if (libState === "error") loadLib();
-            else if (libState === "ready" && lib && lib.adventures.length > 0) setSelected(LIBRARY);
+            else if (libState === "ready" && lib && lib.adventures.length > 0) choose(LIBRARY);
           }}
           disabled={busy || libState === "loading" || (libState === "ready" && (!lib || lib.adventures.length === 0))}
         >
@@ -137,7 +160,7 @@ export function NewCampaignDialog({
           <button
             key={t.id}
             className={`template ${selected === t.id ? "selected" : ""}`}
-            onClick={() => setSelected(t.id)}
+            onClick={() => choose(t.id)}
             disabled={busy}
           >
             <strong>{t.name}</strong>
@@ -202,24 +225,11 @@ export function NewCampaignDialog({
           </label>
         </>
       )}
-      {generating && (
-        <>
-          <label>
-            Hero level
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={level}
-              disabled={busy}
-              onChange={(e) => setLevel(Math.min(20, Math.max(1, parseInt(e.target.value, 10) || 1)))}
-            />
-            <small className="muted">
-              The new campaign starts with a default character. Edit it on the Character tab before you begin.
-            </small>
-          </label>
-        </>
-      )}
+      <p className="muted small">
+        {hero
+          ? <>Your hero: <strong>{hero.name}</strong>, {hero.race} {hero.class}. <button className="link" disabled={busy} onClick={() => setBuilding(true)}>Change</button></>
+          : "Next you build your character: race, class, abilities, background and backstory. The campaign is made for them."}
+      </p>
       <label>
         Campaign name <small className="muted">(optional)</small>
         <input
@@ -245,9 +255,9 @@ export function NewCampaignDialog({
           className="primary"
           disabled={!selected || busy || (fromLibrary ? !chosen || lookupOff : generating && premise.trim().length < 3)}
           title={fromLibrary && lookupOff ? lib?.reason : undefined}
-          onClick={create}
+          onClick={() => (hero ? create(hero) : setBuilding(true))}
         >
-          {generating ? (busy ? "Generating…" : "Generate") : "Create"}
+          {busy ? (generating ? "Generating…" : "Creating…") : hero ? "Try again" : "Next: build your character"}
         </button>
       </div>
     </Modal>

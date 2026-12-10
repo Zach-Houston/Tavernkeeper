@@ -53,10 +53,10 @@ export const api = {
   templates: () => request<Template[]>("/templates"),
   campaigns: () => request<CampaignSummary[]>("/campaigns"),
   campaign: (id: number) => request<Campaign>(`/campaigns/${id}`),
-  createCampaign: (template_id: string, name?: string) =>
+  createCampaign: (template_id: string, name?: string, character?: Character) =>
     request<Campaign>("/campaigns", {
       method: "POST",
-      body: JSON.stringify({ template_id, name }),
+      body: JSON.stringify({ template_id, name, character }),
     }),
   updateCampaign: (
     id: number,
@@ -87,6 +87,8 @@ export const api = {
   map: (id: number) => request<Layout>(`/campaigns/${id}/map`),
   settled: (id: number) => request<Campaign>(`/campaigns/${id}/settled`),
   creationData: () => request<CreationData>("/srd/creation"),
+  suggestBackstory: (body: { race: string; class: string; background: string; name: string; alignment: string; premise: string; current: string }) =>
+    request<{ backstory: string }>("/character/backstory", { method: "POST", body: JSON.stringify(body) }),
   buildCharacter: (choices: unknown) =>
     request<Character>("/character/build", { method: "POST", body: JSON.stringify(choices) }),
   rewind: (id: number, messageId: number) =>
@@ -122,7 +124,7 @@ export function streamTurn(
 
 /** Design a new campaign from a premise, reporting progress as the model writes it. */
 export function streamGenerate(
-  body: { premise: string; level: number; name?: string },
+  body: { premise: string; level: number; name?: string; character?: Character },
   onEvent: (e: GenerateEvent) => void,
   signal: AbortSignal,
 ): Promise<void> {
@@ -131,7 +133,7 @@ export function streamGenerate(
 
 /** Design a campaign from one chapter of a library adventure. */
 export function streamFromLibrary(
-  body: { book: string; chapter: number; level: number; name?: string },
+  body: { book: string; chapter: number; level: number; name?: string; character?: Character },
   onEvent: (e: GenerateEvent) => void,
   signal: AbortSignal,
 ): Promise<void> {

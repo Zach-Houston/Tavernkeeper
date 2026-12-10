@@ -44,12 +44,80 @@ def list_templates() -> list[dict]:
     }]
     for d in sorted(p for p in CAMPAIGNS_DIR.iterdir() if p.is_dir()):
         meta = json.loads((d / "campaign.json").read_text(encoding="utf-8"))
-        templates.append({"id": d.name, "name": meta["name"], "description": meta.get("description", "")})
+        hero = Character.model_validate(meta["character"]).dump() if meta.get("character") else None
+        templates.append({"id": d.name, "name": meta["name"], "description": meta.get("description", ""), "hero": hero})
     return templates
 
 
-def load_template(template_id: str) -> dict:
-    """Returns campaign fields ready for db.create_campaign."""
+MAX_BACKSTORY = 2000
+
+
+def parse_hero(data: dict | None) -> Character | None:
+    """The hero a new campaign is created with (a full sheet from the wizard); None when the caller sent none.
+    Raises ValueError with a readable message when it isn't a valid sheet."""
+    if data is None:
+        return None
+    try:
+        hero = Character.model_validate(data)
+    except Exception as e:  # pydantic's ValidationError or a malformed value
+        raise ValueError(f"That character sheet isn't valid: {str(e).splitlines()[0] if str(e) else e}") from e
+    if not hero.name.strip():
+        raise ValueError("The character needs a name.")
+    if len(hero.backstory) > MAX_BACKSTORY:
+        raise ValueError(f"The backstory is too long (at most {MAX_BACKSTORY} characters).")
+    return hero
+
+
+def _swap_name(text: str, old: str, new: str) -> str:
+    """Replace the old hero's full name, then their first name, with the new hero's name (whole words only)."""
+    if not text or not old.strip() or old == new:
+        return text
+    short = new.split()[0] if len(new.split()) <= 2 else new
+    text = re.sub(rf"(?<!\w){re.escape(old)}(?!\w)", lambda m: new, text)
+    first = old.split()[0]
+    if first != old and len(first) > 2:
+        text = re.sub(rf"(?<!\w){re.escape(first)}(?!\w)", lambda m: short, text)
+    return text
+
+
+_HERO_TEXT_FIELDS = ("description", "setting", "dm_notes", "opening", "notebook", "codex")
+
+
+def apply_hero(fields: dict, hero: Character | None) -> dict:
+    """Give campaign `fields` (from load_template) the player's hero. A template written around its own hero gets
+    that hero's name swapped for the new one in its text, plus one DM note when the hero is a different one."""
+    if hero is None:
+        return fields
+    old = Character.model_validate(fields["character"]) if fields.get("character") else None
+    written = fields.get("template_id") not in (None, BLANK_TEMPLATE_ID) and old is not None
+    fields["character"] = hero.dump()
+    if not written:
+        if fields.get("template_id") == BLANK_TEMPLATE_ID:
+            who = f"{hero.name}, a {hero.race} {hero.char_class}" + (f" ({hero.background})" if hero.background else "")
+            fields["opening"] = (f"Open with a short, vivid scene that drops {who} into a classic 5e fantasy adventure "
+                                 "hook" + (", tied to the backstory on the sheet" if hero.backstory else "")
+                                 + ". End by asking what they do.")
+        return fields
+    if old.name != hero.name:
+        for key in _HERO_TEXT_FIELDS:
+            if fields.get(key):
+                fields[key] = _swap_name(fields[key], old.name, hero.name)
+    if (old.name, old.race, old.char_class) != (hero.name, hero.race, hero.char_class):
+        note = (f"Hero note: this story's hook was written for {old.name}, a {old.race} {old.char_class}. "
+                f"The player is playing {hero.name}, a {hero.race} {hero.char_class}, so the hook should be tied to "
+                f"{hero.name}'s own backstory (on the sheet), not {old.name}'s. Where the notes say {hero.name}, they "
+                f"mean the player's hero; follow the sheet for the hero's species, class and pronouns.")
+        fields["dm_notes"] = (fields.get("dm_notes", "").rstrip() + "\n\n" + note).strip()
+    return fields
+
+
+def load_template(template_id: str, hero: Character | None = None) -> dict:
+    """Returns campaign fields ready for db.create_campaign; `hero` (the player's built character) replaces the
+    template's own (see apply_hero)."""
+    return apply_hero(_load_template(template_id), hero)
+
+
+def _load_template(template_id: str) -> dict:
     if template_id == BLANK_TEMPLATE_ID:
         return {
             "name": "New Campaign",
