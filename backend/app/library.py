@@ -117,8 +117,9 @@ def _connect(timeout: float = 30) -> Iterator[sqlite3.Connection]:
     if "options_ver" not in cols:    # options made by an older rule: rebuilt once from the stored pages on the next run
         conn.execute("ALTER TABLE books ADD COLUMN options_ver INTEGER NOT NULL DEFAULT 0")
     if "level_src" not in {r["name"] for r in conn.execute("PRAGMA table_info(chapters)")}:
-        conn.execute("ALTER TABLE chapters ADD COLUMN level_src TEXT")      # a chapter level's source (stated / estimated)
-        conn.execute("UPDATE chapters SET level_src='stated' WHERE level_min IS NOT NULL")
+        # one transaction, so a stop in between cannot leave the column added and its backfill undone
+        conn.executescript("BEGIN; ALTER TABLE chapters ADD COLUMN level_src TEXT; "      # a chapter level's source
+                           "UPDATE chapters SET level_src='stated' WHERE level_min IS NOT NULL; COMMIT;")
     try:
         yield conn
         conn.commit()
@@ -368,17 +369,23 @@ def folder_counts(root: Path | str | None = None) -> dict[str, int]:
 
 _ORD = r"(?:st|nd|rd|th)"
 _SEP = r"\s*(?:to|through|and|[-\u2010-\u2015\u2212])\s*"
+# a dungeon's levels, spell levels and page ranges are not hero levels
+_NOT_LEVELS = r"(?!\s+(?:of\s+(?:the\s+)?(?:dungeon|castle|tower|mine|keep)\b|spell|slot))"
+# rules text ("Level 3 characters have...") is not an adventure's statement: a single level needs adventure context
+_RULES_VERB = r"(?!\s+(?:must|can|cannot|may|have|has|gain|gains|get|gets|receive|start|need|do|does|will|make|take|are|should\s+avoid)\b)"
+_FOR = r"\b(?:for|of|with|recommended|designed|intended|suitable|ideal|written|meant|made)\s+(?:[\w-]+\s+){0,3}?"
+_HEROES = r"(?:characters?|party|adventurers|heroes|player characters)"
 _RANGE_PATTERNS = [
-    re.compile(rf"\b(\d{{1,2}}){_ORD}?(?:[- ]level)?{_SEP}(\d{{1,2}}){_ORD}?[- ]levels?\b", re.I),
-    re.compile(rf"\bcharacters?\s+(?:of|at)\s+(\d{{1,2}}){_ORD}?(?:[- ]level)?{_SEP}(\d{{1,2}}){_ORD}?(?:[- ]levels?)?\b", re.I),
-    re.compile(rf"\blevels?\s+(\d{{1,2}}){_ORD}?{_SEP}(\d{{1,2}}){_ORD}?\b", re.I),
+    re.compile(rf"(?<!page )(?<!pages )\b(\d{{1,2}}){_ORD}?(?:[- ]level)?{_SEP}(\d{{1,2}}){_ORD}?[- ]levels?\b{_NOT_LEVELS}", re.I),
+    re.compile(rf"\bcharacters?\s+(?:of|at)\s+(\d{{1,2}}){_ORD}?(?:[- ]level)?{_SEP}(\d{{1,2}}){_ORD}?(?:[- ]levels?)?\b{_NOT_LEVELS}", re.I),
+    re.compile(rf"(?<!page )(?<!pages )\blevels?\s+(\d{{1,2}}){_ORD}?{_SEP}(\d{{1,2}}){_ORD}?\b{_NOT_LEVELS}", re.I),
 ]
 _SINGLE_PATTERNS = [
-    re.compile(rf"\b(\d{{1,2}}){_ORD}[- ]level\s+(?:characters?|party|adventurers|heroes|player characters)\b", re.I),
+    re.compile(rf"{_FOR}(\d{{1,2}}){_ORD}[- ]level\s+{_HEROES}\b{_RULES_VERB}", re.I),
     re.compile(rf"\bcharacters?\s+(?:of|at)\s+(\d{{1,2}}){_ORD}[- ]level\b", re.I),
-    re.compile(r"\blevel\s+(\d{1,2})\s+(?:characters?|party|adventurers|heroes|player characters)\b", re.I),
+    re.compile(rf"{_FOR}level\s+(\d{{1,2}})\s+{_HEROES}\b{_RULES_VERB}", re.I),
     re.compile(rf"\bshould\s+be\s+(?:at\s+least\s+|about\s+|around\s+)?(\d{{1,2}}){_ORD}[- ]level\b(?=[^.\n]{{0,60}}\b(?:characters?|party|adventurers|heroes)\b|[^.\n]{{0,60}}\bto\s+(?:play|attempt|take|run|begin|start|tackle|face))", re.I),
-    re.compile(r"\b(?:characters?|party|adventurers|heroes)\s+(?:who\s+are\s+|that\s+are\s+|should\s+be\s+|are\s+|is\s+)?(?:of\s+|at\s+)?level\s+(\d{1,2})\b(?!\s*(?:spell|slot|feature))", re.I),
+    re.compile(r"\b(?:characters?|party|adventurers|heroes)\s+(?:who\s+are\s+|that\s+are\s+|should\s+be\s+|are\s+|is\s+|of\s+|at\s+)?level\s+(\d{1,2})\b(?!\s*(?:spell|slot|feature|(?:and|or|to|through|[-\u2010-\u2015])\s*\d))" + _RULES_VERB, re.I),
     re.compile(r"\bAPL\s*[:=]?\s*(\d{1,2})\b"),
     re.compile(r"\baverage\s+party\s+level\s*(?:\(apl\))?\s*(?:is|of|:|=)?\s*(\d{1,2})\b", re.I),
     re.compile(r"^\s*levels?\s*[:.]?\s*(\d{1,2})\s*$", re.I | re.M),

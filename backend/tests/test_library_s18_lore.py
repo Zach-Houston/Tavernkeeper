@@ -13,7 +13,23 @@ def test_library_lore_block_ends_with_the_places_to_name_and_the_names_to_use(cl
     tail = text.rstrip().rsplit("\n", 1)[-1]
     assert tail.startswith("In this reply, name Saltreach Fen and use at least")
     assert "invent no other names" in tail
-    assert text.rstrip() == text.rstrip().split("## Setting lore (this turn)", 1)[0].rstrip() + "\n\n## Setting lore (this turn)" + lore_of(text)
+    lines = lore_of(text).rstrip().splitlines()
+    assert lines[-1] == tail                                   # nothing follows the closing line in a lore-only turn
+    assert lines[-2].startswith("Other names these passages use:")       # ...and the names line comes right before it
+    assert not any(ln.startswith("[") for ln in lines[-2:])    # no passage text after the passages
+
+
+def test_library_lore_with_no_extra_names_does_not_point_at_names_given_above(client, dm, monkeypatch):
+    from app import campaign_library
+    monkeypatch.setattr(campaign_library, "passage_names", lambda text, limit=8: [])
+    script, sent = dm
+    c = new_campaign(client)
+    script.append("Reeds hiss.")
+    play(client, c["id"], "We wade into Saltreach Fen at dawn")
+    lines = lore_of(last_user(sent[0])).rstrip().splitlines()
+    assert "Other names" not in "\n".join(lines)
+    assert lines[-1].startswith("In this reply, name Saltreach Fen") and "given above" not in lines[-1]
+    assert "invent no other names" in lines[-1]
 
 
 def test_library_lore_closing_line_is_per_turn_only_never_stored(client, dm):
