@@ -276,7 +276,12 @@ async def play_whats_next(sc: LibScenario, env: Env, o: LibOutcome) -> None:
 
 async def play_lore(sc: LibScenario, env: Env, o: LibOutcome) -> None:
     cid = seed_plain(hero(3))
-    await _turn(env, cid, f"We ask around about {sc.params['place']}. What do the locals say about it?", o, "turn", ls.LORE_MARK)
+    if sc.params.get("form") == "in":      # the party is in the place (the scene names it) and looks around
+        db.add_snapshot("atlases", cid, 0, f"Scene: {sc.params['place']}\nDescription: Quiet.\nPresent: \nExits: none")
+        text = "We take in our surroundings and ask the first local we meet what they can tell us about this place."
+    else:
+        text = f"We ask around about {sc.params['place']}. What do the locals say about it?"
+    await _turn(env, cid, text, o, "turn", ls.LORE_MARK)
 
 
 def _option_hero(opt: dict) -> Character:
@@ -388,6 +393,16 @@ def diagnose(o: LibOutcome, kind: str) -> None:
     f.update(d_names=len(names), d_expected=len(expected), d_reply_caps=len(caps), d_caps_given=len(in_given),
              d_caps_chapter=len(in_chapter), d_caps_book=len(in_book), d_caps_nowhere=len(rest - in_book),
              d_stem_hit=_stem_hit(reply, expected), d_reply_words=len(reply.split()), d_ctx_has_given=bool(given))
+    if kind in ("lore", "whats-next"):       # where the block sits in the message (tokens from its end) and how big it is
+        mark = ls.LORE_MARK if kind == "lore" else ls.BRIDGE_MARK
+        at = ctx.find(mark)
+        f["d_block_from_end_tokens"] = ls._tokens(ctx[at:]) if at >= 0 else -1
+        f["d_block_tokens"] = ls._tokens(ls.section(ctx, mark))
+    if kind == "lore":
+        words = {w for w in re.findall(r"[a-z]{5,}", given.lower())}
+        got = {w for w in re.findall(r"[a-z]{5,}", reply.lower())}
+        f["d_lore_title_match"] = given.lower().lstrip("[").startswith(sc.params["place"].lower())
+        f["d_lore_overlap_pct"] = round(100 * len(words & got) / max(1, len(got)))
     if kind == "chapter-move":
         nxt = sc.params["next"]
         f["d_ctx_lists_next"] = f"[{nxt}]" in ctx

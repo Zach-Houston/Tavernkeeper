@@ -45,7 +45,7 @@ def test_library_lore_tail_lists_other_names_without_the_places_words_and_at_mos
     script.append("Reeds hiss.")
     t.play(client, c["id"], "We wade into Saltreach Fen at dawn")
     lore = t.lore_of(t.last_user(sent[0]))
-    tail = lore.split("Other names these passages use: ", 1)[1].split(". ", 1)[0]
+    tail = lore.split("Other names these passages use: ", 1)[1].split(".\n", 1)[0]
     listed = tail.split(", ")
     assert len(listed) == 5 and "Saltreach" not in listed and "Fen" not in listed and listed[0] == "Alpha"
 
