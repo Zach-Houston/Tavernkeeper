@@ -148,7 +148,10 @@ def run_once(sc: Scenario, workdir: Path, model: str | None, seed: int) -> dict:
     if o.errors:
         passed, reason = False, "the model returned no usable reply: " + "; ".join(o.errors)
     else:
-        passed, reason = sc.check(o)
+        try:
+            passed, reason = sc.check(o)
+        except Exception as e:  # noqa: BLE001  a checker bug fails this run (scored); it must not end the whole eval
+            passed, reason = False, f"checker error: {type(e).__name__}"
     return {"passed": passed, "reason": reason, "seconds": round(time.time() - start, 1),
             "transcript": [{"role": m["role"], "text": m["content"][:1200]} for m in o.messages]}
 
