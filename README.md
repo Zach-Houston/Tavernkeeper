@@ -1,6 +1,6 @@
-<p align="center"><img src="docs/images/banner.svg" alt="AI-DnD: a local AI Dungeon Master for 5e adventures" width="100%"></p>
+<p align="center"><img src="docs/images/banner.svg" alt="Tavernkeeper: a local AI Dungeon Master for 5e adventures" width="100%"></p>
 
-# AI-DnD
+# Tavernkeeper
 
 A local web app where a local LLM runs as your **Dungeon Master** for D&D 5th Edition campaigns. It's in the spirit of SillyTavern, but built for one job: the model is always the DM, and the app handles the game mechanics.
 

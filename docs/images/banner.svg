@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-labelledby="title desc">
-  <title id="title">AI-DnD</title>
+  <title id="title">Tavernkeeper</title>
   <desc id="desc">A local AI Dungeon Master for fifth-edition tabletop adventures. A twenty-sided die beside the app's name, over a faint battle-map grid with a hero token, foes and a door.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
@@ -43,7 +43,7 @@
   <text x="190" y="168" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="40" font-weight="bold" fill="#f0d08a">20</text>
 
   <!-- name and tagline -->
-  <text x="330" y="162" font-family="Georgia, 'Times New Roman', serif" font-size="96" font-weight="bold" fill="url(#gold)" letter-spacing="2">AI-DnD</text>
+  <text x="330" y="162" font-family="Georgia, 'Times New Roman', serif" font-size="80" font-weight="bold" fill="url(#gold)" letter-spacing="2">Tavernkeeper</text>
   <text x="334" y="212" font-family="Georgia, 'Times New Roman', serif" font-size="28" fill="#e6dcc6">A local AI Dungeon Master for 5e adventures</text>
   <text x="334" y="256" font-family="'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" fill="#b9aa8a" letter-spacing="0.5">Runs on Ollama  ·  App-rolled dice  ·  Scene maps  ·  Your own library</text>
 </svg>
