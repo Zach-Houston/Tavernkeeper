@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-labelledby="title desc">
+  <title id="title">AI-DnD</title>
+  <desc id="desc">A local AI Dungeon Master for fifth-edition tabletop adventures. A twenty-sided die beside the app's name, over a faint battle-map grid with a hero token, foes and a door.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1a1510"/>
+      <stop offset="1" stop-color="#2b2118"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f0d08a"/>
+      <stop offset="1" stop-color="#c0954a"/>
+    </linearGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0.55" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="1"/>
+    </linearGradient>
+    <mask id="gridmask"><rect width="1280" height="320" fill="url(#fade)"/></mask>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#d9b46a" stroke-opacity="0.16" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="320" fill="url(#bg)"/>
+
+  <!-- battle-map grid, fading in toward the right -->
+  <g mask="url(#gridmask)">
+    <rect width="1280" height="320" fill="url(#grid)"/>
+    <rect x="992" y="64" width="224" height="192" fill="none" stroke="#d9b46a" stroke-opacity="0.55" stroke-width="3"/>
+    <rect x="1202" y="128" width="16" height="32" fill="#8a6a3a" stroke="#d9b46a" stroke-opacity="0.7"/>
+    <circle cx="1040" cy="208" r="12" fill="#d9b46a"/>
+    <circle cx="1152" cy="112" r="12" fill="#b4433a"/>
+    <circle cx="1184" cy="176" r="12" fill="#b4433a"/>
+    <path d="M1104 136l10 10-10 10-10-10z" fill="#8c98a6"/>
+    <path d="M1040 208L1088 160" stroke="#d9b46a" stroke-opacity="0.6" stroke-width="2" stroke-dasharray="6 5"/>
+  </g>
+
+  <!-- twenty-sided die -->
+  <g fill="none" stroke="url(#gold)" stroke-width="5" stroke-linejoin="round">
+    <path d="M190 52L282 105V215L190 268L98 215V105Z" fill="#241c14"/>
+    <path d="M190 98L135 190H245Z"/>
+    <path d="M190 52L190 98M98 105L190 98M98 105L135 190M282 105L190 98M282 105L245 190M98 215L135 190M282 215L245 190M190 268L135 190M190 268L245 190"/>
+  </g>
+  <text x="190" y="168" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="40" font-weight="bold" fill="#f0d08a">20</text>
+
+  <!-- name and tagline -->
+  <text x="330" y="162" font-family="Georgia, 'Times New Roman', serif" font-size="96" font-weight="bold" fill="url(#gold)" letter-spacing="2">AI-DnD</text>
+  <text x="334" y="212" font-family="Georgia, 'Times New Roman', serif" font-size="28" fill="#e6dcc6">A local AI Dungeon Master for 5e adventures</text>
+  <text x="334" y="256" font-family="'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" fill="#b9aa8a" letter-spacing="0.5">Runs on Ollama  ·  App-rolled dice  ·  Scene maps  ·  Your own library</text>
+</svg>
